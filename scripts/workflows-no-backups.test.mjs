@@ -286,6 +286,21 @@ describe("preview guard", () => {
     expect(code(jobBlock(text("deploy.yml"), "preview"))).not.toMatch(/db\/d1\/migrations/);
   });
 
+  it("runs the auth spec's signed-out half on the preview, and sets no seam flag", () => {
+    const job = jobBlock(text("preview-upload.yml"), "preview-e2e");
+    expect(job).not.toBe("");
+    // The spec file the preview job runs is fixed here (#829); its signed-out specs are the half
+    // that needs no seam, so they run for real against the preview (#2435).
+    expect(job).toMatch(/npx playwright test e2e\/auth\.spec\.ts\b/);
+    // Both projects, the same pair `ci.yml`'s `e2e-browser` matrix runs.
+    expect(job).toMatch(/--project=chromium --project=mobile-safari/);
+    // `NEXT_PUBLIC_*` is inlined at build time and the preview bundle is built before this job
+    // runs, so setting the mock-auth flag here would change nothing and would only imply the
+    // signed-in specs run against the preview, which they cannot (#2435). Comments are stripped,
+    // so the prose above the step does not count as setting it.
+    expect(code(job)).not.toMatch(/NEXT_PUBLIC_E2E_AUTH_MOCK/);
+  });
+
   it("migrates and seeds the preview database from the production job, after production deploys", () => {
     const production = steps(jobBlock(text("deploy.yml"), "production"));
     const at = (re) => production.findIndex((s) => re.test(code(s)));

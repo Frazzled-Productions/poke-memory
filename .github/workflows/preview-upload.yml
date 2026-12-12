@@ -241,6 +241,10 @@ jobs:
     # chronically timed out and never completed. Guest-mode smoke is covered by the required
     # `e2e-browser` check, which runs a local build. The specs come from main, like everything else
     # in this workflow; the PR's own copy runs in ci.yml.
+    #
+    # Its signed-out specs are what runs for real here (#2435), and a deployed build with no auth
+    # trigger fails them rather than skipping them; the signed-in ones skip themselves, because the
+    # preview is a production build and the mock-auth seam is never live in one.
     name: Preview auth specs
     needs: upload
     if: needs.upload.outputs.url != ''
@@ -270,16 +274,20 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Test-only mock-auth seam (#751). `NEXT_PUBLIC_E2E_AUTH_MOCK` is inlined at BUILD time and
-      # `isMockAuthEnabled()` is false in any production build, which the preview Worker is, so
-      # the signed-in specs detect the seam is not live and skip themselves; the rest of the
-      # auth specs run against the preview. The env var below only documents intent on the
-      # runner side and is harmless there. See WORKFLOW.md "Mock-auth seam (E2E)".
+      # `e2e/auth.spec.ts` has two halves (#2435). Its signed-out specs need no seam and run here
+      # for real: the nav's Sign in trigger, the SignInSheet and the endpoint a social sign-in
+      # starts at. They skip themselves only on a local build with no auth configuration, so this
+      # job cannot go green having tested nothing: a deployed build with no trigger fails them.
+      # Its signed-in specs need the test-only mock-auth seam (#751), and
+      # `isMockAuthEnabled()` refuses the seam in any production build, which the preview Worker is
+      # (the bundle was built before this job), so those specs detect at runtime that it is not
+      # live and skip themselves. No `NEXT_PUBLIC_E2E_AUTH_MOCK` here: a `NEXT_PUBLIC_*` value is
+      # inlined at build time, so setting it on the runner changes nothing. See WORKFLOW.md
+      # "Mock-auth seam (E2E)".
       - name: Run Playwright auth specs
         run: npx playwright test e2e/auth.spec.ts --project=chromium --project=mobile-safari
         env:
           PLAYWRIGHT_BASE_URL: ${{ needs.upload.outputs.url }}
-          NEXT_PUBLIC_E2E_AUTH_MOCK: "1"
 
       # Upload the report only on failure: failures are the only case a maintainer needs the
       # diff for (#1127). Fail loud if the html reporter produced nothing.
