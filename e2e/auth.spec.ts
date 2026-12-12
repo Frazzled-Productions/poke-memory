@@ -267,6 +267,13 @@ test.describe("Superuser cloud-write-guard surfaces (signed-in)", () => {
 });
 
 /**
+ * Hostnames where a build with no auth configuration may legitimately render no
+ * auth trigger, so a signed-out spec may skip. Anywhere else the trigger must be
+ * there, and its absence fails the spec (#2435).
+ */
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
  * Signed-out surfaces (issue #2435): the half of this file that needs no
  * mock-auth seam, so it runs for real against a deployed build. The preview
  * Worker is a production build, so this is what `preview-upload.yml`'s
@@ -276,13 +283,6 @@ test.describe("Superuser cloud-write-guard surfaces (signed-in)", () => {
  * reports green with nothing run is the failure #2435 is about. Only a local
  * build, which carries no auth configuration, skips instead.
  */
-/**
- * Hostnames where a build with no auth configuration may legitimately render no
- * auth trigger, so a signed-out spec may skip. Anywhere else the trigger must be
- * there, and its absence fails the spec (#2435).
- */
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
 test.describe("Signed-out auth surfaces (no mock-auth seam)", () => {
   /**
    * The nav's Sign in trigger, once the session check has settled: `AuthButton`
