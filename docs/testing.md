@@ -61,7 +61,8 @@ Smoke tests in `e2e/` run in CI on a local build (`ci.yml` `e2e-browser`); `e2e/
 runs against each PR's preview version (`preview-upload.yml`, `preview-e2e`, `main`'s copy), where its
 signed-out specs run for real and its signed-in mock-seam specs skip themselves, because the preview
 is a production build (#2435; a deployed build that renders no auth trigger fails the signed-out
-specs rather than skipping them), and `e2e/auth-real.spec.ts`
+specs rather than skipping them, and because Playwright exits 0 when every test skips, the job fails
+on a JSON report with no test run, via `scripts/check-playwright-ran.mjs`), and `e2e/auth-real.spec.ts`
 against a local Worker with a fresh local D1 (`ci.yml` `e2e-real-auth`). Config in
 `playwright.config.ts`.
 

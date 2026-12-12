@@ -78,4 +78,9 @@ admits only `main`, using `main`'s config, dependencies and specs and never writ
 - **WHEN** the `preview-e2e` job runs the auth specs
 - **THEN** it sets no `NEXT_PUBLIC_E2E_AUTH_MOCK`, because a `NEXT_PUBLIC_*` value is inlined at build time and the bundle it tests was built before the job ran, so the flag could not reach it, and the preview guard test in `scripts/workflows-no-backups.test.mjs` fails if the flag comes back
 
+#### Scenario: Every auth spec skips
+
+- **WHEN** the `preview-e2e` job's Playwright run passes no test, because every spec skipped itself
+- **THEN** the job fails, because it writes the run's JSON report and refuses one with no test run (`scripts/check-playwright-ran.mjs`), so it can never report success having tested nothing
+
 Source: design D11, `.github/workflows/deploy.yml`, `.github/workflows/preview-upload.yml`, `.github/workflows/auto-release.yml`; Fraser's rulings of 19 November 2026 (ops #610) and 20 November 2026; changes `production-deploy-guard`, `preview-deploy-guard` (koinori #2925 F3 and F4), `preview-upload-trust-main` (#2415) and `preview-auth-specs` (#2435).

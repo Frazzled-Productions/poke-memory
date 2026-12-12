@@ -22,7 +22,17 @@ Fixes: poke-memory #2435
   tests is built before the job runs, so a runner-side value could not reach it. The job's comments
   now say which half runs against the preview and which skips itself.
 - **A guard test** in `scripts/workflows-no-backups.test.mjs` (the preview guard) fails if the job
-  stops running `e2e/auth.spec.ts`, or sets the seam flag again.
+  stops running `e2e/auth.spec.ts`, drops either project, sets the seam flag again, or loses the
+  zero-tests-run guard (the `--add-reporter=json` run, the report file it writes, or the step that
+  reads it). It reads those pins from the one step that runs the suite and checks that the guard
+  step comes after it, so prose in a comment cannot satisfy them.
+- **A zero-tests-run guard.** `scripts/check-playwright-ran.mjs` reads the run's JSON report and
+  fails the job when no test ran, because Playwright exits 0 when every test skips itself. A count
+  that is missing or not a number also counts as nothing ran, so it fails closed rather than
+  trusting a report it cannot read. The job writes that report (`--add-reporter=json` plus
+  `PLAYWRIGHT_JSON_OUTPUT_FILE`, the file ignored in `.gitignore`) and runs the script as a
+  `Fail if no auth spec ran` step, so a later edit that re-skips the whole suite fails the job
+  instead of passing quietly. Its cases live in `scripts/check-playwright-ran.test.mjs`.
 - **Docs**: `WORKFLOW.md` (the Preview upload rows and Mock-auth seam) and `docs/testing.md` say the
   signed-out half is what runs against the preview. The same rows lose two stale claims about
   `CLOUDFLARE_PREVIEW_API_TOKEN` ("none exists today", "not created yet"): it was created on
@@ -46,8 +56,10 @@ Fixes: poke-memory #2435
 - **README screenshots:** no change.
 - **Changelog fragments and the release:** no fragment, because nothing user-visible changes: this is
   CI and test code only, like the earlier workflow-only changes.
-- **CI and GitHub Actions:** the `preview-e2e` job in `preview-upload.yml`, and the preview guard
-  test in `scripts/workflows-no-backups.test.mjs`.
+- **CI and GitHub Actions:** the `preview-e2e` job in `preview-upload.yml`, the preview guard test
+  in `scripts/workflows-no-backups.test.mjs`, the zero-tests-run guard
+  (`scripts/check-playwright-ran.mjs` with its test), and the `.gitignore` entry for the report the
+  job writes.
 
 ## Removes
 

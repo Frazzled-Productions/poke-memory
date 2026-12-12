@@ -286,19 +286,40 @@ describe("preview guard", () => {
     expect(code(jobBlock(text("deploy.yml"), "preview"))).not.toMatch(/db\/d1\/migrations/);
   });
 
-  it("runs the auth spec's signed-out half on the preview, and sets no seam flag", () => {
+  it("runs the auth spec's signed-out half on the preview, and fails when nothing ran", () => {
     const job = jobBlock(text("preview-upload.yml"), "preview-e2e");
     expect(job).not.toBe("");
+    const at = (re) => steps(job).findIndex((s) => re.test(code(s)));
     // The spec file the preview job runs is fixed here (#829); its signed-out specs are the half
-    // that needs no seam, so they run for real against the preview (#2435).
-    expect(job).toMatch(/npx playwright test e2e\/auth\.spec\.ts\b/);
-    // Both projects, the same pair `ci.yml`'s `e2e-browser` matrix runs.
-    expect(job).toMatch(/--project=chromium --project=mobile-safari/);
+    // that needs no seam, so they run for real against the preview (#2435), under the same project
+    // pair `ci.yml`'s `e2e-browser` matrix runs. Everything below is read from the one step that
+    // runs the suite, never from the whole job block, so no comment can satisfy a pin.
+    const run = at(/npx playwright test e2e\/auth\.spec\.ts\b/);
+    expect(run, "the step that runs the auth specs").toBeGreaterThan(-1);
+    const runner = code(steps(job)[run]);
+    expect(runner).toMatch(/--project=chromium --project=mobile-safari/);
     // `NEXT_PUBLIC_*` is inlined at build time and the preview bundle is built before this job
     // runs, so setting the mock-auth flag here would change nothing and would only imply the
-    // signed-in specs run against the preview, which they cannot (#2435). Comments are stripped,
-    // so the prose above the step does not count as setting it.
-    expect(code(job)).not.toMatch(/NEXT_PUBLIC_E2E_AUTH_MOCK/);
+    // signed-in specs run against the preview, which they cannot (#2435).
+    expect(runner).not.toMatch(/NEXT_PUBLIC_E2E_AUTH_MOCK/);
+    // Playwright exits 0 when every test skips, so the run also writes a json report and a later
+    // step fails the job when no test ran at all (#2435). Both halves of that are pinned: the
+    // reporter and the file it writes, on the run step, and the guard that reads that file after it.
+    expect(runner).toMatch(/--add-reporter=json/);
+    expect(runner).toMatch(/PLAYWRIGHT_JSON_OUTPUT_FILE: playwright-auth-results\.json/);
+    // A red suite must fail the job: `continue-on-error` here would report green having run tests
+    // that failed, which is the same class of hole as #2435.
+    expect(steps(job)[run]).not.toMatch(/continue-on-error/);
+    const guard = at(/check-playwright-ran\.mjs/);
+    expect(guard, "the guard step runs after the specs it reads").toBeGreaterThan(run);
+    const guardStep = steps(job)[guard];
+    expect(code(guardStep)).toMatch(
+      /node scripts\/check-playwright-ran\.mjs playwright-auth-results\.json/,
+    );
+    // The guard has to be able to fail the job: no `continue-on-error`, and no step-level `if:`
+    // that would skip it on a green run.
+    expect(guardStep).not.toMatch(/continue-on-error/);
+    expect(guardStep).not.toMatch(/^ {8}if:/m);
   });
 
   it("migrates and seeds the preview database from the production job, after production deploys", () => {

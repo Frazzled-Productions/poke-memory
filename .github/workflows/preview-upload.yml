@@ -276,18 +276,28 @@ jobs:
 
       # `e2e/auth.spec.ts` has two halves (#2435). Its signed-out specs need no seam and run here
       # for real: the nav's Sign in trigger, the SignInSheet and the endpoint a social sign-in
-      # starts at. They skip themselves only on a local build with no auth configuration, so this
-      # job cannot go green having tested nothing: a deployed build with no trigger fails them.
-      # Its signed-in specs need the test-only mock-auth seam (#751), and
-      # `isMockAuthEnabled()` refuses the seam in any production build, which the preview Worker is
-      # (the bundle was built before this job), so those specs detect at runtime that it is not
-      # live and skip themselves. No `NEXT_PUBLIC_E2E_AUTH_MOCK` here: a `NEXT_PUBLIC_*` value is
-      # inlined at build time, so setting it on the runner changes nothing. See WORKFLOW.md
-      # "Mock-auth seam (E2E)".
+      # starts at. They skip themselves only on a local build with no auth configuration, so a
+      # deployed build with no trigger fails them. Its signed-in specs need the test-only
+      # mock-auth seam (#751), and `isMockAuthEnabled()` refuses the seam in any production build,
+      # which the preview Worker is (the bundle was built before this job), so those specs detect
+      # at runtime that it is not live and skip themselves. No `NEXT_PUBLIC_E2E_AUTH_MOCK` here: a
+      # `NEXT_PUBLIC_*` value is inlined at build time, so setting it on the runner changes
+      # nothing. See WORKFLOW.md "Mock-auth seam (E2E)".
       - name: Run Playwright auth specs
-        run: npx playwright test e2e/auth.spec.ts --project=chromium --project=mobile-safari
+        run: npx playwright test e2e/auth.spec.ts --project=chromium --project=mobile-safari --add-reporter=json
         env:
           PLAYWRIGHT_BASE_URL: ${{ needs.upload.outputs.url }}
+          # `--add-reporter=json` adds the json reporter on top of the configured github + html
+          # pair. This points it at a file for the next step instead of stdout: without it the
+          # reporter prints the whole report into this public job log.
+          PLAYWRIGHT_JSON_OUTPUT_FILE: playwright-auth-results.json
+
+      # Playwright exits 0 when every test skips, which is how this job went green having run
+      # nothing (#2435). The signed-out specs above cannot skip on a deployed build, and this
+      # makes the runner itself refuse a report in which no test ran at all, so a later edit that
+      # re-skips the whole suite fails the job rather than passing quietly.
+      - name: Fail if no auth spec ran
+        run: node scripts/check-playwright-ran.mjs playwright-auth-results.json
 
       # Upload the report only on failure: failures are the only case a maintainer needs the
       # diff for (#1127). Fail loud if the html reporter produced nothing.
