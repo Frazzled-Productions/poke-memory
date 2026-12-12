@@ -320,6 +320,9 @@ describe("preview guard", () => {
     // that would skip it on a green run.
     expect(guardStep).not.toMatch(/continue-on-error/);
     expect(guardStep).not.toMatch(/^ {8}if:/m);
+    // Nor at job level: that would report the whole job green while this check is red, the same
+    // class of hole as #2435.
+    expect(code(job)).not.toMatch(/continue-on-error/);
   });
 
   it("migrates and seeds the preview database from the production job, after production deploys", () => {

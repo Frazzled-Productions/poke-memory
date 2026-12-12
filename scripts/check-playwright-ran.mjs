@@ -39,15 +39,16 @@ export function testsRun(report) {
 }
 
 /**
- * One count from a report, or 0 when it is missing or not a finite number.
- * Playwright always writes numbers, so this only matters for a report from
- * somewhere else, and it fails closed rather than trusting a value it cannot
- * read.
+ * One count from a report, or 0 when it is not a positive finite number.
+ * Playwright writes a non-negative integer, so this only matters for a report
+ * from somewhere else, and it fails closed rather than trusting a value it
+ * cannot read: a count that is negative, or not a number at all, reads as
+ * nothing ran.
  * @param {unknown} value
  * @returns {number}
  */
 function count(value) {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 /**
@@ -64,14 +65,16 @@ export function ranNothing(report) {
 
 /**
  * A one-line summary of a report's counts, for the log and the failure message.
+ * Counts the guard could not read read as 0, so this line never shows a count
+ * the guard did not accept as a run.
  * @param {unknown} report
  * @returns {string}
  */
 export function summary(report) {
   const stats = report?.stats ?? {};
   return (
-    `expected ${stats.expected ?? 0}, flaky ${stats.flaky ?? 0}, ` +
-    `skipped ${stats.skipped ?? 0}, unexpected ${stats.unexpected ?? 0}`
+    `expected ${count(stats.expected)}, flaky ${count(stats.flaky)}, ` +
+    `skipped ${count(stats.skipped)}, unexpected ${count(stats.unexpected)}`
   );
 }
 

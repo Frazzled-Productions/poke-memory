@@ -78,10 +78,23 @@ describe("check-playwright-ran", () => {
     expect(testsRun({ stats: { expected: Number.NaN, flaky: 0 } })).toBe(0);
   });
 
+  it("counts a negative count as nothing ran, not as a run", () => {
+    // `Number.isFinite(-1)` is true, so a negative would otherwise read as a
+    // run and let a report the guard cannot trust through.
+    expect(testsRun({ stats: { expected: -1, flaky: 0 } })).toBe(0);
+    expect(ranNothing({ stats: { expected: -1, flaky: 0 } })).toBe(true);
+    expect(runGuard({ stats: { expected: -1, flaky: 0 } })).toMatchObject({ status: 1 });
+  });
+
   it("names every count in the summary line", () => {
     expect(summary({ stats: { expected: 6, flaky: 0, skipped: 12, unexpected: 1 } })).toBe(
       "expected 6, flaky 0, skipped 12, unexpected 1",
     );
     expect(summary({})).toBe("expected 0, flaky 0, skipped 0, unexpected 0");
+    // A count it cannot read reads as 0, so the line never shows a run the
+    // guard did not accept as one.
+    expect(summary({ stats: { expected: "6", skipped: 12 } })).toBe(
+      "expected 0, flaky 0, skipped 12, unexpected 0",
+    );
   });
 });

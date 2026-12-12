@@ -28,8 +28,8 @@ Fixes: poke-memory #2435
   step comes after it, so prose in a comment cannot satisfy them.
 - **A zero-tests-run guard.** `scripts/check-playwright-ran.mjs` reads the run's JSON report and
   fails the job when no test ran, because Playwright exits 0 when every test skips itself. A count
-  that is missing or not a number also counts as nothing ran, so it fails closed rather than
-  trusting a report it cannot read. The job writes that report (`--add-reporter=json` plus
+  that is missing, negative or not a number also counts as nothing ran, so it fails closed rather
+  than trusting a report it cannot read. The job writes that report (`--add-reporter=json` plus
   `PLAYWRIGHT_JSON_OUTPUT_FILE`, the file ignored in `.gitignore`) and runs the script as a
   `Fail if no auth spec ran` step, so a later edit that re-skips the whole suite fails the job
   instead of passing quietly. Its cases live in `scripts/check-playwright-ran.test.mjs`.
