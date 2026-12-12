@@ -5,9 +5,10 @@ updates:
     # Open PRs against the qa integration branch, not main. All PR-producing
     # paths target qa; dependency PRs ride the qa -> main promotion PR.
     target-branch: "qa"
+    # Monthly: Poke Memory is parked, so weekly version PRs are noise. Security
+    # updates (enabled in the repo settings) are not bound by this schedule.
     schedule:
-      interval: "weekly"
-      day: "monday"
+      interval: "monthly"
     open-pull-requests-limit: 5
     # A new release waits 7 days before a PR is opened; security updates bypass this
     # (org reference: Frazzled-Productions/.github templates/dependabot.yml, ops A10).
@@ -42,9 +43,10 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     target-branch: "qa"
+    # Monthly: Poke Memory is parked, so weekly version PRs are noise. Security
+    # updates (enabled in the repo settings) are not bound by this schedule.
     schedule:
-      interval: "weekly"
-      day: "monday"
+      interval: "monthly"
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
