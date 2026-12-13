@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { seedIdb, awaitSeedIdb } from "./helpers/seedIdb";
 import { addOnboardingPreDismiss } from "./helpers/onboarding";
 
@@ -7,7 +7,16 @@ test.beforeEach(async ({ page }) => {
 });
 
 /**
- * Signed-in UI coverage via the test-only mock-auth seam (issue #751).
+ * The auth specs, in two halves.
+ *
+ * **Signed-out surfaces (issue #2435).** The specs that need no seam: they
+ * assert what a signed-out visitor gets on a real deployment (the nav trigger,
+ * the SignInSheet, the endpoint a social sign-in starts at). These are the
+ * specs that run for real in `preview-upload.yml`'s `preview-e2e` job, because
+ * the preview Worker is a production build, where the mock-auth seam below is
+ * never live.
+ *
+ * **Signed-in UI via the test-only mock-auth seam (issue #751).**
  *
  * `e2e/` is otherwise guest-mode only. These specs exercise the signed-in
  * render path in a real browser: avatar render, sign-out button, signed-in
@@ -15,15 +24,14 @@ test.beforeEach(async ({ page }) => {
  * surfaces.
  *
  * The seam (`lib/auth/mockAuth.ts`) is activated by `NEXT_PUBLIC_E2E_AUTH_MOCK=1`
- * in a non-production build (`deploy.yml`'s `preview-e2e` job runs this spec
- * against each PR's preview version, where the signed-in specs skip themselves
- * because that is a production build). It is provably unreachable
+ * in a non-production build. It is provably unreachable
  * in production builds - `isMockAuthEnabled()` short-circuits on
  * `NODE_ENV === "production"`, and `next.config.ts` fails the build loudly if
  * the flag is ever set in a production build. See `lib/auth/mockAuth.test.ts`.
  *
- * When the seam is inactive (no flag, e.g. a local run without it) the app
- * renders guest-mode and these specs are skipped at runtime - see `skipUnless`.
+ * When the seam is inactive (no flag, e.g. a local run without it, or any
+ * deployed build including the per-PR preview) the app renders guest-mode and
+ * these specs are skipped at runtime - see `skipUnless`.
  *
  * The mock cloud fixture defaults to an entirely empty cloud. The conflict
  * spec seeds a non-empty `card_reviews` fixture into localStorage so one
@@ -255,5 +263,102 @@ test.describe("Superuser cloud-write-guard surfaces (signed-in)", () => {
     for (let i = 0; i < count; i++) {
       await expect(enabledRetry.nth(i)).toBeDisabled();
     }
+  });
+});
+
+/**
+ * Hostnames where a build with no auth configuration may legitimately render no
+ * auth trigger, so a signed-out spec may skip. Anywhere else the trigger must be
+ * there, and its absence fails the spec (#2435).
+ */
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * Signed-out surfaces (issue #2435): the half of this file that needs no
+ * mock-auth seam, so it runs for real against a deployed build. The preview
+ * Worker is a production build, so this is what `preview-upload.yml`'s
+ * `preview-e2e` job actually tests there.
+ *
+ * A missing auth trigger fails these specs on any deployed build: a job that
+ * reports green with nothing run is the failure #2435 is about. Only a local
+ * build, which carries no auth configuration, skips instead.
+ */
+test.describe("Signed-out auth surfaces (no mock-auth seam)", () => {
+  /**
+   * The nav's Sign in trigger, once the session check has settled: `AuthButton`
+   * renders nothing while it is loading, so the trigger appears a moment after
+   * the first paint. This waits for it, where `e2e/sign-in-sheet.spec.ts` takes
+   * one look with `isVisible()` and skips if the app has not painted yet.
+   */
+  async function signInTrigger(page: Page): Promise<Locator> {
+    const trigger = page.getByRole("button", { name: "Sign in" }).first();
+    const visible = await trigger
+      .waitFor({ state: "visible", timeout: 15_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (visible) return trigger;
+
+    const { hostname, origin } = new URL(page.url());
+    if (LOCAL_HOSTS.has(hostname)) {
+      test.skip(true, "this local build renders no auth trigger");
+    }
+    throw new Error(
+      `No Sign in trigger on ${origin} after 15s. A deployed build must render one, ` +
+        "signed in or not; without it this suite tests nothing (#2435).",
+    );
+  }
+
+  test("the signed-out nav offers Sign in and no signed-in controls", async ({ page }) => {
+    await page.goto("/");
+    const trigger = await signInTrigger(page);
+
+    await expect(trigger).toBeEnabled();
+    // Signed out: no Sign out control. This is the one assertion here that a
+    // signed-in render would break, so it catches auth state leaking into a
+    // visitor's view.
+    await expect(page.getByRole("button", { name: "Sign out" })).toHaveCount(0);
+  });
+
+  test("the SignInSheet opens from the nav and offers every door", async ({ page }) => {
+    await page.goto("/");
+    const trigger = await signInTrigger(page);
+
+    await trigger.click();
+    const dialog = page.getByRole("dialog", { name: /keep your progress safe/i });
+    await expect(dialog).toBeVisible();
+
+    // Both social doors, and the username/password door below them.
+    await expect(dialog.getByRole("button", { name: "Continue with GitHub" })).toBeEnabled();
+    await expect(dialog.getByRole("button", { name: "Continue with Google" })).toBeEnabled();
+    await expect(dialog.getByLabel("Username")).toBeVisible();
+    await expect(dialog.getByLabel("Password")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Create account" })).toBeVisible();
+  });
+
+  test("starting a social sign-in calls this deployment's own auth endpoint", async ({ page }) => {
+    await page.goto("/");
+    const trigger = await signInTrigger(page);
+
+    const origin = new URL(page.url()).origin;
+    await trigger.click();
+    const dialog = page.getByRole("dialog", { name: /keep your progress safe/i });
+    await expect(dialog).toBeVisible();
+
+    // Refuse the call: nothing in this suite should reach GitHub. Playwright
+    // still reports the request, and `/api` paths carry no service-worker route
+    // (public/sw/sw.js), so the abort lands.
+    await page.route("**/api/auth/sign-in/social", (route) => route.abort());
+    const started = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" && request.url().includes("/api/auth/sign-in/social"),
+    );
+    await dialog.getByRole("button", { name: "Continue with GitHub" }).click();
+
+    // The client is built with no base URL of its own (lib/auth/client.ts), so
+    // Better Auth's own origin decides where the provider is told to come back:
+    // this deployment's. A hard-coded production URL would break every preview
+    // and qa deployment, and this assertion is what catches it.
+    const request = await started;
+    expect(new URL(request.url()).origin).toBe(origin);
   });
 });
