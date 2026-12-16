@@ -52,8 +52,8 @@
     "@emnapi/core": "^1.11.3",
     "@emnapi/runtime": "^1.11.3",
     "@napi-rs/wasm-runtime": "^1.2.7",
-    "@opennextjs/cloudflare": "^1.20.17",
-    "@sentry/nextjs": "^11.1.0",
+    "@opennextjs/cloudflare": "^1.21.1",
+    "@sentry/nextjs": "^11.27.0",
     "bcryptjs": "^3.0.3",
     "better-auth": "^1.7.22",
     "esbuild-wasm": "^0.28.2",
@@ -99,6 +99,6 @@
     "vitest": "^5.0.2",
     "wait-on": "^9.5.1",
     "wanakana": "^5.3.1",
-    "wrangler": "^4.161.0"
+    "wrangler": "^4.175.0"
   }
 }
