@@ -103,6 +103,8 @@ export function PasturePokemon({ card, onMarkSeen }: Props) {
   }, [playCry, triggerHop, card.state.seenInPasture, card.id, onMarkSeen, showPopover]);
 
   const handlePointerDown = useCallback(() => {
+    // Releasing outside the sprite can leave the previous press without a click.
+    longPressFiredRef.current = false;
     longPressTimerRef.current = setTimeout(() => {
       longPressTimerRef.current = null;
       longPressFiredRef.current = true;

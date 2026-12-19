@@ -283,6 +283,28 @@ describe("PasturePokemon - popover locale names", () => {
     });
   }
 
+  it.each(["off sprite", "on sprite"])("keeps the next tap after a long press released %s", async (release) => {
+    using play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    render(<PasturePokemon card={makeCard()} onMarkSeen={vi.fn()} />);
+    const btn = screen.getByRole("button", { name: "Bulbasaur" });
+    await openPopover(btn);
+    if (release === "off sprite") {
+      fireEvent.pointerLeave(btn);
+      fireEvent.pointerUp(document.body);
+    } else {
+      fireEvent.pointerUp(btn);
+      fireEvent.click(btn);
+    }
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(play).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(btn);
+    fireEvent.pointerUp(btn);
+    fireEvent.click(btn);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
   it("popover aria-label uses English locale name (en)", async () => {
     const card = makeCard({ state: makeReviewState({ seenInPasture: true }) });
     render(<PasturePokemon card={card} onMarkSeen={vi.fn()} />);
