@@ -49,7 +49,7 @@ describe("BulletText", () => {
     const link = screen.getByRole("link", { name: "#487" });
     expect(link).toHaveAttribute(
       "href",
-      "https://github.com/fraserbrookhouse/poke-memory/issues/487",
+      "https://github.com/Frazzled-Productions/poke-memory/issues/487",
     );
   });
 });

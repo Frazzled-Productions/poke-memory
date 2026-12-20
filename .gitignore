@@ -14,6 +14,10 @@
 /coverage
 /test-results/
 /playwright-report/
+# the preview job's Playwright JSON report (`preview-upload.yml`, read by
+# scripts/check-playwright-ran.mjs); written in the job's workspace and by
+# anyone replaying that command locally, never committed (#2435)
+/playwright-auth-results.json
 
 # next.js
 /.next/

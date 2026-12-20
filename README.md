@@ -158,7 +158,7 @@ npx playwright install          # one-time browser install
 npm run test:e2e                # runs against http://localhost:3000
 ```
 
-E2E smoke tests run automatically in CI; the sign-in specs run against each pull request's preview Worker version.
+E2E smoke tests run automatically in CI; `e2e/auth.spec.ts` also runs against each pull request's preview Worker version, where its signed-out specs run for real and its signed-in mock-seam specs skip themselves (#2435).
 
 ## Stack
 

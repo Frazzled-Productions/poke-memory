@@ -55,7 +55,7 @@ function renderInline(text: string): ReactNode[] {
         <Fragment key={key++}>
           {"("}
           <a
-            href={`https://github.com/fraserbrookhouse/poke-memory/issues/${num}`}
+            href={`https://github.com/Frazzled-Productions/poke-memory/issues/${num}`}
             className="text-theme-primary underline underline-offset-2 hover:no-underline"
             rel="noreferrer"
             target="_blank"
