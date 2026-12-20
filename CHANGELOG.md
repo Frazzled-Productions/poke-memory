@@ -6,6 +6,13 @@ All notable user-facing changes to poke-memory. Format loosely based on [Keep a 
 
 <!-- Add changelog entries to changelog.d/unreleased/ - see changelog.d/README.md -->
 
+## [0.12.1] - 2026-12-20
+
+### Fixed
+
+- Issue links in What’s New now open the correct GitHub repository (#2321).
+- In the Pasture and biome view, the first tap now works after you hold a sprite and release outside it.
+
 ## [0.12.0] - 2026-11-20
 
 ### Added
@@ -1941,7 +1948,8 @@ All notable user-facing changes to poke-memory. Format loosely based on [Keep a 
 - **Planner scope warning + `/split`** - when a plan touches too many files or surfaces, the planner appends a scope warning and a suggested split. Commenting `/split` creates the proposed child issues as native GitHub sub-issues of the parent, inheriting its priority label.
 - **Standalone `auto-review.yml`** - code-review now runs as its own workflow on `pull_request` open instead of as a final step inside `auto-issue.yml`'s implement job. Bot-opened PRs still get exactly one review on creation; manually-opened PRs (e.g. when an App-permissions block forces a manual push) can opt in by adding an `auto-review` label, restoring the `/fix` loop. Closes [#33](https://github.com/fraserbrookhouse/poke-memory/issues/33).
 
-[Unreleased]: https://github.com/fraserbrookhouse/poke-memory/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/fraserbrookhouse/poke-memory/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/fraserbrookhouse/poke-memory/releases/tag/v0.12.1
 [0.12.0]: https://github.com/fraserbrookhouse/poke-memory/releases/tag/v0.12.0
 [0.11.15]: https://github.com/fraserbrookhouse/poke-memory/releases/tag/v0.11.15
 [0.11.14]: https://github.com/fraserbrookhouse/poke-memory/releases/tag/v0.11.14
