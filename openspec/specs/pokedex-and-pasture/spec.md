@@ -602,8 +602,8 @@ Dates use `dmy-year` in UTC, not the player's date setting.
 
 #### Scenario: Long press slides off the sprite
 
-- **WHEN** the popover opens, the pointer leaves the sprite and the player then taps it
-- **THEN** that tap does nothing and the popover stays until a second tap, which looks wrong: #2348
+- **WHEN** the popover opens, the player releases outside the sprite without a click and the player then taps it
+- **THEN** the first tap SHALL dismiss the popover and play the cry once
 
 Source: `components/pasture/PasturePokemon.tsx:20`, `components/pasture/PasturePokemon.tsx:62`, `components/pasture/PasturePokemon.tsx:82`, `components/pasture/PasturePokemon.tsx:105`, `components/pasture/PasturePokemon.tsx:128`, `components/pasture/PasturePokemon.tsx:138`, `components/pasture/PasturePokemon.tsx:161`, `components/pasture/PasturePokemon.test.tsx:1`.
 
