@@ -574,7 +574,7 @@ admits only `main`, using `main`'s config, dependencies and specs and never writ
 
 #### Scenario: No token
 
-- **WHEN** `Preview` holds no `CLOUDFLARE_PREVIEW_API_TOKEN` (every pull request today, Dependabot and forks)
+- **WHEN** `Preview` holds no `CLOUDFLARE_PREVIEW_API_TOKEN` (Dependabot and fork pull requests)
 - **THEN** the upload skips with a notice and the run is green, and the pull request's own build still runs
 
 #### Scenario: Before the next promotion
@@ -600,9 +600,19 @@ admits only `main`, using `main`'s config, dependencies and specs and never writ
 #### Scenario: End-to-end tests
 
 - **WHEN** a preview version was uploaded for a pull request
-- **THEN** `main`'s auth specs run against the preview version URL
+- **THEN** `main`'s signed-out auth specs run against the preview version URL, and the signed-in specs in the same file, which need the mock-auth seam, skip themselves, because the preview Worker is a production build and the seam is never live in one
 
-Source: design D11, `.github/workflows/deploy.yml`, `.github/workflows/preview-upload.yml`, `.github/workflows/auto-release.yml`; Fraser's rulings of 19 November 2026 (ops #610) and 20 November 2026; changes `production-deploy-guard`, `preview-deploy-guard` (koinori #2925 F3 and F4) and `preview-upload-trust-main` (#2415).
+#### Scenario: The seam flag is not set on the runner
+
+- **WHEN** the `preview-e2e` job runs the auth specs
+- **THEN** it sets no `NEXT_PUBLIC_E2E_AUTH_MOCK`, because a `NEXT_PUBLIC_*` value is inlined at build time and the bundle it tests was built before the job ran, so the flag could not reach it, and the preview guard test in `scripts/workflows-no-backups.test.mjs` fails if the flag comes back
+
+#### Scenario: Every auth spec skips
+
+- **WHEN** the `preview-e2e` job's Playwright run passes no test, because every spec skipped itself
+- **THEN** the job fails, because it writes the run's JSON report and refuses one with no test run (`scripts/check-playwright-ran.mjs`), so it can never report success having tested nothing
+
+Source: design D11, `.github/workflows/deploy.yml`, `.github/workflows/preview-upload.yml`, `.github/workflows/auto-release.yml`; Fraser's rulings of 19 November 2026 (ops #610) and 20 November 2026; changes `production-deploy-guard`, `preview-deploy-guard` (koinori #2925 F3 and F4), `preview-upload-trust-main` (#2415) and `preview-auth-specs` (#2435).
 
 ### Requirement: Preview databases hold seeded test data
 
