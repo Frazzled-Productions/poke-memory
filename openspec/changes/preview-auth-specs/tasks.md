@@ -16,4 +16,6 @@
 
 ## 2. After merge
 
-- [ ] 2.1 Fraser promotes `qa` to `main`; the next preview run's `Preview auth specs` job then runs the signed-out specs for real, because `workflow_run` workflows run only from the default branch. Verify: that job's log shows the signed-out specs passed and the signed-in ones skipped, not "12 skipped".
+- [x] 2.1 After promotion #2461, [Preview auth specs](https://github.com/Frazzled-Productions/poke-memory/actions/runs/50707496595/job/156470785840) ran `e2e/auth.spec.ts` on Chromium and Mobile Safari against the PR #2464 Worker. The guard passed with 6 expected, 0 flaky, 12 skipped and 0 unexpected.
+  - The log gives totals only. At checkout `bace1113b7f27dae321b03b4d9126f5cac8d86f4`, the three signed-out cases (nav, SignInSheet and same-origin social sign-in request) can skip only on a local host. All three therefore passed on each project.
+  - The production Worker disables mock auth and the job sets no `NEXT_PUBLIC_E2E_AUTH_MOCK`. The four Signed-in UI cases and two Superuser cloud-write-guard cases skip when signed out, accounting for all 12 skips across both projects.
