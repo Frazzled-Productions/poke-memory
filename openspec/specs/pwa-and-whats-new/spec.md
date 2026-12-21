@@ -735,8 +735,8 @@ Source: `lib/changelog/parse.ts:33`, `lib/changelog/parse.ts:36`, `lib/changelog
 
 `BulletText` SHALL render backtick spans as code, `http(s)` Markdown links as links opening a new tab, a link
 with any other scheme as its plain label, and `(#N)` as a link to
-`github.com/fraserbrookhouse/poke-memory/issues/N`. That address answers 404, as the repo is now under
-Frazzled-Productions (#2321). Everything else SHALL be plain text.
+`github.com/Frazzled-Productions/poke-memory/issues/N`.
+Everything else SHALL be plain text.
 
 #### Scenario: Unsafe link
 
@@ -746,7 +746,7 @@ Frazzled-Productions (#2321). Everything else SHALL be plain text.
 #### Scenario: Issue reference
 
 - **WHEN** a bullet ends `(#2000)`
-- **THEN** it links to the old owner's path, which is a 404 (#2321)
+- **THEN** it links to `https://github.com/Frazzled-Productions/poke-memory/issues/2000`
 
 Source: `components/whats-new/BulletText.tsx:14`, `components/whats-new/BulletText.tsx:24`, `components/whats-new/BulletText.tsx:37`, `components/whats-new/BulletText.tsx:58`, `components/whats-new/BulletText.test.tsx:1`.
 
