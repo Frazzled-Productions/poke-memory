@@ -240,3 +240,19 @@ describe("readIgnoreRules", () => {
     expect(readIgnoreRules(text)).toEqual({ npm: [] });
   });
 });
+
+describe("dependabot.yml: parked-app schedule", () => {
+  // Poke Memory is parked: version-update PRs come monthly, not weekly. Security
+  // updates bypass the schedule, so this does not delay them. Change this test
+  // deliberately if the app is un-parked.
+  it("runs every update entry monthly", () => {
+    const config = readFileSync(resolve(repoRoot, ".github/dependabot.yml"), "utf8");
+    const entries = config.split(/^ {2}- package-ecosystem:/m).slice(1);
+    expect(entries.length).toBeGreaterThanOrEqual(2);
+    for (const entry of entries) {
+      expect(entry).toMatch(/^ {6}interval:\s*"monthly"\s*$/m);
+      // `day` only applies to a weekly schedule.
+      expect(entry).not.toMatch(/^ {6}day:/m);
+    }
+  });
+});
