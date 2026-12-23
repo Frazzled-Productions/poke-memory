@@ -4,10 +4,9 @@
 
 `isBackupFile` SHALL require `version` 1, a string `exportedAt`, a `cards` array of base-shaped cards,
 `limits.name` and `limits.evolution` with numeric per-day limits, and the five numeric core settings.
-`limits.reverse` and other settings are optional. `validateBackup` SHALL answer "This file isn't a valid
-poke-memory backup." for unreadable or malformed files, and name a
-`version` that is present and not 1. A file with two cards of one type, subject and locale SHALL get
-the first answer. A failed check SHALL write nothing.
+`limits.reverse` and other settings are optional. `validateBackup` SHALL call unreadable or
+malformed files, and a file holding one card twice in one locale, not a valid backup, and SHALL name a
+`version` that is present and not 1. A failed check SHALL write nothing.
 
 #### Scenario: Newer version
 
