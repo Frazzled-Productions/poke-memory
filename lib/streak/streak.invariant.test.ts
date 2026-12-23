@@ -13,6 +13,7 @@ import {
 import { mergeStreak } from "@/lib/sync/streak";
 import { computeLongestStreak } from "@/lib/stats/records";
 import { addDaysToIsoDate } from "@/lib/utils/dates";
+import { todayString } from "@/lib/review/session";
 import { checkProperty, type SeededRng } from "@/lib/testing/property";
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -177,6 +178,113 @@ describe("lib/streak invariants", () => {
         }
       },
     );
+  });
+
+  it("tokens and streaks hold up across random timezone changes, protection states and review orders (#2460)", () => {
+    // Earliest and latest zones on Earth plus odd offsets and daylight saving.
+    const ZONES = [
+      "Pacific/Kiritimati",
+      "Pacific/Auckland",
+      "Asia/Kathmandu",
+      "Europe/London",
+      "UTC",
+      "America/Los_Angeles",
+      "Pacific/Pago_Pago",
+      "Etc/GMT+12",
+    ] as const;
+    const MINUTE = 60_000;
+    let awardsSeen = 0;
+    let spendsSeen = 0;
+    let backwardStepsSeen = 0;
+
+    checkProperty(
+      { iterations: 300, seed: 2460 },
+      (rng) => {
+        const steps = rng.int(20, 90);
+        // Near-certain reviewing reaches the 30-day award; patchier runs spend.
+        const reviewProb = rng.pick([0.6, 0.9, 1]);
+        const switchProb = rng.pick([0.1, 0.5, 1]);
+        return {
+          start: Date.UTC(2026, rng.int(0, 11), rng.int(1, 28), rng.int(0, 23)),
+          balance: rng.int(0, MAX_BALANCE),
+          counter: rng.int(0, EARN_INTERVAL_DAYS - 1),
+          steps: Array.from({ length: steps }, () => ({
+            gapMinutes: rng.bool(0.5) ? rng.int(5, 120) : rng.int(600, 2200),
+            zone: rng.bool(switchProb) ? rng.pick(ZONES) : null,
+            reviews: rng.bool(reviewProb),
+            // A review from another device arriving late, out of order.
+            lateReviewDaysAgo: rng.bool(0.1) ? rng.int(1, 6) : null,
+          })),
+        };
+      },
+      ({ start, balance, counter, steps }) => {
+        let protection: StreakProtection = {
+          ...DEFAULT_STREAK_PROTECTION,
+          balance,
+          daysSinceLastEarn: counter,
+        };
+        const reviewed = new Set<string>();
+        let now = start;
+        let zone: string = "UTC";
+        let counterResets = 0;
+        let previousDay = "";
+
+        for (const step of steps) {
+          now += step.gapMinutes * MINUTE;
+          zone = step.zone ?? zone;
+          const today = todayString(new Date(now), zone);
+          if (today < previousDay) backwardStepsSeen++;
+          previousDay = today;
+          if (step.reviews) reviewed.add(today);
+          if (step.lateReviewDaysAgo !== null) {
+            reviewed.add(addDaysToIsoDate(today, -step.lateReviewDaysAgo));
+          }
+          const dates = [...reviewed];
+          const streakBefore = computeStreak(
+            effectiveStreakDates(dates, protection.spendDates),
+            today,
+          );
+
+          const result = applyProtectionStep(protection, dates, today);
+          const next = result.protection;
+
+          // Every counted day is a distinct reviewed day: 30 of them per award.
+          if (next.daysSinceLastEarn === 0 && protection.daysSinceLastEarn === EARN_INTERVAL_DAYS - 1) {
+            counterResets++;
+          }
+          expect(counterResets * EARN_INTERVAL_DAYS + next.daysSinceLastEarn).toBeLessThanOrEqual(
+            counter + reviewed.size,
+          );
+
+          // Tokens only move by an award or a recorded spend.
+          const spends = next.spendDates.length - protection.spendDates.length;
+          expect(next.balance).toBe(protection.balance + (result.earned ? 1 : 0) - spends);
+          expect(next.balance).toBeGreaterThanOrEqual(0);
+          expect(next.balance).toBeLessThanOrEqual(MAX_BALANCE);
+          for (const d of protection.spendDates) expect(next.spendDates).toContain(d);
+
+          // A timezone change never un-counts a day, and a step never costs streak.
+          if (protection.lastEarnCheckDate !== null) {
+            expect(next.lastEarnCheckDate! >= protection.lastEarnCheckDate).toBe(true);
+          }
+          expect(
+            computeStreak(effectiveStreakDates(dates, next.spendDates), today),
+          ).toBeGreaterThanOrEqual(streakBefore);
+
+          const repeat = applyProtectionStep(next, dates, today);
+          expect(repeat.protection).toEqual(next);
+
+          if (result.earned) awardsSeen++;
+          spendsSeen += spends;
+          protection = next;
+        }
+      },
+    );
+
+    // The generator must reach the cases the property is about.
+    expect(awardsSeen).toBeGreaterThan(20);
+    expect(spendsSeen).toBeGreaterThan(20);
+    expect(backwardStepsSeen).toBeGreaterThan(100);
   });
 
   it("validateStreakProtection never throws on malformed inputs and is idempotent", () => {

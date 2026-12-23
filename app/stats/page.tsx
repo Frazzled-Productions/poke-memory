@@ -15,9 +15,8 @@ import { loadSession, saveSession, bumpSessionStorageKey, STORAGE_KEY as SESSION
 import { useSeed } from "@/lib/pokemon/SeedContext";
 import { MASTERY_INTERVAL_DAYS } from "@/lib/stats/derive";
 import type { StrugglingCard } from "@/lib/stats/derive";
-import { loadSettings, saveSettings } from "@/lib/settings/persistence";
-import { BADGE_CATALOG } from "@/lib/badges/catalog";
-import { checkBadges } from "@/lib/badges/check";
+import { loadSettings } from "@/lib/settings/persistence";
+import { awardNewBadges } from "@/lib/badges/award";
 import { masteredSpeciesIds } from "@/lib/badges/derive";
 import { saveStreakData } from "@/lib/streak/persistence";
 import { runStreakProtection } from "@/lib/streak/runProtection";
@@ -310,8 +309,7 @@ export default function StatsPage() {
       // that crosses the threshold (`ReviewSession.handleGrade`). We never
       // award retroactively while a superuser flag is on; the catalog-wide
       // overlay on Journey covers that QA case without touching persisted state.
-      // This check is idempotent: `checkBadges` only returns badges not already
-      // in `earnedIdSet`, so running it on both Stats and Journey is safe.
+      // This check is idempotent: only badges not already earned are awarded, so running it on both Stats and Journey is safe.
       if (!anyFlagOn) {
         // Scoped to the active pokemonNameLocale (#1851) so ja/zh learners'
         // mastery counts toward badges; previously the implicit "en" default
@@ -321,16 +319,7 @@ export default function StatsPage() {
           false,
           settings.pokemonNameLocale,
         );
-        const earnedIdSet = new Set(settings.earnedBadges.map((b) => b.id));
-        const newlyEarned = checkBadges(masteredIds, BADGE_CATALOG, earnedIdSet);
-        if (newlyEarned.length > 0) {
-          const nowIso = new Date().toISOString();
-          const nextEntries = [
-            ...settings.earnedBadges,
-            ...newlyEarned.map((b) => ({ id: b.id, earnedAt: nowIso })),
-          ];
-          saveSettings({ ...settings, earnedBadges: nextEntries });
-        }
+        awardNewBadges(masteredIds, new Date());
       }
 
       if (db !== null && user !== null && !anyFlagOn) {
