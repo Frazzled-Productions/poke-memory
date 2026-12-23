@@ -48,7 +48,7 @@ const projectRoot = path.resolve(fileURLToPath(import.meta.url), "..", "..");
 // entryPoints/outdir all resolve against. `projectRoot` (from import.meta.url)
 // is the only reliable anchor, so pin the process cwd to it up front: invoked
 // from any subdirectory the globs would otherwise find nothing and the
-// empty-manifest guard below would throw opaquely.
+// missing-build guard below would throw opaquely.
 process.chdir(projectRoot);
 
 /**
@@ -144,10 +144,13 @@ async function main() {
     `[build-sw] precache: ${String(count)} entries (${(size / 1024).toFixed(2)} KiB)`,
   );
 
-  if (count === 0 || manifestEntries === undefined || manifestEntries.length === 0) {
+  // Look for the app shell itself: `public/` files keep the manifest from ever
+  // being empty, even with no Next build at all (#2357).
+  const appShellUrl = manifestEntries?.find((entry) => entry.url.includes("/_next/static/"))?.url;
+  if (appShellUrl === undefined) {
     throw new Error(
-      "[build-sw] precache manifest is empty - the .next build output was not found. " +
-        "Run `next build` before this script.",
+      "[build-sw] the precache manifest has no /_next/static/ files - the .next build output " +
+        "was not found. Run `next build` before this script.",
     );
   }
 
@@ -222,14 +225,14 @@ async function main() {
     throw new Error("[build-sw] esbuild did not emit sw.js");
   }
 
-  // Sanity-check the emitted worker actually carries a precache manifest and
-  // the worker logic, not an empty shell. The minified manifest array uses the
-  // hashed `/_next/static/...` URLs.
+  // Sanity-check the emitted worker actually carries the precache manifest. Look
+  // for one of its hashed URLs: `/_next/` alone also appears in the worker's own
+  // routing code, so it proves nothing (#2357).
   const swPath = path.join(outDir, "sw.js");
   const swBody = await fs.readFile(swPath, "utf-8");
-  if (!swBody.includes("/_next/")) {
+  if (!swBody.includes(appShellUrl)) {
     throw new Error(
-      "[build-sw] emitted sw.js does not reference any /_next/ precache URLs - " +
+      `[build-sw] emitted sw.js does not hold the precache URL ${appShellUrl} - ` +
         "the manifest injection failed.",
     );
   }
