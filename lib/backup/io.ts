@@ -1,5 +1,6 @@
-import { loadSession, saveSession } from "@/lib/review/persistence";
-import { loadSettings, saveSettings } from "@/lib/settings/persistence";
+import { loadSession, migrateReviewCard, type SaveResult } from "@/lib/review/persistence";
+import { loadSettings } from "@/lib/settings/persistence";
+import { saveSessionAndSettings, settingsFromBackup } from "@/lib/sync/replaceLocal";
 import type { SeedPokemon } from "@/lib/pokemon/seed";
 import { REVERSE_ID_OFFSET } from "@/lib/pokemon/seed-constants";
 import { getSeedIfLoaded } from "@/lib/pokemon/seed-async";
@@ -109,10 +110,35 @@ export async function validateBackup(
       }) as ReviewableCard,
   );
 
+  if (hasRepeatedCard(cards)) {
+    return { ok: false, error: "This file isn't a valid poke-memory backup." };
+  }
+
   return { ok: true, data: { cards, limits: parsed.limits, settings: parsed.settings } };
 }
 
-export async function applyBackup(data: ValidatedBackup): Promise<void> {
-  await saveSession({ cards: data.cards, limits: data.limits });
-  saveSettings(data.settings);
+/**
+ * True when two cards share a type, subject and language, so nothing says which
+ * copy holds the player's progress. Older files have no subject key; it is worked
+ * out on a copy, and retired cards that never get one are not compared.
+ */
+function hasRepeatedCard(cards: readonly ReviewableCard[]): boolean {
+  const seen = new Set<string>();
+  for (const card of cards) {
+    const current = { ...card, state: { ...card.state } };
+    migrateReviewCard(current);
+    if (typeof current.subjectKey !== "string") continue;
+    const key = `${current.cardType}:${current.subjectKey}:${current.locale}`;
+    if (seen.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}
+
+/** Replaces this device's cards and settings with the backup's, or changes nothing. */
+export async function applyBackup(data: ValidatedBackup): Promise<SaveResult> {
+  return saveSessionAndSettings(
+    { cards: data.cards, limits: data.limits },
+    settingsFromBackup(data.settings, loadSettings()),
+  );
 }

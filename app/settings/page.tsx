@@ -737,7 +737,11 @@ export default function SettingsPage() {
         return;
       }
     } else {
-      await applyBackup(result.data);
+      const restored = await applyBackup(result.data);
+      if (!restored.ok) {
+        setImportError(t("settings.backup.importSaveFailedSignedIn"));
+        return;
+      }
     }
     window.location.reload();
   }

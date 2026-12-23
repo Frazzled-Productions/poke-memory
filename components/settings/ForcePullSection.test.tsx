@@ -25,13 +25,16 @@ const { mockPullSession } = vi.hoisted(() => ({
   mockPullSession: vi.fn(),
 }));
 
-vi.mock("@/lib/sync/cloud", () => ({
+vi.mock("@/lib/sync/cloud", async (original) => ({
+  ...(await original<typeof import("@/lib/sync/cloud")>()),
   pullSession: mockPullSession,
   applyCloudAuthoritative: vi.fn(() => []),
+  mergeCloudIntoLocalSilent: vi.fn(() => []),
   maxCloudUpdatedAt: vi.fn(() => null),
 }));
 
-vi.mock("@/lib/sync/settings", () => ({
+vi.mock("@/lib/sync/settings", async (original) => ({
+  ...(await original<typeof import("@/lib/sync/settings")>()),
   pullSettingsWithTimestamp: vi.fn().mockResolvedValue(null),
   pullRegionalPrefs: vi.fn().mockResolvedValue(null),
 }));
@@ -44,7 +47,8 @@ vi.mock("@/lib/sync/gradeLog", () => ({
   pullGradeLog: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock("@/lib/settings/persistence", () => ({
+vi.mock("@/lib/settings/persistence", async (original) => ({
+  ...(await original<typeof import("@/lib/settings/persistence")>()),
   loadSettings: vi.fn(() => ({
     masteryRepetitions: 3,
     retentionTarget: 0.9,
@@ -60,15 +64,18 @@ vi.mock("@/lib/settings/persistence", () => ({
   saveSettings: vi.fn(),
 }));
 
-vi.mock("@/lib/streak/persistence", () => ({
+vi.mock("@/lib/streak/persistence", async (original) => ({
+  ...(await original<typeof import("@/lib/streak/persistence")>()),
   saveStreakData: vi.fn(),
 }));
 
-vi.mock("@/lib/gradelog/persistence", () => ({
+vi.mock("@/lib/gradelog/persistence", async (original) => ({
+  ...(await original<typeof import("@/lib/gradelog/persistence")>()),
   saveGradeLog: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock("@/lib/review/persistence", () => ({
+vi.mock("@/lib/review/persistence", async (original) => ({
+  ...(await original<typeof import("@/lib/review/persistence")>()),
   loadSession: vi.fn().mockResolvedValue(null),
   saveSession: vi.fn().mockResolvedValue({ ok: true }),
   bumpSessionStorageKey: vi.fn(),

@@ -6,25 +6,14 @@ import { useAuth } from "@/lib/auth/AuthContext";
 import { useSuperuser } from "@/lib/superuser/SuperuserContext";
 import {
   hasCloudData,
-  applyCloudAuthoritative,
-  maxCloudUpdatedAt,
   pullSession,
   pushSession,
 } from "@/lib/sync/cloud";
 import { loadSyncStatus, saveSyncStatus } from "@/lib/sync/persistence";
-import {
-  loadSession,
-  saveSession,
-  bumpSessionStorageKey,
-} from "@/lib/review/persistence";
-import { DEFAULT_LIMITS } from "@/lib/review/session";
+import { replaceLocalWithCloud, settingsForKeepLocal } from "@/lib/sync/replaceLocal";
+import { loadSession } from "@/lib/review/persistence";
 import { useSeed } from "@/lib/pokemon/SeedContext";
-import {
-  hasStoredSettings,
-  loadSettings,
-  saveSettings,
-  type UserSettings,
-} from "@/lib/settings/persistence";
+import { loadSettings, type UserSettings } from "@/lib/settings/persistence";
 import {
   pullUserSettingsRow,
   pullRegionalPrefs,
@@ -37,16 +26,11 @@ import {
   pullGradeLog,
   pushGradeLog,
 } from "@/lib/sync/gradeLog";
-import {
-  loadStreakData,
-  saveStreakData,
-} from "@/lib/streak/persistence";
+import { loadStreakData } from "@/lib/streak/persistence";
 import {
   loadGradeLog,
-  saveGradeLog,
   type GradeLogEntry,
 } from "@/lib/gradelog/persistence";
-import { seedOptsFromSettings } from "@/lib/review/seedOpts";
 import type { CloudRow } from "@/lib/sync/cloud";
 import type { ReviewableCard } from "@/lib/review/session";
 import { mutedText, pageTitle, sectionHeadingSm } from "@/lib/utils/class-names";
@@ -192,16 +176,25 @@ export default function CallbackCompletePage() {
           pullRegionalPrefs(db, user.id).catch(() => null),
         ]);
         if (cancelled) return;
-        await applyCloud({
-          cloudRows: cloudRows!,
-          cloudSettings: settingsRow?.settings ?? null,
-          cloudSettingsUpdatedAt: settingsRow?.updatedAt ?? null,
-          cloudLastResetAt: settingsRow?.lastResetAt ?? null,
-          cloudPrefs,
-          cloudStreak,
-          cloudGradeLog,
-        });
-        if (!cancelled) router.replace("/");
+        const saved = await replaceLocalWithCloud(
+          {
+            rows: cloudRows!,
+            settings: settingsRow?.settings ?? null,
+            settingsUpdatedAt: settingsRow?.updatedAt ?? null,
+            lastResetAt: settingsRow?.lastResetAt ?? null,
+            prefs: cloudPrefs,
+            streak: cloudStreak,
+            gradeLog: cloudGradeLog,
+          },
+          seed,
+          user.id,
+        );
+        if (cancelled) return;
+        if (!saved.ok) {
+          setStatus({ kind: "error" });
+          return;
+        }
+        router.replace("/");
         return;
       }
       // Both sides have card data - collect everything needed for the picker
@@ -241,76 +234,6 @@ export default function CallbackCompletePage() {
     return () => { cancelled = true; };
   }, [loading, user, db, router, retryCount, seed, ownerAtArrival]);
 
-  async function applyCloud(data: {
-    cloudRows: CloudRow[];
-    cloudSettings: UserSettings | null;
-    cloudSettingsUpdatedAt: string | null;
-    cloudLastResetAt: string | null;
-    cloudPrefs: RegionalPrefs | null;
-    cloudStreak: string[] | null;
-    cloudGradeLog: GradeLogEntry[] | null;
-  }) {
-    // Apply settings first so the seed opts pick up the cloud-side card-type
-    // flags (#391). Regional prefs overlay non-null fields onto the
-    // freshly-applied settings.
-    if (data.cloudSettings !== null) {
-      saveSettings(data.cloudSettings);
-    } else if (!hasStoredSettings()) {
-      // No cloud settings AND no local settings → leave settings at defaults.
-      // saveSession below will run with DEFAULT_SETTINGS opts.
-    }
-    if (data.cloudPrefs !== null) {
-      const local = loadSettings();
-      const next = {
-        ...local,
-        ...(data.cloudPrefs.timezone !== null ? { timezone: data.cloudPrefs.timezone } : {}),
-        ...(data.cloudPrefs.dateFormat !== null ? { dateFormat: data.cloudPrefs.dateFormat } : {}),
-        ...(data.cloudPrefs.pushNotificationHour !== null
-          ? { pushNotificationHour: data.cloudPrefs.pushNotificationHour }
-          : {}),
-      };
-      if (
-        next.timezone !== local.timezone ||
-        next.dateFormat !== local.dateFormat ||
-        next.pushNotificationHour !== local.pushNotificationHour
-      ) {
-        saveSettings(next);
-      }
-    }
-    const localExisting = await loadSession();
-    const settings = loadSettings();
-    const opts = seedOptsFromSettings(settings);
-    const limits = localExisting?.limits ?? DEFAULT_LIMITS;
-    const rebuilt = applyCloudAuthoritative(
-      seed?.seedPokemon ?? [],
-      seed?.seedEvolutionCards ?? [],
-      data.cloudRows,
-      opts,
-    );
-    if (data.cloudStreak !== null) {
-      saveStreakData([...data.cloudStreak].sort());
-    }
-    if (data.cloudGradeLog !== null) {
-      await saveGradeLog(data.cloudGradeLog);
-    }
-    await saveSession({ cards: rebuilt, limits });
-    // Advance every cursor so the next background pullAndMerge starts from a
-    // non-null anchor (#293 / #577 lesson applied across all tables).
-    // Stamp ownerUserId so guardAccountSwitch recognises this device as belonging
-    // to this user going forward (guest-claim and keep-cloud paths). (#1712)
-    const prev = loadSyncStatus();
-    saveSyncStatus({
-      ...prev,
-      lastPullAt: maxCloudUpdatedAt(data.cloudRows),
-      lastSettingsPullAt: data.cloudSettingsUpdatedAt ?? prev.lastSettingsPullAt,
-      lastSeenResetAt: data.cloudLastResetAt ?? prev.lastSeenResetAt,
-      ownerUserId: user?.id ?? prev.ownerUserId,
-    });
-    // Wake an open Stats mount (streakDates / gradeLog read on the
-    // session-key effect).
-    bumpSessionStorageKey();
-  }
-
   async function handleKeepLocal() {
     // F11: write-guard - never push local data while any superuser flag is on.
     // The 'Keep local' button is rendered disabled (see SideCard below) when
@@ -331,7 +254,7 @@ export default function CallbackCompletePage() {
       const localStreak = loadStreakData();
       const localGradeLog = await loadGradeLog();
       const auxPushes = await Promise.all([
-        pushSettings(db, user.id, localSettings).catch((e) => {
+        pushSettings(db, user.id, settingsForKeepLocal(localSettings, data.cloudSettings)).catch((e) => {
           console.warn("[callback-complete] keep-local settings push failed", e);
           return false;
         }),
@@ -382,15 +305,23 @@ export default function CallbackCompletePage() {
       try {
         const data = status.kind === "conflict" ? status.data : null;
         if (data === null) return;
-        await applyCloud({
-          cloudRows: data.cloudCards,
-          cloudSettings: data.cloudSettings,
-          cloudSettingsUpdatedAt: data.cloudSettingsUpdatedAt,
-          cloudLastResetAt: data.cloudLastResetAt,
-          cloudPrefs: data.cloudPrefs,
-          cloudStreak: data.cloudStreak,
-          cloudGradeLog: data.cloudGradeLog,
-        });
+        const saved = await replaceLocalWithCloud(
+          {
+            rows: data.cloudCards,
+            settings: data.cloudSettings,
+            settingsUpdatedAt: data.cloudSettingsUpdatedAt,
+            lastResetAt: data.cloudLastResetAt,
+            prefs: data.cloudPrefs,
+            streak: data.cloudStreak,
+            gradeLog: data.cloudGradeLog,
+          },
+          seed,
+          user?.id,
+        );
+        if (!saved.ok) {
+          setStatus({ kind: "error" });
+          return;
+        }
         router.replace("/");
       } catch (err) {
         console.warn("[callback-complete] handleKeepCloud failed:", err);

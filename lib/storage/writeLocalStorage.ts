@@ -35,25 +35,26 @@ export type WriteLocalStorageOptions = {
 /**
  * Serialise `value` with `JSON.stringify` and store it at `key`.
  *
- * No-op on the server (SSR). Swallows all write errors.
+ * No-op on the server (SSR). Swallows all write errors; returns whether the value
+ * was stored, for the few callers that must know.
  */
 export function writeLocalStorage<T>(
   key: string,
   value: T,
   options: WriteLocalStorageOptions = {},
-): void {
-  if (typeof window === "undefined") return;
+): boolean {
+  if (typeof window === "undefined") return false;
   let serialised: string;
   try {
     serialised = JSON.stringify(value);
   } catch {
-    return;
+    return false;
   }
   try {
     window.localStorage.setItem(key, serialised);
   } catch {
     // QuotaExceededError, SecurityError, or similar - best-effort.
-    return;
+    return false;
   }
   if (options.notify) {
     try {
@@ -68,6 +69,7 @@ export function writeLocalStorage<T>(
       // Older browsers / non-standard environments without a StorageEvent constructor.
     }
   }
+  return true;
 }
 
 /**

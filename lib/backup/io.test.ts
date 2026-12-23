@@ -3,15 +3,17 @@ import { isBackupFile, BACKUP_VERSION } from "./schema";
 import { exportProgress, validateBackup, applyBackup } from "./io";
 import { SEED_POKEMON, SEED_EVOLUTION_CARDS } from "@/lib/pokemon/seed";
 import type { BackupFile } from "./schema";
-import type { DailyLimits } from "@/lib/review/session";
+import { buildSession, type DailyLimits } from "@/lib/review/session";
 import type { UserSettings } from "@/lib/settings/persistence";
 import { DEFAULT_LABS_FLAGS } from "@/lib/labs/flags";
 
-vi.mock("@/lib/review/persistence", () => ({
+vi.mock("@/lib/review/persistence", async (original) => ({
+  ...(await original<typeof import("@/lib/review/persistence")>()),
   loadSession: vi.fn(),
   saveSession: vi.fn(),
 }));
-vi.mock("@/lib/settings/persistence", () => ({
+vi.mock("@/lib/settings/persistence", async (original) => ({
+  ...(await original<typeof import("@/lib/settings/persistence")>()),
   loadSettings: vi.fn(),
   saveSettings: vi.fn(),
   DEFAULT_SETTINGS: {
@@ -392,9 +394,11 @@ describe("exportProgress", () => {
 
 describe("validateBackup + applyBackup", () => {
   beforeEach(() => {
-    vi.mocked(saveSession).mockReset();
+    vi.mocked(loadSession).mockReset().mockResolvedValue(null);
+    vi.mocked(loadSettings).mockReset().mockReturnValue(VALID_SETTINGS);
+    vi.mocked(saveSession).mockReset().mockResolvedValue({ ok: true });
     vi.mocked(saveSettings).mockReset();
-    vi.stubGlobal("window", { localStorage: {} });
+    vi.stubGlobal("window", { localStorage: { setItem: vi.fn() } });
   });
 
   afterEach(() => {
@@ -493,5 +497,45 @@ describe("validateBackup + applyBackup", () => {
     expect(result.data.cards[0].state.reps).toBe(5);
     expect(result.data.cards[0].state.scheduledDays).toBe(10);
     expect(result.data.cards[0].state.difficulty).toBe(4);
+  });
+
+  // #2459: two copies of one card, one new and one graded, and no way to tell
+  // which holds the player's progress.
+  function named(locale: string | undefined, reps: number, cardType = "name") {
+    const id = SEED_POKEMON[0].id;
+    const base = makeMinimalCard(id);
+    return {
+      ...base,
+      cardType,
+      ...(cardType === "reverse" ? { pokemonId: id } : {}),
+      locale,
+      state: { ...(base.state as Record<string, unknown>), reps },
+    } as unknown as BackupFile["cards"][number];
+  }
+
+  it.each([
+    ["the same locale", named("ja", 0), named("ja", 5)],
+    ["no locale and English, which are the same", named(undefined, 0), named("en", 5)],
+  ])("rejects two copies of one card with %s", async (_name, a, b) => {
+    const result = await validateBackup(makeBackupFile(makeValidBackup({ cards: [a, b] })));
+    expect(result).toEqual({ ok: false, error: "This file isn't a valid poke-memory backup." });
+  });
+
+  it("accepts one species in two locales and as two card types", async () => {
+    const cards = [named("en", 1), named("ja", 2), named("en", 3, "reverse")];
+    const result = await validateBackup(makeBackupFile(makeValidBackup({ cards })));
+    expect(result.ok).toBe(true);
+  });
+
+  it("accepts every name, reverse and evolution card the app builds, in every language", async () => {
+    const cards = (["en", "ja", "zh-Hans", "zh-Hant"] as const).flatMap((locale) =>
+      buildSession(SEED_POKEMON, SEED_EVOLUTION_CARDS, undefined, {
+        locale,
+        reverseEnabled: true,
+        evolutionEnabled: true,
+      }),
+    );
+    const result = await validateBackup(makeBackupFile(makeValidBackup({ cards })));
+    expect(result.ok).toBe(true);
   });
 });

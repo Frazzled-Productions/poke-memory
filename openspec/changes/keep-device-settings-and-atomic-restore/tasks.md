@@ -1,0 +1,16 @@
+## 1. Device-only settings (#2353, #2317)
+
+- [x] 1.1 Failing tests first through the real sign-in page and Restore from cloud, in `components/sync/replaceLocalFlows.test.tsx`.
+- [x] 1.2 Shared module used by Keep local, Keep cloud, a new device and Restore from cloud, verified by 1.1.
+- [x] 1.3 Superuser exit keeps device-only keys, verified in `components/superuser/SuperuserContext.test.tsx`.
+
+## 2. Failed saves and repeated cards (#2459)
+
+- [x] 2.1 Failing tests first for cards, fallback and settings write failures, verified by 1.1's file and `lib/sync/replaceLocal.invariant.test.ts`.
+- [x] 2.2 Guest restore shows the existing error and does not reload, verified in `app/settings/page.test.tsx`.
+- [x] 2.3 Repeated cards refused, distinct locales accepted, verified in `lib/backup/io.test.ts`.
+
+## 3. Pins
+
+- [x] 3.1 Same-day merge rule and its prior-day control in `lib/sync/cloud.test.ts`; changing `>=` to `>` fails it.
+- [x] 3.2 Seeded property test over random orders of keep local, keep cloud, restore and failed saves.
