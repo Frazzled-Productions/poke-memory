@@ -39,6 +39,7 @@ Choosing between two copies of a player's data, or restoring one, can change thi
 
 - The Settings page saving its page-load copy (#2307).
 - Session saves after an IndexedDB failure being hidden on reload, elsewhere in the app (#2236).
+- A grade log that fails to save after the cards were saved: it still turns IndexedDB off for that page, as today (#2236).
 - The English-only sign-in picker and its error text.
 
 ## Owner decisions

@@ -10,7 +10,7 @@ import { DEFAULT_LABS_FLAGS } from "@/lib/labs/flags";
 vi.mock("@/lib/review/persistence", async (original) => ({
   ...(await original<typeof import("@/lib/review/persistence")>()),
   loadSession: vi.fn(),
-  saveSession: vi.fn(),
+  replaceSession: vi.fn(),
 }));
 vi.mock("@/lib/settings/persistence", async (original) => ({
   ...(await original<typeof import("@/lib/settings/persistence")>()),
@@ -32,7 +32,7 @@ vi.mock("@/lib/settings/persistence", async (original) => ({
   },
 }));
 
-import { loadSession, saveSession } from "@/lib/review/persistence";
+import { loadSession, replaceSession } from "@/lib/review/persistence";
 import { loadSettings, saveSettings } from "@/lib/settings/persistence";
 
 // ---------------------------------------------------------------------------
@@ -396,9 +396,9 @@ describe("validateBackup + applyBackup", () => {
   beforeEach(() => {
     vi.mocked(loadSession).mockReset().mockResolvedValue(null);
     vi.mocked(loadSettings).mockReset().mockReturnValue(VALID_SETTINGS);
-    vi.mocked(saveSession).mockReset().mockResolvedValue({ ok: true });
+    vi.mocked(replaceSession).mockReset().mockResolvedValue({ ok: true });
     vi.mocked(saveSettings).mockReset();
-    vi.stubGlobal("window", { localStorage: { setItem: vi.fn() } });
+    vi.stubGlobal("window", { localStorage: { getItem: () => null, setItem: vi.fn() } });
   });
 
   afterEach(() => {
@@ -420,8 +420,8 @@ describe("validateBackup + applyBackup", () => {
     expect(result.data.settings).toEqual(VALID_SETTINGS);
     // applyBackup commits the validated data
     await applyBackup(result.data);
-    expect(vi.mocked(saveSession)).toHaveBeenCalledOnce();
-    const savedSession = vi.mocked(saveSession).mock.calls[0][0];
+    expect(vi.mocked(replaceSession)).toHaveBeenCalledOnce();
+    const savedSession = vi.mocked(replaceSession).mock.calls[0][0];
     expect(savedSession.cards[0].state.stepStartedAt).toBeNull();
     expect(vi.mocked(saveSettings)).toHaveBeenCalledWith(VALID_SETTINGS);
   });
@@ -473,10 +473,10 @@ describe("validateBackup + applyBackup", () => {
     expect(result.ok).toBe(false);
   });
 
-  it("does not call saveSession or saveSettings when validation fails", async () => {
+  it("does not call replaceSession or saveSettings when validation fails", async () => {
     const file = new File(["{}"], "backup.json", { type: "application/json" });
     await validateBackup(file);
-    expect(vi.mocked(saveSession)).not.toHaveBeenCalled();
+    expect(vi.mocked(replaceSession)).not.toHaveBeenCalled();
     expect(vi.mocked(saveSettings)).not.toHaveBeenCalled();
   });
 

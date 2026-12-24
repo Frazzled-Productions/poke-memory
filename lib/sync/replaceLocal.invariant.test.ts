@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SUPPORTED_LOCALES } from "@/i18n/locales";
 import { applyBackup, type ValidatedBackup } from "@/lib/backup/io";
-import { __resetForTests, idbDelete } from "@/lib/idb/db";
+import { __resetForTests, idbDelete, isIdbAvailable } from "@/lib/idb/db";
 import { SEED_POKEMON } from "@/lib/pokemon/seed";
 import { loadSession, saveSession, STORAGE_KEY } from "@/lib/review/persistence";
 import { buildSession, DEFAULT_LIMITS, type ReviewableCard } from "@/lib/review/session";
@@ -57,8 +57,8 @@ async function close(device: Device) {
   device.session = await loadSession();
 }
 
+/** What the open page reads now, with no reload: a failed restore keeps the page open. */
 async function snapshot() {
-  await __resetForTests();
   return JSON.stringify({
     cards: (await loadSession())?.cards ?? null,
     settings: loadSettings(),
@@ -187,6 +187,23 @@ describe("replacing local data", () => {
 
         if (failure !== "none") {
           expect(await snapshot()).toBe(before);
+          // The player carries on without a reload: a grade, or another try.
+          if (rng.bool()) {
+            const { cards, limits } = (await loadSession())!;
+            const reps = 100 + step;
+            cards[0].state = { ...cards[0].state, reps };
+            expect(await saveSession({ cards, limits })).toEqual({ ok: true });
+            await __resetForTests();
+            expect((await loadSession())!.cards[0].state.reps).toBe(reps);
+          } else if (op === "restoreFile") {
+            expect(await applyBackup(backup!)).toEqual({ ok: true });
+            await __resetForTests();
+            expect((await loadSession())!.cards).toEqual(backup!.cards);
+            expect(loadSettings().maxNewPerDay).toBe(backup!.settings.maxNewPerDay);
+          } else {
+            await __resetForTests();
+            expect(await snapshot()).toBe(before);
+          }
           seen.failed++;
         } else {
           const now = loadSettings();
@@ -217,6 +234,82 @@ describe("replacing local data", () => {
 
   it("reached every kind of step", () => {
     for (const count of Object.values(seen)) expect(count).toBeGreaterThan(30);
+  });
+});
+
+describe("a guest restore in a tab that already fell back to localStorage", () => {
+  // #2236: one failed grade save turns IndexedDB off until the next page load.
+  async function tabInFallback() {
+    const device: Device = { storage: new MemoryStorage(), session: null };
+    await open(device);
+    const rng = createRng(7);
+    saveSettings({ ...DEFAULT_SETTINGS, maxNewPerDay: 22 });
+    const cards = randomCards(rng, DEFAULT_SETTINGS);
+    await saveSession({ cards, limits: DEFAULT_LIMITS });
+    const spy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    await saveSession({ cards, limits: DEFAULT_LIMITS });
+    spy.mockRestore();
+    expect(isIdbAvailable()).toBe(false);
+    return randomCards(rng, DEFAULT_SETTINGS);
+  }
+
+  it("still holds after the reload that follows", async () => {
+    const cards = await tabInFallback();
+    const settings = { ...DEFAULT_SETTINGS, maxNewPerDay: 7 };
+    expect(await applyBackup({ cards, limits: DEFAULT_LIMITS, settings })).toEqual({ ok: true });
+
+    const reps = async () => (await loadSession())!.cards.map((c) => c.state.reps);
+    expect(await reps()).toEqual(cards.map((c) => c.state.reps));
+    await __resetForTests();
+    expect(await reps()).toEqual(cards.map((c) => c.state.reps));
+    expect(loadSettings().maxNewPerDay).toBe(7);
+  });
+
+  it("changes nothing if IndexedDB refuses it too", async () => {
+    const cards = await tabInFallback();
+    const before = await snapshot();
+    const spy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const result = await applyBackup({ cards, limits: DEFAULT_LIMITS, settings: DEFAULT_SETTINGS });
+    spy.mockRestore();
+    expect(result.ok).toBe(false);
+    expect(await snapshot()).toBe(before);
+  });
+});
+
+describe("a browser with no IndexedDB", () => {
+  async function restore(failKey?: string) {
+    const device: Device = { storage: new MemoryStorage(), session: null };
+    await open(device);
+    vi.spyOn(indexedDB, "open").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    await __resetForTests();
+    saveSettings({ ...DEFAULT_SETTINGS, maxNewPerDay: 22 });
+    await saveSession({ cards: randomCards(createRng(3), DEFAULT_SETTINGS), limits: DEFAULT_LIMITS });
+    const before = await snapshot();
+    const cards = randomCards(createRng(4), DEFAULT_SETTINGS);
+    if (failKey) device.storage.failKeys.add(failKey);
+    const settings = { ...DEFAULT_SETTINGS, maxNewPerDay: 7 };
+    const result = await applyBackup({ cards, limits: DEFAULT_LIMITS, settings });
+    await __resetForTests();
+    return { ok: result.ok, cards, before };
+  }
+
+  it("restores into localStorage", async () => {
+    const { ok, cards } = await restore();
+    expect(ok).toBe(true);
+    expect((await loadSession())!.cards.map((c) => c.state.reps)).toEqual(cards.map((c) => c.state.reps));
+    expect(loadSettings().maxNewPerDay).toBe(7);
+  });
+
+  it("changes nothing when localStorage is full", async () => {
+    const { ok, before } = await restore(STORAGE_KEY);
+    expect(ok).toBe(false);
+    expect(await snapshot()).toBe(before);
   });
 });
 

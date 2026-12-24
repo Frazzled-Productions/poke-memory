@@ -10,7 +10,11 @@
 - [x] 2.2 Guest restore shows the existing error and does not reload, verified in `app/settings/page.test.tsx`.
 - [x] 2.3 Repeated cards refused, distinct locales accepted, verified in `lib/backup/io.test.ts`.
 
+- [x] 2.4 Failing tests first for the open page after a failure, with no reload: grade, try again, sign in again. Verified in `components/sync/replaceLocalFlows.test.tsx` and the property test.
+- [x] 2.5 A replacement save that leaves IndexedDB as it was when refused, verified by 2.4 and `lib/idb/db.test.ts`.
+
 ## 3. Pins
 
 - [x] 3.1 Same-day merge rule and its prior-day control in `lib/sync/cloud.test.ts`; changing `>=` to `>` fails it.
 - [x] 3.2 Seeded property test over random orders of keep local, keep cloud, restore and failed saves.
+- [x] 3.3 Practice badge save (#2352, merged in #2470) in `components/review/badgeWithToken.test.tsx`: the old `ReviewSession.tsx` fails both tests, the same-grade token included.

@@ -30,6 +30,11 @@ longer enrolled.
 - **WHEN** the player chooses Keep cloud and the blob holds another device's `appVisitCount`, or none
 - **THEN** this device's own count and active language stay
 
+#### Scenario: First sign-in on a fresh browser
+
+- **WHEN** a Japanese learner signs in on a browser with no settings of its own
+- **THEN** Japanese is enrolled and its cards are there, but the active language is English until the player picks another
+
 #### Scenario: Superuser exit
 
 - **WHEN** the last flag goes off for a signed-in player

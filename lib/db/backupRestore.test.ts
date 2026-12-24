@@ -33,6 +33,7 @@ vi.mock("@/lib/idb/db", async (importOriginal) => ({
   idbGet: async () => null,
   idbSet: async () => undefined,
   idbDelete: async () => undefined,
+  idbTrySet: async () => "unavailable",
 }));
 
 // In a browser the seed comes over fetch; here it comes from the same data on disk.

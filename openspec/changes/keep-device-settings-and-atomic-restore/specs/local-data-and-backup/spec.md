@@ -41,13 +41,18 @@ queue, sync status or cloud. Anyone else signed in takes the signed-in restore.
 
 #### Scenario: Storage full
 
-- **WHEN** the cards or the settings cannot be saved, or the cards only reach the localStorage fallback
+- **WHEN** the cards or the settings cannot be saved, or IndexedDB refuses the cards while localStorage would take them
 - **THEN** cards and settings are as they were, the page does not reload, and it says the backup could not be saved, in the player's language
+
+#### Scenario: Carrying on after a failed restore
+
+- **WHEN** a restore fails and the player grades a card or tries again on the open page, then reloads
+- **THEN** the grade is kept, or the second restore's cards and settings are both there
 
 #### Scenario: Backup from another device
 
 - **WHEN** the file holds another device's visit count and active language
-- **THEN** this device keeps its own, and learns the languages in the file
+- **THEN** this device keeps its own, and learns the languages in the file; on a fresh browser the active language is therefore English until the player picks another
 
 #### Scenario: Signed-in restore with different settings
 

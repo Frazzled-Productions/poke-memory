@@ -8,7 +8,7 @@ import {
   savePendingQueue,
 } from "@/lib/sync/persistence";
 import { cardPushKey } from "@/lib/sync/heldGrade";
-import { loadSession, migrateReviewCard, saveSession } from "@/lib/review/persistence";
+import { loadSession, migrateReviewCard, replaceSession } from "@/lib/review/persistence";
 import { todayString, type ReviewableCard } from "@/lib/review/session";
 
 export type SignedInRestoreResult =
@@ -76,7 +76,7 @@ export async function restoreBackupSignedIn(
     reset.lastResetAt,
   );
 
-  const saved = await saveSession({ cards, limits: local?.limits ?? data.limits });
+  const saved = await replaceSession({ cards, limits: local?.limits ?? data.limits });
   if (!saved.ok) return { ok: false, reason: "save-failed" };
 
   if (toPush.length > 0) {

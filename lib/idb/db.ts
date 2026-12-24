@@ -103,6 +103,35 @@ export async function idbSet(key: string, value: string): Promise<void> {
   }
 }
 
+/**
+ * Puts a string value into the kv store and says how it went, for a caller that
+ * would rather fail than fall back to localStorage. Unlike `idbSet`:
+ *   - a failure leaves IndexedDB on or off as it was, so one refused write does
+ *     not hide everything already stored from the open page (#2236);
+ *   - it tries even when an earlier failure turned IndexedDB off, because the
+ *     next page load will read IndexedDB again. Success turns it back on.
+ *
+ * "unavailable" means the database was already off and still cannot be opened.
+ */
+export async function idbTrySet(
+  key: string,
+  value: string,
+): Promise<"ok" | "failed" | "unavailable"> {
+  const wasAvailable = idbAvailable;
+  let opened = false;
+  try {
+    const db = await openAppDb();
+    opened = true;
+    await db.put(STORE_NAME, value, key);
+    idbAvailable = true;
+    return "ok";
+  } catch (err) {
+    console.warn("[poke-memory] idbTrySet failed:", err);
+    idbAvailable = wasAvailable;
+    return wasAvailable || opened ? "failed" : "unavailable";
+  }
+}
+
 /** Deletes a key from the kv store. No-ops on failure. */
 export async function idbDelete(key: string): Promise<void> {
   if (typeof window === "undefined" || !idbAvailable) return;

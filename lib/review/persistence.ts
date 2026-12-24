@@ -1,7 +1,7 @@
 import type { ReviewableCard, DailyLimits, PerTypeLimits } from "@/lib/review/session";
 import { DEFAULT_LIMITS } from "@/lib/review/session";
 import { Subject } from "@/lib/cards/subjectKey";
-import { idbGet, idbSet, isIdbAvailable } from "@/lib/idb/db";
+import { idbGet, idbSet, idbTrySet, isIdbAvailable } from "@/lib/idb/db";
 import { KEY_REVIEW_SESSION } from "@/lib/storage/keys";
 import { isBaseCardShaped, isNonNullObject } from "@/lib/review/card-shape";
 import { readLocalStorage } from "@/lib/storage/readLocalStorage";
@@ -462,4 +462,22 @@ export async function saveSession(session: SavedSession): Promise<SaveResult> {
 
   dispatchStorageEvent();
   return { ok: true };
+}
+
+/**
+ * Saves a session that replaces this device's whole copy, or changes nothing.
+ *
+ * `saveSession` answers a failed IndexedDB write by saving to localStorage, which
+ * suits a grade but not a replacement: the next page load reads the old IndexedDB
+ * copy again (#2236), and until then the open page reads localStorage only. Here
+ * localStorage is used only on a device where IndexedDB cannot be opened at all.
+ */
+export async function replaceSession(session: SavedSession): Promise<SaveResult> {
+  if (typeof window === "undefined") return { ok: true };
+  const payload = { cards: session.cards.map(serializeCard), limits: session.limits };
+  const written = await idbTrySet(STORAGE_KEY, JSON.stringify(payload));
+  if (written === "failed") return { ok: false, reason: "unknown" };
+  const result: SaveResult = written === "ok" ? { ok: true } : saveSessionLS(session);
+  if (result.ok) dispatchStorageEvent();
+  return result;
 }

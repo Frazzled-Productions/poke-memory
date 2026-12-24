@@ -9,13 +9,11 @@
  */
 import type { EvolutionCard, SeedPokemon } from "@/lib/pokemon/seed";
 import type { AppLocale } from "@/i18n/locales";
-import { idbDelete, isIdbAvailable } from "@/lib/idb/db";
 import { saveGradeLog, type GradeLogEntry } from "@/lib/gradelog/persistence";
 import {
   loadSession,
-  saveSession,
+  replaceSession,
   bumpSessionStorageKey,
-  STORAGE_KEY as SESSION_STORAGE_KEY,
   type SavedSession,
   type SaveResult,
 } from "@/lib/review/persistence";
@@ -35,7 +33,7 @@ import {
   type UserSettings,
 } from "@/lib/settings/persistence";
 import { KEY_SETTINGS } from "@/lib/storage/keys";
-import { writeLocalStorage } from "@/lib/storage/writeLocalStorage";
+import { writeLocalStorage, writeLocalStorageRaw } from "@/lib/storage/writeLocalStorage";
 import { saveStreakData } from "@/lib/streak/persistence";
 import {
   applyCloudAuthoritative,
@@ -119,37 +117,28 @@ export function settingsForKeepLocal(
 }
 
 /**
- * Saves the session, then the settings. If either write fails, this device keeps
- * what it had. The session goes first: it is by far the larger write.
+ * Saves the session and the settings together. If either write fails, this device
+ * keeps what it had, and the open page can carry on without a reload.
+ *
+ * The settings go first because they are small enough to put back. They are
+ * written quietly: saveSettings announces a save, and AutoSyncOnChange would push
+ * settings this device might not keep.
  */
 export async function saveSessionAndSettings(
   session: SavedSession,
   settings: UserSettings,
 ): Promise<SaveResult> {
-  const previous = await loadSession();
-  const heldInIdb = isIdbAvailable();
-  const saved = await saveSession(session);
-  if (!saved.ok) return saved;
+  const previous = window.localStorage.getItem(KEY_SETTINGS);
+  if (!writeLocalStorage(KEY_SETTINGS, settings)) return { ok: false, reason: "unknown" };
 
-  // An IndexedDB write that failed falls back to localStorage, but the next page
-  // load reads the old IndexedDB copy again (#2236), so it is not a save here.
-  const kept = !heldInIdb || isIdbAvailable();
-  // Try the settings write on its own first. saveSettings announces a save even
-  // when the write failed, and AutoSyncOnChange would then push settings this
-  // device never kept.
-  if (kept && writeLocalStorage(KEY_SETTINGS, settings)) {
-    saveSettings(settings);
+  const saved = await replaceSession(session);
+  if (!saved.ok) {
+    if (previous === null) window.localStorage.removeItem(KEY_SETTINGS);
+    else writeLocalStorageRaw(KEY_SETTINGS, previous);
     return saved;
   }
-
-  if (previous !== null) {
-    await saveSession(previous);
-  } else {
-    await idbDelete(SESSION_STORAGE_KEY);
-    window.localStorage.removeItem(SESSION_STORAGE_KEY);
-    bumpSessionStorageKey();
-  }
-  return { ok: false, reason: "unknown" };
+  saveSettings(settings);
+  return saved;
 }
 
 export type CloudCopy = {

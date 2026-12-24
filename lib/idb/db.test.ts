@@ -555,3 +555,52 @@ describe("migrateFromLocalStorage - short-circuits when idbAvailable is false", 
     await expect(migrateFromLocalStorage()).resolves.toBeUndefined();
   });
 });
+
+describe("idbTrySet", () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    await deleteIdbDatabase();
+    stubWindow();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    const { __resetForTests } = await import("./db");
+    await __resetForTests();
+    vi.unstubAllGlobals();
+  });
+
+  const breakOpen = () =>
+    vi.spyOn(globalThis.indexedDB, "open").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+
+  it("leaves IndexedDB on and the old value in place when the write is refused", async () => {
+    const { idbTrySet, idbGet, isIdbAvailable } = await import("./db");
+    expect(await idbTrySet("k", "old")).toBe("ok");
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    expect(await idbTrySet("k", "new")).toBe("failed");
+    expect(isIdbAvailable()).toBe(true);
+    expect(await idbGet("k")).toBe("old");
+  });
+
+  it("leaves IndexedDB on when a database that was working cannot be reopened once", async () => {
+    const { idbTrySet, isIdbAvailable } = await import("./db");
+    const spy = breakOpen();
+    expect(await idbTrySet("k", "new")).toBe("failed");
+    expect(isIdbAvailable()).toBe(true);
+    spy.mockRestore();
+    expect(await idbTrySet("k", "new")).toBe("ok");
+  });
+
+  it("says unavailable when IndexedDB was off and still cannot be opened", async () => {
+    const { idbTrySet, idbGet, isIdbAvailable } = await import("./db");
+    breakOpen();
+    await idbGet("k");
+    expect(isIdbAvailable()).toBe(false);
+    expect(await idbTrySet("k", "new")).toBe("unavailable");
+  });
+});

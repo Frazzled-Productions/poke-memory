@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   pushSession: vi.fn(),
   pullLastResetAt: vi.fn(),
   loadSession: vi.fn(),
-  saveSession: vi.fn(),
+  replaceSession: vi.fn(),
   loadPendingQueue: vi.fn(),
   savePendingQueue: vi.fn(),
   markPushSucceeded: vi.fn(),
@@ -31,7 +31,7 @@ vi.mock("@/lib/sync/persistence", () => ({
 vi.mock("@/lib/review/persistence", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/review/persistence")>()),
   loadSession: mocks.loadSession,
-  saveSession: mocks.saveSession,
+  replaceSession: mocks.replaceSession,
 }));
 
 const client = {} as DataClient;
@@ -210,7 +210,7 @@ describe("restoreBackupSignedIn", () => {
     mocks.pushSession.mockResolvedValue(true);
     mocks.pullLastResetAt.mockResolvedValue({ lastResetAt: null });
     mocks.loadSession.mockResolvedValue(null);
-    mocks.saveSession.mockResolvedValue({ ok: true });
+    mocks.replaceSession.mockResolvedValue({ ok: true });
     mocks.loadPendingQueue.mockReturnValue([]);
   });
 
@@ -218,7 +218,7 @@ describe("restoreBackupSignedIn", () => {
     mocks.pullSession.mockResolvedValue(null);
     const result = await restoreBackupSignedIn(client, "u", data([card(1)]));
     expect(result).toEqual({ ok: false, reason: "pull-failed" });
-    expect(mocks.saveSession).not.toHaveBeenCalled();
+    expect(mocks.replaceSession).not.toHaveBeenCalled();
     expect(mocks.pushSession).not.toHaveBeenCalled();
   });
 
@@ -226,13 +226,13 @@ describe("restoreBackupSignedIn", () => {
     mocks.pullLastResetAt.mockResolvedValue(null);
     const result = await restoreBackupSignedIn(client, "u", data([card(1, reviewed(3, "2026-03-01"))]));
     expect(result).toEqual({ ok: false, reason: "pull-failed" });
-    expect(mocks.saveSession).not.toHaveBeenCalled();
+    expect(mocks.replaceSession).not.toHaveBeenCalled();
     expect(mocks.pushSession).not.toHaveBeenCalled();
     expect(mocks.savePendingQueue).not.toHaveBeenCalled();
   });
 
   it("does not push when the session cannot be saved", async () => {
-    mocks.saveSession.mockResolvedValue({ ok: false, reason: "quota" });
+    mocks.replaceSession.mockResolvedValue({ ok: false, reason: "quota" });
     const result = await restoreBackupSignedIn(
       client,
       "u",
@@ -251,7 +251,7 @@ describe("restoreBackupSignedIn", () => {
       data([card(1, reviewed(3, "2026-05-01"))]),
     );
     expect(result).toEqual({ ok: true });
-    expect(mocks.saveSession.mock.calls[0][0].limits).toBe(limits);
+    expect(mocks.replaceSession.mock.calls[0][0].limits).toBe(limits);
     expect(mocks.pushSession.mock.calls[0][2].map((c: ReviewableCard) => c.id)).toEqual([1]);
     expect(mocks.markPushSucceeded).toHaveBeenCalledOnce();
     expect(mocks.savePendingQueue).not.toHaveBeenCalled();
@@ -259,7 +259,7 @@ describe("restoreBackupSignedIn", () => {
 
   it("takes the backup's limits on a device with no session", async () => {
     await restoreBackupSignedIn(client, "u", data([card(1)]));
-    expect(mocks.saveSession.mock.calls[0][0].limits).toBe(DEFAULT_LIMITS);
+    expect(mocks.replaceSession.mock.calls[0][0].limits).toBe(DEFAULT_LIMITS);
   });
 
   it("does not push when nothing is further on", async () => {
@@ -318,7 +318,7 @@ describe("restoreBackupSignedIn", () => {
     );
     const pushed = mocks.pushSession.mock.calls[0][2] as ReviewableCard[];
     expect(pushed.map((c) => c.id)).toEqual([3]);
-    const saved = mocks.saveSession.mock.calls[0][0].cards as ReviewableCard[];
+    const saved = mocks.replaceSession.mock.calls[0][0].cards as ReviewableCard[];
     expect(saved.map((c) => c.id)).toEqual([3]);
   });
 

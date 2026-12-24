@@ -26,7 +26,7 @@ state. Both SHALL stamp `ownerUserId`, but a "Keep cloud" that cannot save SHALL
 #### Scenario: Keep cloud fails
 
 - **WHEN** applying the cloud state throws, or the cards or settings cannot be saved
-- **THEN** the error screen shows, this device keeps what it had, and Retry offers the choice again
+- **THEN** the error screen shows, this device keeps what it had, and Retry offers the choice again, without a reload
 
 #### Scenario: Keep local fails
 

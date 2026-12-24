@@ -20,6 +20,7 @@ import { loadStreakData, saveStreakData } from "@/lib/streak/persistence";
 import { loadSyncStatus } from "@/lib/sync/persistence";
 import { __resetForTests } from "@/lib/idb/db";
 import { KEY_REVIEW_SESSION, KEY_SETTINGS } from "@/lib/storage/keys";
+import { restoreBackupSignedIn } from "@/lib/sync/restoreBackup";
 import type { CloudRow } from "@/lib/sync/cloud";
 import type { DataClient } from "@/lib/db/client";
 
@@ -55,6 +56,7 @@ vi.mock("@/lib/sync/settings", async (original) => ({
     settings: cloud.settings,
     updatedAt: "2026-05-20T00:00:00.000Z",
   }),
+  pullLastResetAt: async () => ({ lastResetAt: null }),
   pullRegionalPrefs: async () => ({
     timezone: "Asia/Tokyo",
     dateFormat: null,
@@ -121,9 +123,11 @@ function failIndexedDb() {
   });
 }
 
-/** What a fresh page load would read. */
+/** Stands in for a page load: IndexedDB is tried again. */
+const reload = () => __resetForTests();
+
+/** What the open page reads now. Call `reload()` first for what a page load reads. */
 async function snapshot() {
-  await __resetForTests();
   return {
     cards: (await loadSession())?.cards.map((c) => [c.cardType, c.subjectKey, c.locale, c.state.reps]),
     settings: loadSettings(),
@@ -249,7 +253,69 @@ describe.each([
     await run();
     await screen.findByText(/^(could not reach the cloud|pull failed)/i);
 
+    // The page stays open, so it must still see everything, as a reload must.
+    expect(await snapshot()).toEqual(before);
+    await reload();
     expect(await snapshot()).toEqual(before);
     expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it("keeps grades made on the open page after a failure", async () => {
+    failIndexedDb();
+    await run();
+    await screen.findByText(/^(could not reach the cloud|pull failed)/i);
+
+    const session = (await loadSession())!;
+    session.cards[1].state = { ...session.cards[1].state, reps: 6 };
+    expect(await saveSession(session)).toEqual({ ok: true });
+    await reload();
+    expect((await loadSession())!.cards[1].state.reps).toBe(6);
+  });
+
+  it("replaces cards and settings together when tried again on the open page", async () => {
+    failIndexedDb();
+    await run();
+    await screen.findByText(/^(could not reach the cloud|pull failed)/i);
+
+    if (screen.queryByRole("button", { name: "Retry" })) {
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Keep cloud" }));
+    } else {
+      await userEvent.click(screen.getByRole("button", { name: /force pull from cloud/i }));
+    }
+    await done();
+    await reload();
+    expect((await loadSession())!.cards.some((c) => c.state.reps === 9)).toBe(true);
+    expect(loadSettings().maxNewPerDay).toBe(7);
+  });
+});
+
+describe("sign-in after a failed Keep cloud", () => {
+  it("offers the choice again on Retry when both stores were full", async () => {
+    failIndexedDb();
+    failLocalStorage(KEY_REVIEW_SESSION);
+    await keep("cloud");
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByRole("button", { name: "Keep local" })).toBeInTheDocument();
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(loadSettings().maxNewPerDay).toBe(22);
+  });
+});
+
+describe("a signed-in backup restore", () => {
+  it("leaves the open page and the next load as they were when the cards are refused", async () => {
+    const before = await snapshot();
+    const cards = buildSession(SEED, [], new Date("2026-05-30"), { locale: "zh-Hant" });
+    failIndexedDb();
+    const data = { cards, limits: DEFAULT_LIMITS, settings: DEFAULT_SETTINGS };
+    expect(await restoreBackupSignedIn({} as DataClient, "user-1", data)).toEqual({
+      ok: false,
+      reason: "save-failed",
+    });
+
+    expect(await snapshot()).toEqual(before);
+    await reload();
+    expect(await snapshot()).toEqual(before);
   });
 });
