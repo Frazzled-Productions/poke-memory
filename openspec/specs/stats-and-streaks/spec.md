@@ -135,7 +135,7 @@ Source: `lib/sync/streak.ts:15`, `lib/sync/streak.ts:18-36`, `lib/sync/streak.ts
 
 ### Requirement: Tokens are earned for sustained reviewing (baseline)
 
-On a run where today is a streak date and `lastEarnCheckDate` is not today, the step SHALL add one to `daysSinceLastEarn`, first resetting it to 0 if any day strictly between `lastEarnCheckDate` and today is neither a review day nor a spend day. At `EARN_INTERVAL_DAYS` (30) it SHALL add one token, capped at `MAX_BALANCE` (3), and reset the counter to 0. `earned` SHALL be true only when the balance rose.
+When today is a streak date later than `lastEarnCheckDate`, or more than 2 days before it (a corrected clock), the step SHALL add one to `daysSinceLastEarn`, first resetting it to 0 if any day strictly between the two is neither a review day nor a spend day. At `EARN_INTERVAL_DAYS` (30) it SHALL add one token, capped at `MAX_BALANCE` (3), and reset the counter to 0. `earned` SHALL be true only when the balance rose.
 
 #### Scenario: Earning at the threshold
 
@@ -151,6 +151,16 @@ On a run where today is a streak date and `lastEarnCheckDate` is not today, the 
 
 - **WHEN** the step runs twice on one date
 - **THEN** the counter moves once (`lib/streak/tokens.test.ts:106`, `lib/streak/runProtection.test.ts:141`)
+
+#### Scenario: The timezone alternates across the date line
+
+- **WHEN** checks alternate between `Pacific/Kiritimati` and `America/Los_Angeles` over two reviewed dates
+- **THEN** each date counts at most once and no token is earned
+
+#### Scenario: A wrong clock is corrected
+
+- **WHEN** `lastEarnCheckDate` is years ahead of today and today is reviewed
+- **THEN** the day counts, `lastEarnCheckDate` becomes today, and the balance is kept
 
 #### Scenario: A broken run
 
@@ -265,7 +275,7 @@ Source: `lib/streak/runProtection.ts:40-64`, `components/review/StreakBadge.tsx:
 
 ### Requirement: A toast reports a token change once per visit (baseline)
 
-`StreakBadge` SHALL show one `ProtectionToast` for the first pass in a page visit whose step earned, spent or did both, and SHALL ignore later changes in that visit. The toast SHALL use `role="status"`, dismiss after 5000 ms or on a tap, and give the streak figure for a spend or a combined event. The figure SHALL be `StreakBadge`'s own streak state. Under `forceTokenToast` the earn toast SHALL show once with no real event, and the flag SHALL clear on dismissal.
+`StreakBadge` SHALL show one `ProtectionToast` for the first pass in a page visit whose step earned, spent or did both, and SHALL ignore later changes in that visit. The toast SHALL use `role="status"`, dismiss after 5000 ms or on a tap, and give the streak figure for a spend or a combined event. The figure SHALL include days the step has just bridged. Under `forceTokenToast` the earn toast SHALL show once with no real event, and the flag SHALL clear on dismissal.
 
 #### Scenario: Each kind
 
@@ -285,7 +295,7 @@ Source: `lib/streak/runProtection.ts:40-64`, `components/review/StreakBadge.tsx:
 #### Scenario: A spend on mount
 
 - **WHEN** the step spends a token during the first pass on Practice
-- **THEN** the streak is computed from settings read before the step, so the toast says "0-day streak", the mobile chip says "Start streak" and a pending milestone is held back until the next event, as a scratch run of the real component confirmed on 2 November 2026 (looks wrong: #2351)
+- **THEN** the toast, the mobile chip and any milestone reached use the bridged streak at once, in every locale
 
 #### Scenario: Force flag
 
@@ -712,7 +722,7 @@ The client page SHALL show a skeleton until a snapshot exists, then the Accuracy
 #### Scenario: A retroactive badge on the same load as a token change
 
 - **WHEN** the protection step changes state and the same load awards a badge
-- **THEN** the badge save spreads settings read before the step, overwriting that change until the next step re-applies it (`app/stats/page.tsx:255`, `:260`, `:332`; looks wrong: #2352)
+- **THEN** both are kept, as is any other setting saved while the page was loading (`lib/badges/award.ts`)
 
 #### Scenario: A non-English locale
 
