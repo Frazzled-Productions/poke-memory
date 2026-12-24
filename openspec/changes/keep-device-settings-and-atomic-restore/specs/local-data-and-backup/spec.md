@@ -1,3 +1,35 @@
+## ADDED Requirements
+
+### Requirement: A failed read never passes for an empty device
+
+Sign-in, a background pull and a replacement save SHALL NOT treat this device as empty when its session
+could not be read, or when IndexedDB is off and holds reviewed cards the localStorage copy lacks. They
+SHALL change nothing: sign-in shows its error, the pull ends as an error, and the save is refused.
+Sign-in and a refused save SHALL turn IndexedDB back on for the next try; a pull SHALL NOT, because
+Practice may be showing a session built without it.
+
+#### Scenario: One read fails during a signed-in restore
+
+- **WHEN** the session read fails once, then the player restores again
+- **THEN** the first try changes nothing, and the second keeps this device's cards, pushed or not
+
+#### Scenario: Practice built a fresh session after a failed read
+
+- **WHEN** localStorage holds that fresh session, IndexedDB holds the real one, and a restore runs
+- **THEN** the restore is refused and the real cards stay
+
+#### Scenario: One read fails during a background pull
+
+- **WHEN** a pull cannot read the session
+- **THEN** cards, settings and sync cursors are as they were, and the next pull starts from the same point
+
+#### Scenario: A browser with no IndexedDB
+
+- **WHEN** the database cannot be opened twice running
+- **THEN** localStorage is read, and an empty one does mean a new device
+
+Source: `lib/review/persistence.ts` (`readSession`, `replaceSession`), `lib/idb/db.ts` (`idbTryGet`), `components/sync/replaceLocalFlows.test.tsx`.
+
 ## MODIFIED Requirements
 
 ### Requirement: A backup file must match the schema (baseline)

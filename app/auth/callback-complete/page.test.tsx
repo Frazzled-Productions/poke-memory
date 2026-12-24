@@ -75,6 +75,7 @@ vi.mock("@/lib/sync/persistence", () => ({
 const mockLoadSession = vi.fn(async () => null as unknown);
 vi.mock("@/lib/review/persistence", () => ({
   loadSession: (...args: unknown[]) => (mockLoadSession as AnyFn)(...args),
+  readSession: async () => ({ ok: true, session: await mockLoadSession() }),
   saveSession: vi.fn(),
   bumpSessionStorageKey: vi.fn(),
 }));

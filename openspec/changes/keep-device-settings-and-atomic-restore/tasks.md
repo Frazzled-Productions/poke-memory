@@ -13,6 +13,9 @@
 - [x] 2.4 Failing tests first for the open page after a failure, with no reload: grade, try again, sign in again. Verified in `components/sync/replaceLocalFlows.test.tsx` and the property test.
 - [x] 2.5 A replacement save that leaves IndexedDB as it was when refused, verified by 2.4 and `lib/idb/db.test.ts`.
 
+- [x] 2.6 Failing tests first for one failed read, of the session and of another key, at sign-in (cloud full and empty), signed-in restore and background pull. Verified in `components/sync/replaceLocalFlows.test.tsx`.
+- [x] 2.7 `readSession` where a missing session decides something, and a check before a replacement save. Verified by 2.6 and `lib/idb/db.test.ts`.
+
 ## 3. Pins
 
 - [x] 3.1 Same-day merge rule and its prior-day control in `lib/sync/cloud.test.ts`; changing `>=` to `>` fails it.

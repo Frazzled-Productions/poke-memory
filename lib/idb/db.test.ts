@@ -604,3 +604,50 @@ describe("idbTrySet", () => {
     expect(await idbTrySet("k", "new")).toBe("unavailable");
   });
 });
+
+describe("idbTryGet", () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    await deleteIdbDatabase();
+    stubWindow();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    const { __resetForTests } = await import("./db");
+    await __resetForTests();
+    vi.unstubAllGlobals();
+  });
+
+  const blocked = () => {
+    throw new DOMException("blocked", "SecurityError");
+  };
+
+  it("tells a missing value from a failed read, and leaves IndexedDB on", async () => {
+    const { idbTryGet, isIdbAvailable } = await import("./db");
+    expect(await idbTryGet("k")).toEqual({ status: "ok", value: null });
+    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementationOnce(blocked);
+    expect(await idbTryGet("k")).toEqual({ status: "failed" });
+    expect(isIdbAvailable()).toBe(true);
+  });
+
+  it("reads what is stored while IndexedDB is off, without turning it on", async () => {
+    const { idbSet, idbGet, idbTryGet, isIdbAvailable } = await import("./db");
+    await idbSet("k", "v");
+    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementationOnce(blocked);
+    await idbGet("k");
+    expect(await idbTryGet("k")).toEqual({ status: "ok", value: "v" });
+    expect(isIdbAvailable()).toBe(false);
+  });
+
+  it("gets past one failed open, and calls two in a row unavailable", async () => {
+    const { idbTryGet, isIdbAvailable } = await import("./db");
+    const open = vi.spyOn(globalThis.indexedDB, "open");
+    open.mockImplementationOnce(blocked).mockImplementationOnce(blocked);
+    expect(await idbTryGet("k")).toEqual({ status: "unavailable" });
+    open.mockImplementationOnce(blocked);
+    expect((await idbTryGet("k")).status).toBe("ok");
+    expect(isIdbAvailable()).toBe(true);
+  });
+});

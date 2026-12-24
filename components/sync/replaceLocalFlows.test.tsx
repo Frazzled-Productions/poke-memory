@@ -19,7 +19,9 @@ import { DEFAULT_SETTINGS, loadSettings, saveSettings } from "@/lib/settings/per
 import { loadStreakData, saveStreakData } from "@/lib/streak/persistence";
 import { loadSyncStatus } from "@/lib/sync/persistence";
 import { __resetForTests } from "@/lib/idb/db";
-import { KEY_REVIEW_SESSION, KEY_SETTINGS } from "@/lib/storage/keys";
+import { KEY_GRADE_LOG, KEY_REVIEW_SESSION, KEY_SETTINGS } from "@/lib/storage/keys";
+import { loadGradeLog } from "@/lib/gradelog/persistence";
+import { pullAndMerge } from "@/lib/sync/pullAndMerge";
 import { restoreBackupSignedIn } from "@/lib/sync/restoreBackup";
 import type { CloudRow } from "@/lib/sync/cloud";
 import type { DataClient } from "@/lib/db/client";
@@ -120,6 +122,19 @@ function failIndexedDb() {
       throw quota();
     }
     return real.call(this, v, k);
+  });
+}
+
+/** Makes the next IndexedDB read of `key` fail. */
+function failOneRead(key: string) {
+  const real = IDBObjectStore.prototype.get;
+  let failed = false;
+  vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, k) {
+    if (k === key && !failed) {
+      failed = true;
+      throw new DOMException("read failed", "UnknownError");
+    }
+    return real.call(this, k);
   });
 }
 
@@ -315,6 +330,83 @@ describe("a signed-in backup restore", () => {
     });
 
     expect(await snapshot()).toEqual(before);
+    await reload();
+    expect(await snapshot()).toEqual(before);
+  });
+});
+
+// A failed read looks like "no session", which must never pass for "new device".
+// The read that fails may be anyone's: any failure turns IndexedDB off for the page.
+describe.each([
+  ["the session read fails once", async () => failOneRead(KEY_REVIEW_SESSION)],
+  [
+    "another read has already failed on the page",
+    async () => {
+      failOneRead(KEY_GRADE_LOG);
+      await loadGradeLog();
+    },
+  ],
+])("when %s", (_name, breakRead) => {
+  const backup = () => ({
+    cards: buildSession(SEED, [], new Date("2026-05-30"), { locale: "zh-Hant" }),
+    limits: DEFAULT_LIMITS,
+    settings: DEFAULT_SETTINGS,
+  });
+
+  it("sign-in shows the error, changes nothing, and Retry offers the choice", async () => {
+    const before = await snapshot();
+    await breakRead();
+    renderWithIntl(<CallbackCompletePage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByRole("button", { name: "Keep local" })).toBeInTheDocument();
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(await snapshot()).toEqual(before);
+    await reload();
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("sign-in to an empty account does not take the guest's device for a new one", async () => {
+    cloud.rows = [];
+    await breakRead();
+    renderWithIntl(<CallbackCompletePage />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(loadSyncStatus().ownerUserId).toBeNull();
+
+    await userEvent.click(retry);
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+    expect(loadSyncStatus().lastPushAt).not.toBeNull();
+  });
+
+  it("a signed-in restore changes nothing, and a second try keeps this device's cards", async () => {
+    const before = await snapshot();
+    await breakRead();
+    const restore = () => restoreBackupSignedIn({} as DataClient, "user-1", backup());
+    expect(await restore()).toEqual({ ok: false, reason: "save-failed" });
+    expect(await snapshot()).toEqual(before);
+
+    expect(await restore()).toEqual({ ok: true });
+    await reload();
+    expect((await snapshot()).cards).toEqual(expect.arrayContaining(before.cards!));
+  });
+
+  it("a restore is not misled by a fresh session Practice built meanwhile", async () => {
+    const before = await snapshot();
+    await breakRead();
+    await loadSession();
+    const fresh = buildSession(SEED, [], new Date("2026-05-30"), { locale: "ja" });
+    await saveSession({ cards: fresh, limits: DEFAULT_LIMITS });
+
+    const result = await restoreBackupSignedIn({} as DataClient, "user-1", backup());
+    expect(result).toEqual({ ok: false, reason: "save-failed" });
+    await reload();
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("a background pull stops, leaving the sync cursors and settings alone", async () => {
+    const before = await snapshot();
+    await breakRead();
+    expect(await pullAndMerge({} as DataClient, "user-1")).toBe("error");
     await reload();
     expect(await snapshot()).toEqual(before);
   });

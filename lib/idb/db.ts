@@ -91,6 +91,44 @@ export async function idbGet(key: string): Promise<string | null> {
   }
 }
 
+/**
+ * Gets a value from the kv store and says how it went, for a caller that must not
+ * mistake a failed read for a missing value. Unlike `idbGet`, it tries even when
+ * an earlier failure turned IndexedDB off, and a failed read does not turn it off.
+ *
+ * "unavailable" means the database could not be opened twice running, which is
+ * how a browser with no IndexedDB answers.
+ */
+export async function idbTryGet(
+  key: string,
+): Promise<{ status: "ok"; value: string | null } | { status: "failed" | "unavailable" }> {
+  let db: IDBPDatabase;
+  const wasAvailable = idbAvailable;
+  const open = async () => openAppDb();
+  try {
+    db = await open().catch(open);
+  } catch {
+    return { status: "unavailable" };
+  }
+  idbAvailable = wasAvailable;
+  try {
+    const value: unknown = await db.get(STORE_NAME, key);
+    return { status: "ok", value: typeof value === "string" ? value : null };
+  } catch (err) {
+    console.warn("[poke-memory] idbTryGet failed:", err);
+    return { status: "failed" };
+  }
+}
+
+/**
+ * Turns IndexedDB back on after a failure, as a page load would. Only for a page
+ * where nothing on screen was built from the failed read: Practice, for one,
+ * would save its stand-in session over the real one.
+ */
+export function idbReconnect(): void {
+  idbAvailable = true;
+}
+
 /** Puts a string value into the kv store. No-ops on failure. */
 export async function idbSet(key: string, value: string): Promise<void> {
   if (typeof window === "undefined" || !idbAvailable) return;

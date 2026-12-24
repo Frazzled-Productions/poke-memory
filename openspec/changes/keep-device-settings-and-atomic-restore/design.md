@@ -14,6 +14,8 @@ Each fault was seen at runtime, in tests that failed on `qa` first.
 - **A tab already in the fallback tries IndexedDB again**, because that is what the reload after a restore reads.
 - **The chosen side's languages win over the other side's removals.** The plain union a pull uses would drop a language the player is learning on the side they just picked.
 - **The superuser exit skips the union.** Its contract is to wipe whatever QA changed locally.
+- **"No session" has to be told apart from "could not read it".** `loadSession` answers null for both. That was harmless while a failed read left every later save in localStorage, but a replacement that tries IndexedDB again would overwrite cards the page never saw. `readSession` reports the difference, and is used where "none" decides something.
+- **A replacement checks what is stored before writing with IndexedDB off.** An empty localStorage is not the only sign: after a failed read Practice saves a fresh session there, so the stored cards are compared, not just looked for.
 - **The signed-in backup restore uses the same save.** It also stays on the page after an error.
 
 ## Unchanged behaviour

@@ -1,7 +1,7 @@
 import type { ReviewableCard, DailyLimits, PerTypeLimits } from "@/lib/review/session";
 import { DEFAULT_LIMITS } from "@/lib/review/session";
 import { Subject } from "@/lib/cards/subjectKey";
-import { idbGet, idbSet, idbTrySet, isIdbAvailable } from "@/lib/idb/db";
+import { idbGet, idbReconnect, idbSet, idbTryGet, idbTrySet, isIdbAvailable } from "@/lib/idb/db";
 import { KEY_REVIEW_SESSION } from "@/lib/storage/keys";
 import { isBaseCardShaped, isNonNullObject } from "@/lib/review/card-shape";
 import { readLocalStorage } from "@/lib/storage/readLocalStorage";
@@ -323,6 +323,44 @@ export async function loadSession(): Promise<SavedSession | null> {
   }
 }
 
+/** True when `held` has every reviewed card of `stored`, at least as far on. */
+function covers(held: SavedSession | null, stored: SavedSession): boolean {
+  const key = (c: ReviewableCard) => `${c.cardType}:${c.subjectKey}:${c.locale ?? "en"}`;
+  const heldByKey = new Map(held?.cards.map((c) => [key(c), c.state]));
+  return stored.cards.every((card) => {
+    const { firstSeen, lastReview, reps } = card.state;
+    if (firstSeen === null && lastReview === null) return true;
+    const mine = heldByKey.get(key(card));
+    return mine !== undefined && (mine.lastReview ?? "") >= (lastReview ?? "") && mine.reps >= reps;
+  });
+}
+
+/**
+ * Loads the session for a caller that acts on there being none, such as "this is
+ * a new device". `loadSession` answers null both when nothing is stored and when
+ * the read failed, and after any IndexedDB failure it reads localStorage only.
+ *
+ * `ok: false` means a session is, or may be, stored that this page cannot see:
+ * the read failed, or IndexedDB is off and holds progress the localStorage copy
+ * lacks. Change nothing then.
+ */
+export async function readSession(): Promise<
+  { ok: true; session: SavedSession | null } | { ok: false }
+> {
+  if (typeof window === "undefined") return { ok: true, session: null };
+  if (window.__seedIdbReady) await window.__seedIdbReady;
+
+  const read = await idbTryGet(STORAGE_KEY);
+  if (read.status === "failed") return { ok: false };
+  const stored = read.status === "ok" && read.value !== null ? parseSession(read.value) : null;
+  if (isIdbAvailable() && read.status === "ok" && read.value !== null) {
+    return { ok: true, session: stored };
+  }
+  const fallback = loadSessionLS();
+  if (stored !== null && !covers(fallback, stored)) return { ok: false };
+  return { ok: true, session: fallback ?? stored };
+}
+
 // Strips large seed-derived arrays from name and reverse cards before
 // serialization. hydrateSession re-injects them from the seed on every mount,
 // so persisting them wastes quota and can fill localStorage on mobile.
@@ -471,9 +509,16 @@ export async function saveSession(session: SavedSession): Promise<SaveResult> {
  * suits a grade but not a replacement: the next page load reads the old IndexedDB
  * copy again (#2236), and until then the open page reads localStorage only. Here
  * localStorage is used only on a device where IndexedDB cannot be opened at all.
+ *
+ * If IndexedDB is off and holds progress this page never saw, that is a failure
+ * too: nothing is written, and IndexedDB goes back on so a second try sees it.
  */
 export async function replaceSession(session: SavedSession): Promise<SaveResult> {
   if (typeof window === "undefined") return { ok: true };
+  if (!isIdbAvailable() && !(await readSession()).ok) {
+    idbReconnect();
+    return { ok: false, reason: "unknown" };
+  }
   const payload = { cards: session.cards.map(serializeCard), limits: session.limits };
   const written = await idbTrySet(STORAGE_KEY, JSON.stringify(payload));
   if (written === "failed") return { ok: false, reason: "unknown" };

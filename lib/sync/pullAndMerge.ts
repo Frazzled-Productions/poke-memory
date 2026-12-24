@@ -14,7 +14,7 @@ import { pullGradeLog, mergeGradeLog } from "@/lib/sync/gradeLog";
 import { repushLocalGradeLog } from "@/lib/sync/gradeLogRepush";
 import { pullPushSubscriptionCount } from "@/lib/sync/pushSubscriptions";
 import { loadSyncStatus, saveSyncStatus } from "@/lib/sync/persistence";
-import { loadSession, saveSession, bumpSessionStorageKey } from "@/lib/review/persistence";
+import { readSession, saveSession, bumpSessionStorageKey } from "@/lib/review/persistence";
 import { buildSession, DEFAULT_LIMITS, type ReviewableCard } from "@/lib/review/session";
 import { DEFAULT_SETTINGS, hasStoredSettings, loadSettings, saveSettings, resolveActiveLocale } from "@/lib/settings/persistence";
 import {
@@ -153,7 +153,12 @@ export async function pullAndMerge(
     if (cloudRows === null) return "error";
 
     let syncStatus = loadSyncStatus();
-    let localSession = await loadSession();
+    // Merging into "no session" would build a new device's session and move the
+    // cursors past rows the real one never got, so a failed read stops the pull.
+    // IndexedDB stays off: Practice may be showing a session built without it.
+    const local = await readSession();
+    if (!local.ok) return "error";
+    let localSession = local.session;
 
     // Pull the full user_settings row up front: we need the JSONB blob, the
     // server-side updated_at (#572 cursor), AND last_reset_at (the #576
