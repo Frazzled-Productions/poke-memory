@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { Serwist, messageSW } from "@serwist/window";
+import { isDownloading } from "@/lib/pwa/downloadController";
 import { isSessionActive } from "@/lib/review/sessionActive";
 
 /**
@@ -27,7 +28,7 @@ import { isSessionActive } from "@/lib/review/sessionActive";
  *      via a re-probe of `getRegistration()` on mount), arm a
  *      `visibilitychange` handler.
  *   2. On `visibilitychange → hidden`, if (a) no review session is mounted
- *      and (b) only this client window is open (the SW double-checks via
+ *      and no offline pack is downloading (#2356), and (b) only this client window is open (the SW double-checks via
  *      `clients.matchAll` before honouring SKIP_WAITING), post SKIP_WAITING.
  *      Otherwise the listener stays armed for the next opportunity.
  *   3. The new worker activates while the tab is hidden; the
@@ -130,7 +131,8 @@ export function ServiceWorkerProvider() {
     navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
 
     // Safe-moment activator. On `visibilitychange → hidden`, if a SW is
-    // waiting and no review session is active, post REQUEST_SKIP_WAITING. The
+    // waiting, no review session is active and no offline pack is downloading
+    // (the reload would end the run), post REQUEST_SKIP_WAITING. The
     // SW double-checks `clients.matchAll({ includeUncontrolled: true }).length
     // <= 1` before honouring the request so a co-open tab is not yanked while
     // it is still in the foreground (#1162 multi-tab gate). If the SW declines,
@@ -151,7 +153,7 @@ export function ServiceWorkerProvider() {
         hiddenAtRef.current = Date.now();
 
         if (!waitingRef.current) return;
-        if (isSessionActive()) return;
+        if (isSessionActive() || isDownloading()) return;
 
         updateAcceptedRef.current = true;
         // Post REQUEST_SKIP_WAITING directly to the waiting SW rather than

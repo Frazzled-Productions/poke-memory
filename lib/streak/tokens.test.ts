@@ -111,6 +111,39 @@ describe("applyProtectionStep - earn leg", () => {
     expect(r2.earned).toBe(false);
   });
 
+  it("counts each review day once when the timezone alternates across the date line (#2460)", () => {
+    // Two instants 30 minutes apart, checked by turns in Kiritimati (the 10th)
+    // and Los Angeles (the 9th). Only two dates were ever reviewed.
+    const dates = ["2026-05-09", "2026-05-10"];
+    let state: StreakProtection = blank();
+    let awards = 0;
+    for (let check = 0; check < 60; check++) {
+      const today = check % 2 === 0 ? "2026-05-10" : "2026-05-09";
+      const result = applyProtectionStep(state, dates, today);
+      if (result.earned) awards++;
+      state = result.protection;
+    }
+    expect(awards).toBe(0);
+    expect(state.balance).toBe(0);
+    expect(state.daysSinceLastEarn).toBe(1);
+    expect(state.lastEarnCheckDate).toBe("2026-05-10");
+  });
+
+  it("does not count a day two calendar days behind the last counted one (UTC+14 to UTC-12)", () => {
+    const state = { ...blank(), daysSinceLastEarn: 4, lastEarnCheckDate: "2026-05-11" };
+    const result = applyProtectionStep(state, ["2026-05-09"], "2026-05-09");
+    expect(result.protection).toEqual(state);
+  });
+
+  it("keeps counting after a wrong clock left lastEarnCheckDate far in the future", () => {
+    // No timezone change moves the date back by more than two days, so this is a
+    // corrected clock. Refusing every date up to 2099 would end earning for good.
+    const state = { ...blank(), daysSinceLastEarn: 4, lastEarnCheckDate: "2099-01-01" };
+    const result = applyProtectionStep(state, ["2026-05-09"], "2026-05-09");
+    expect(result.protection.daysSinceLastEarn).toBe(5);
+    expect(result.protection.lastEarnCheckDate).toBe("2026-05-09");
+  });
+
   it("awards a token at EARN_INTERVAL_DAYS and resets the counter", () => {
     const start: StreakProtection = {
       ...DEFAULT_STREAK_PROTECTION,

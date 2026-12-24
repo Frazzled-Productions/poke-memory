@@ -275,6 +275,37 @@ describe("StreakBadge - token spent", () => {
     ).toBeInTheDocument();
   });
 
+  it("counts the bridged day in the toast, the chip and the milestone on the first pass (#2351)", () => {
+    seedProtection({
+      balance: 1,
+      streakDates: ["2026-05-27", "2026-05-28", "2026-05-29"],
+    });
+
+    renderWithIntl(<StreakBadge />);
+
+    expect(loadSettings().streakProtection.spendDates).toEqual(["2026-05-30"]);
+    expect(screen.getByText(/save your 4-day streak/i)).toBeInTheDocument();
+    expect(screen.queryByText(/start streak/i)).toBeNull();
+    expect(screen.getByText(/3-day streak!/i)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["ja", renderJa],
+    ["zh-Hans", renderZhHans],
+    ["zh-Hant", renderZhHant],
+  ])("shows the bridged streak, not 0, in %s (#2351)", (_locale, renderIn) => {
+    seedProtection({ balance: 1, streakDates: ["2026-05-28", "2026-05-29"] });
+
+    renderIn(<StreakBadge />);
+
+    const toast = screen
+      .getAllByRole("status")
+      .map((el) => el.textContent ?? "")
+      .join(" ");
+    expect(toast).toMatch(/3/);
+    expect(toast).not.toMatch(/0/);
+  });
+
   it("spend toast is dismissible", () => {
     const dayBeforeYesterday = "2026-05-29";
     seedProtection({
@@ -307,9 +338,9 @@ describe("StreakBadge - earned-and-spent combo", () => {
 
     renderWithIntl(<StreakBadge />);
 
-    // Exactly one status element - not two.
-    const statuses = screen.queryAllByRole("status");
-    expect(statuses).toHaveLength(1);
+    // Exactly one token toast - not two. (The bridged streak is 3, so the 3-day
+    // milestone celebration, also a status element, shows alongside it.)
+    expect(screen.getAllByLabelText(/dismiss token notice/i)).toHaveLength(1);
 
     // Combined toast copy (not the plain earn copy).
     expect(

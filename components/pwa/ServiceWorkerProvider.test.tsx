@@ -89,6 +89,19 @@ Object.defineProperty(navigator, "serviceWorker", {
 // ---------------------------------------------------------------------------
 
 import { ServiceWorkerProvider } from "@/components/pwa/ServiceWorkerProvider";
+import { startDownload, stopDownload, _resetForTesting } from "@/lib/pwa/downloadController";
+
+// The real download controller runs; only the fetching underneath it is held open.
+const precache = vi.hoisted(() => ({ finish: (_ok: boolean) => {} }));
+vi.mock("@/lib/pwa/precache", async (original) => ({
+  ...(await original<typeof import("@/lib/pwa/precache")>()),
+  precacheAll: ({ signal }: { signal: AbortSignal }) =>
+    new Promise((resolve, reject) => {
+      precache.finish = (ok) =>
+        ok ? resolve({ totalRequested: 1, downloaded: 1, skipped: 0, failed: 0 }) : reject(new Error("offline"));
+      signal.addEventListener("abort", () => reject(new DOMException("stopped", "AbortError")));
+    }),
+}));
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -322,6 +335,37 @@ describe("ServiceWorkerProvider - silent activation and multi-tab gate", () => {
     expect(mockMessageSW).toHaveBeenCalledWith(waitingWorker, {
       type: "REQUEST_SKIP_WAITING",
     });
+  });
+
+  it.each([
+    ["finishes", () => precache.finish(true)],
+    ["fails", () => precache.finish(false)],
+    ["is stopped", () => stopDownload()],
+  ])("holds the update while an offline download runs, and lets it through once it %s (#2356)", async (_name, end) => {
+    const waitingWorker = {} as ServiceWorker;
+    mockGetRegistration.mockResolvedValue({ waiting: waitingWorker } as unknown as {
+      waiting: null;
+    });
+    render(<ServiceWorkerProvider />);
+    serwistListeners["waiting"]?.forEach((l) => l());
+    const hide = () =>
+      act(async () => {
+        fireVisibilityChange("hidden");
+        await Promise.resolve();
+      });
+
+    const run = startDownload([1]);
+    await hide();
+    expect(mockMessageSW).not.toHaveBeenCalled();
+
+    end();
+    await run;
+    fireVisibilityChange("visible");
+    await hide();
+    expect(mockMessageSW).toHaveBeenCalledExactlyOnceWith(waitingWorker, {
+      type: "REQUEST_SKIP_WAITING",
+    });
+    _resetForTesting();
   });
 
   it("does NOT send REQUEST_SKIP_WAITING when no SW is waiting", async () => {
