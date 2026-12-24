@@ -91,6 +91,36 @@ export async function idbGet(key: string): Promise<string | null> {
   }
 }
 
+/**
+ * Gets a value from the kv store and says how it went, for a caller that must not
+ * mistake a failed read for a missing value. Unlike `idbGet`, it tries even when
+ * an earlier failure turned IndexedDB off, tries twice, and turns nothing off.
+ *
+ * "unavailable" means the database could not be opened twice running, which is
+ * how a browser with no IndexedDB answers.
+ */
+export async function idbTryGet(
+  key: string,
+): Promise<{ status: "ok"; value: string | null } | { status: "failed" | "unavailable" }> {
+  let db: IDBPDatabase;
+  const wasAvailable = idbAvailable;
+  const open = async () => openAppDb();
+  try {
+    db = await open().catch(open);
+  } catch {
+    return { status: "unavailable" };
+  }
+  idbAvailable = wasAvailable;
+  const read = async (): Promise<unknown> => db.get(STORE_NAME, key);
+  try {
+    const value = await read().catch(read);
+    return { status: "ok", value: typeof value === "string" ? value : null };
+  } catch (err) {
+    console.warn("[poke-memory] idbTryGet failed:", err);
+    return { status: "failed" };
+  }
+}
+
 /** Puts a string value into the kv store. No-ops on failure. */
 export async function idbSet(key: string, value: string): Promise<void> {
   if (typeof window === "undefined" || !idbAvailable) return;
@@ -112,6 +142,48 @@ export async function idbDelete(key: string): Promise<void> {
   } catch (err) {
     console.warn("[poke-memory] idbDelete failed:", err);
     idbAvailable = false;
+  }
+}
+
+/**
+ * Deletes keys from the kv store, all or none, and returns whether they are gone.
+ * Unlike `idbDelete`, it tries even when an earlier failure turned IndexedDB off,
+ * and tries twice: it clears one account's data before another's session starts.
+ * True when the database cannot be opened, as in a browser with no IndexedDB.
+ */
+export async function idbTryDelete(keys: readonly string[]): Promise<boolean> {
+  const wasAvailable = idbAvailable;
+  let db: IDBPDatabase;
+  const open = async () => openAppDb();
+  try {
+    db = await open().catch(open);
+  } catch {
+    return true;
+  }
+  idbAvailable = wasAvailable;
+  const remove = async () => {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    // Watch the end of the transaction before anything can fail it.
+    const done = tx.done;
+    done.catch(() => {});
+    try {
+      await Promise.all(keys.map(async (key) => tx.store.delete(key)));
+    } catch (err) {
+      try {
+        tx.abort();
+      } catch {
+        // The failed request has already ended it.
+      }
+      throw err;
+    }
+    await done;
+  };
+  try {
+    await remove().catch(remove);
+    return true;
+  } catch (err) {
+    console.warn("[poke-memory] idbTryDelete failed:", err);
+    return false;
   }
 }
 

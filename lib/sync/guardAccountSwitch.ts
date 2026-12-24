@@ -1,8 +1,9 @@
 /**
  * guardAccountSwitch - multi-user data isolation chokepoint (#1712).
  *
- * Called in useSignInPull BEFORE pullAndMerge runs, once per non-null userId
- * transition.  It detects whether the incoming user is the same as (or
+ * Called by AuthProvider BEFORE it shows a signed-in user to the rest of the app,
+ * so nothing can read or push the previous account's data as the new user's: the
+ * sign-in page, the pull and Practice all start from `user`.  It detects whether the incoming user is the same as (or
  * different from) whoever's data currently occupies local storage, and takes
  * the appropriate action:
  *
@@ -25,7 +26,7 @@
  *
  * pullAndMerge reads SyncStatus.lastPullAt/lastSettingsPullAt at startup, so
  * this function MUST complete (and the new SyncStatus must be written) before
- * pullAndMerge is invoked.  useSignInPull enforces the ordering via `await`.
+ * pullAndMerge is invoked.  It cannot start sooner: it needs `user`.
  */
 
 import {
@@ -102,19 +103,20 @@ function wipeUserLocalStorage(): void {
 }
 
 /**
- * Guard that must be called (and awaited) immediately before pullAndMerge in
- * useSignInPull.  Returns after local storage is in the correct state for
- * `incomingUserId` to merge from cloud.
+ * Returns true once local storage is in the correct state for `incomingUserId`
+ * to merge from cloud. Returns false, with nothing cleared from localStorage and
+ * the owner unchanged, when the outgoing user's cards could not be deleted: the
+ * incoming user must not be signed in on top of them.
  */
-export async function guardAccountSwitch(incomingUserId: string): Promise<void> {
+export async function guardAccountSwitch(incomingUserId: string): Promise<boolean> {
   const syncStatus = loadSyncStatus();
   const ownerUserId = syncStatus.ownerUserId;
 
   // Guest path: no archive/clear needed.  callback-complete stamps ownerUserId.
-  if (ownerUserId === null) return;
+  if (ownerUserId === null) return true;
 
   // Same user: no-op.
-  if (ownerUserId === incomingUserId) return;
+  if (ownerUserId === incomingUserId) return true;
 
   // Different user: archive → clear → restore → fresh SyncStatus.
   try {
@@ -127,7 +129,7 @@ export async function guardAccountSwitch(incomingUserId: string): Promise<void> 
   // Sync event fired in the await gap between wipeUserLocalStorage (which removes
   // the LS queue) and clearIdbPendingQueue could read the IDB copy and POST A's
   // grades under B's session cookie. Clearing IDB first closes that window. (#1712)
-  await clearIdbPendingQueue();
+  if (!(await clearIdbPendingQueue())) return false;
 
   // Delete the IDB-primary review session and grade log. Without this the
   // incoming user inherits the outgoing user's session (loadSession is
@@ -136,7 +138,7 @@ export async function guardAccountSwitch(incomingUserId: string): Promise<void> 
   // the #1712 cross-account blending class. Runs after archiveUserData (the
   // snapshot is already taken) and before restoreUserData (so a restored
   // archive is not wiped). (#1850)
-  await clearIdbUserData();
+  if (!(await clearIdbUserData())) return false;
 
   // Wipe per-user LS keys including settings:* (clearLocalProgress spares them).
   wipeUserLocalStorage();
@@ -174,4 +176,5 @@ export async function guardAccountSwitch(incomingUserId: string): Promise<void> 
   }
   // If ownerUserId is already incomingUserId, the archive was restored and cursors
   // are correct - no additional write needed.
+  return true;
 }

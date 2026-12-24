@@ -3,7 +3,6 @@
 import { useEffect, useRef } from "react";
 import type { DataClient } from "@/lib/db/client";
 import { pullAndMerge } from "@/lib/sync/pullAndMerge";
-import { guardAccountSwitch } from "@/lib/sync/guardAccountSwitch";
 
 /**
  * One-shot pull of cloud state when a user signs in (or when a tab loads
@@ -41,13 +40,8 @@ export function useSignInPull(
     }
     if (lastPulledRef.current === userId) return;
     lastPulledRef.current = userId;
-    // guardAccountSwitch MUST complete before pullAndMerge starts:
-    // it reads + resets SyncStatus cursors that pullAndMerge uses to
-    // resolve LWW conflicts.  The guard is a no-op for same-user and
-    // guest-claim paths.
-    void (async () => {
-      await guardAccountSwitch(userId);
-      void pullAndMerge(client, userId, superuserPaused);
-    })();
+    // AuthProvider has already run guardAccountSwitch: `userId` appears only once
+    // this device holds nobody else's data.
+    void pullAndMerge(client, userId, superuserPaused);
   }, [client, userId, superuserPaused]);
 }
