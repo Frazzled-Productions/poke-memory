@@ -452,3 +452,50 @@ describe("JourneyPage - GuestSignUpNudge (#1731)", () => {
     expect(screen.queryByTestId("guest-sign-up-nudge")).not.toBeInTheDocument();
   });
 });
+
+// #2352: the badge save must build on what is stored at that moment, not on the
+// copy read before the awaits, or it puts back whatever changed in between.
+describe("JourneyPage - retroactive badge save", () => {
+  it("keeps settings saved while the page was loading", async () => {
+    const settingsModule = await import("@/lib/settings/persistence");
+    const { checkBadges } = await import("@/lib/badges/check");
+    const base = settingsModule.loadSettings();
+    const before = {
+      ...base,
+      streakProtection: { balance: 1, spendDates: [] as string[] },
+    };
+    const during = {
+      ...base,
+      streakProtection: { balance: 0, spendDates: ["2026-05-30"] },
+      earnedBadges: [{ id: "already", earnedAt: "2026-05-01T00:00:00.000Z" }],
+    };
+    let stored: unknown = before;
+    vi.mocked(settingsModule.loadSettings).mockImplementation(() => stored as never);
+    vi.mocked(settingsModule.saveSettings).mockClear();
+    vi.mocked(settingsModule.saveSettings).mockImplementation((s) => {
+      stored = s;
+    });
+    vi.mocked(checkBadges).mockReturnValue([{ id: "new-badge" }] as never);
+    // Another writer (the protection step, a pull) lands during the first await.
+    mockLoadSession.mockImplementation(async () => {
+      stored = during;
+      return null;
+    });
+
+    try {
+      renderWithIntl(<JourneyPage />);
+      await waitFor(() => expect(settingsModule.saveSettings).toHaveBeenCalled());
+
+      expect(stored).toMatchObject({
+        streakProtection: { balance: 0, spendDates: ["2026-05-30"] },
+        earnedBadges: [{ id: "already" }, { id: "new-badge" }],
+      });
+    } finally {
+      vi.mocked(settingsModule.loadSettings).mockImplementation(() => base);
+      vi.mocked(settingsModule.saveSettings).mockReset();
+      vi.mocked(checkBadges).mockReset();
+      vi.mocked(checkBadges).mockReturnValue([]);
+      mockLoadSession.mockReset();
+    }
+  });
+});
