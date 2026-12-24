@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { test, expect, request as playwrightRequest, type APIRequestContext, type Page } from "@playwright/test";
 import { syntheticEmail } from "@/lib/auth/username";
 import { addOnboardingPreDismiss } from "./helpers/onboarding";
+import { practiceReadyLocator } from "./helpers/practiceCard";
 
 /**
  * Real-auth E2E (#1710) - the durable guard for the username/password door.
@@ -360,13 +361,11 @@ test.describe("Real auth: username door against a local Worker and D1 (#1710)", 
 // device, and the second signs in to a new, empty account. The second must get
 // none of the first one's cards, on the device or in the cloud.
 test.describe("Real auth: a second account on the same device", () => {
+  // In order, in one worker, with room for a slow runner.
+  test.describe.configure({ mode: "serial", timeout: 90_000 });
+
   const origin = new URL(BASE_URL).origin;
   const SESSION_KEY = "poke-memory:review-session:v1";
-
-  const auth = async (page: Page, path: string, data: Record<string, unknown> = {}) => {
-    const res = await page.request.post(`/api/auth/${path}`, { data, headers: { origin } });
-    expect(res.status(), `${path} failed: ${await res.text()}`).toBe(200);
-  };
 
   const cloudCards = async (page: Page) => {
     const res = await page.request.post("/api/db", {
@@ -416,18 +415,29 @@ test.describe("Real auth: a second account on the same device", () => {
       () => (JSON.parse(localStorage.getItem("poke-memory:sync-status:v1") ?? "{}") as { ownerUserId?: string }).ownerUserId ?? null,
     );
 
-  // Two accounts for both tests: sign-ups are limited per IP address.
-  const first = makeUsername();
-  const second = makeUsername();
-  test.beforeAll(async () => {
+  // Two accounts for both tests, each signed up or in once, and the same two when
+  // CI retries: both are limited per IP address.
+  const run = (process.env.E2E_RUN_ID ?? randomUUID()).toLowerCase().replace(/[^a-z0-9]/g, "").slice(-18);
+  type Cookies = Awaited<ReturnType<APIRequestContext["storageState"]>>["cookies"];
+  let first: Cookies = [];
+  let second: Cookies = [];
+
+  async function sessionFor(name: string): Promise<Cookies> {
     const context = await playwrightRequest.newContext({ baseURL: BASE_URL, extraHTTPHeaders: { origin } });
-    for (const name of [first, second]) {
-      const res = await context.post("/api/auth/sign-up/email", {
-        data: { email: syntheticEmail(name), password: E2E_PASSWORD, name, username: name },
-      });
-      expect(res.status(), await res.text()).toBe(200);
-    }
+    const credentials = { username: name, password: E2E_PASSWORD };
+    let res = await context.post("/api/auth/sign-up/email", {
+      data: { ...credentials, email: syntheticEmail(name), name },
+    });
+    if (!res.ok()) res = await context.post("/api/auth/sign-in/username", { data: credentials });
+    expect(res.status(), await res.text()).toBe(200);
+    const { cookies } = await context.storageState();
     await context.dispose();
+    return cookies;
+  }
+
+  test.beforeAll(async () => {
+    first = await sessionFor(`e2e_ann_${run}`);
+    second = await sessionFor(`e2e_bob_${run}`);
   });
 
   for (const [door, landing] of [
@@ -436,7 +446,7 @@ test.describe("Real auth: a second account on the same device", () => {
   ] as const) {
     test(`leaves no cards behind through ${door}`, async ({ page }) => {
       await addOnboardingPreDismiss(page);
-      await auth(page, "sign-in/username", { username: first, password: E2E_PASSWORD });
+      await page.context().addCookies(first);
       await page.goto("/");
       await expect.poll(() => owner(page), { timeout: 20_000 }).not.toBeNull();
       const firstOwner = await owner(page);
@@ -456,20 +466,29 @@ test.describe("Real auth: a second account on the same device", () => {
       // Off the app first: an open page's own session check could answer late and
       // clear the second account's cookie.
       await page.goto("about:blank");
-      await auth(page, "sign-out");
-      await auth(page, "sign-in/username", { username: second, password: E2E_PASSWORD });
+      await page.context().clearCookies();
+      await page.context().addCookies(second);
       await page.goto(landing);
-      await expect.poll(() => owner(page), { timeout: 20_000 }).not.toBe(firstOwner);
-      await expect(page).toHaveURL(new URL("/", BASE_URL).href, { timeout: 20_000 });
 
       // The second account is new here, so it gets the welcome guide.
       const guide = page.getByRole("button", { name: "Get started" });
       await page.addLocatorHandler(guide, () => guide.click());
+      // The page reloads after the switch, and only then shows who is signed in.
+      await expect(page.getByRole("button", { name: "Sign out" }).first()).toBeVisible({ timeout: 30_000 });
+      await expect(page).toHaveURL(new URL("/", BASE_URL).href);
+      await expect.poll(() => owner(page)).not.toBe(firstOwner);
 
       // Grade whatever Practice offers: a page still holding the first person's
       // session would save it all again and push the graded card.
-      await page.getByRole("button", { name: /reveal/i }).first().click();
-      await page.getByRole("button", { name: /^good/i }).first().click();
+      // The first card varies by day and device: one to reveal, or one to pick.
+      await expect(practiceReadyLocator(page).first()).toBeVisible();
+      const reveal = page.getByRole("button", { name: /^reveal$/i });
+      if (await reveal.isVisible()) {
+        await reveal.click();
+        await page.getByRole("button", { name: /^good/i }).first().click();
+      } else {
+        await page.getByRole("group", { name: /Which Pok[eé]mon is .+\?/ }).getByRole("button").first().click();
+      }
       await page.waitForTimeout(3_000);
 
       const theirs = (cards: { reps: number }[]) => cards.filter((c) => c.reps >= 7);
