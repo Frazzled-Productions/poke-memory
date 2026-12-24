@@ -154,7 +154,7 @@ export async function pullAndMerge(
 
     let syncStatus = loadSyncStatus();
     // Merging into "no session" would build a new device's session and move the
-    // cursors past rows the real one never got, so a failed read stops the pull.
+    // cursors past rows the real one never got, so hidden progress stops the pull.
     // IndexedDB stays off: Practice may be showing a session built without it.
     const local = await readSession();
     if (!local.ok) return "error";

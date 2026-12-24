@@ -28,9 +28,9 @@ state. Both SHALL stamp `ownerUserId`, but a "Keep cloud" that cannot save SHALL
 - **WHEN** applying the cloud state throws, or the cards or settings cannot be saved
 - **THEN** the error screen shows, this device keeps what it had, and Retry offers the choice again, without a reload
 
-#### Scenario: This device's cards cannot be read
+#### Scenario: This device's cards were hidden by an earlier failed read
 
-- **WHEN** a guest with reviews signs in and reading them fails, or an earlier read on the page failed
+- **WHEN** a guest with reviews signs in on a page where an earlier read of them failed
 - **THEN** the error screen shows before the cloud is applied or `ownerUserId` is stamped, and Retry offers the choice with the guest's cards
 
 #### Scenario: Keep local fails

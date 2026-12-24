@@ -1,16 +1,26 @@
+## RENAMED Requirements
+
+- FROM: `### Requirement: One IndexedDB failure turns it off until the next page load (baseline)`
+- TO: `### Requirement: An IndexedDB failure turns off that record until the next page load`
+
 ## ADDED Requirements
 
 ### Requirement: A failed read never passes for an empty device
 
-Sign-in, a background pull and a replacement save SHALL NOT treat this device as empty when its session
-could not be read, or when IndexedDB is off and holds reviewed cards the localStorage copy lacks. They
-SHALL change nothing: sign-in shows its error, the pull ends as an error, and the save is refused.
-Sign-in and a refused save SHALL turn IndexedDB back on for the next try; a pull SHALL NOT, because
-Practice may be showing a session built without it.
+Sign-in and a background pull SHALL read the session twice before calling it absent. Where the page has
+already fallen back to localStorage and IndexedDB holds reviewed cards that copy lacks, they and a
+replacement save SHALL change nothing. A record that cannot be read at all SHALL NOT stop them: reads and
+saves use localStorage, and the record is left as it is. Only sign-in and a refused save SHALL turn
+IndexedDB back on, as Practice may be showing a stand-in session.
 
-#### Scenario: One read fails during a signed-in restore
+#### Scenario: One read fails at sign-in
 
-- **WHEN** the session read fails once, then the player restores again
+- **WHEN** a guest with reviews signs in and the first read of the session fails
+- **THEN** the second read finds the cards and the choice is offered
+
+#### Scenario: A restore after the page fell back
+
+- **WHEN** an earlier read failed, the session is readable again, and the player restores a backup
 - **THEN** the first try changes nothing, and the second keeps this device's cards, pushed or not
 
 #### Scenario: Practice built a fresh session after a failed read
@@ -18,10 +28,15 @@ Practice may be showing a session built without it.
 - **WHEN** localStorage holds that fresh session, IndexedDB holds the real one, and a restore runs
 - **THEN** the restore is refused and the real cards stay
 
-#### Scenario: One read fails during a background pull
+#### Scenario: The session record can never be read
 
-- **WHEN** a pull cannot read the session
-- **THEN** cards, settings and sync cursors are as they were, and the next pull starts from the same point
+- **WHEN** every read of the record fails
+- **THEN** sign-in, a background pull and each kind of restore still complete, using localStorage on this load and later ones, and nothing is written to the record
+
+#### Scenario: An unreadable record becomes readable
+
+- **WHEN** a later load can read the record again
+- **THEN** its reviewed cards are back, and the next pull adds the cloud's
 
 #### Scenario: A browser with no IndexedDB
 
@@ -31,6 +46,21 @@ Practice may be showing a session built without it.
 Source: `lib/review/persistence.ts` (`readSession`, `replaceSession`), `lib/idb/db.ts` (`idbTryGet`), `components/sync/replaceLocalFlows.test.tsx`.
 
 ## MODIFIED Requirements
+
+### Requirement: An IndexedDB failure turns off that record until the next page load
+
+`idbGet`, `idbSet` and `idbDelete` SHALL never throw. When one fails they SHALL log a warning and turn
+IndexedDB off for that key only, or for every key when the database cannot be opened. Later calls for it
+SHALL do nothing (`idbGet` returns null) until the page reloads. A non-string value in `kv` SHALL read
+as null. `idbTryGet`, `idbTrySet` and `idbTryDelete` SHALL try even when it is off and report the result.
+
+#### Scenario: A read fails once
+
+- **WHEN** `db.get` throws
+- **THEN** `idbGet` returns null, `isIdbAvailable` is false for that key, the next `idbGet` for it does not touch the database, and other keys still work
+
+Evidence: `lib/idb/db.ts:65-70`, `:81-115`; `lib/idb/db.test.ts:272-284`, `:314-327`, `:357-369`,
+`:398-403`.
 
 ### Requirement: A backup file must match the schema (baseline)
 

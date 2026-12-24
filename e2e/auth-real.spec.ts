@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { test, expect, request as playwrightRequest, type APIRequestContext } from "@playwright/test";
+import { test, expect, request as playwrightRequest, type APIRequestContext, type Page } from "@playwright/test";
+import { syntheticEmail } from "@/lib/auth/username";
 import { addOnboardingPreDismiss } from "./helpers/onboarding";
 
 /**
@@ -353,4 +354,127 @@ test.describe("Real auth: username door against a local Worker and D1 (#1710)", 
     await expect.poll(() => localReps("1"), { timeout: 20_000 }).toBe(8);
     await expect.poll(() => localReps("2"), { timeout: 20_000 }).toBe(9);
   });
+});
+
+// One browser, two people: the first signs out, which keeps their cards on the
+// device, and the second signs in to a new, empty account. The second must get
+// none of the first one's cards, on the device or in the cloud.
+test.describe("Real auth: a second account on the same device", () => {
+  const origin = new URL(BASE_URL).origin;
+  const SESSION_KEY = "poke-memory:review-session:v1";
+
+  const auth = async (page: Page, path: string, data: Record<string, unknown> = {}) => {
+    const res = await page.request.post(`/api/auth/${path}`, { data, headers: { origin } });
+    expect(res.status(), `${path} failed: ${await res.text()}`).toBe(200);
+  };
+
+  const cloudCards = async (page: Page) => {
+    const res = await page.request.post("/api/db", {
+      data: { kind: "select", table: "card_reviews", columns: ["subject_key", "reps"] },
+      headers: { origin },
+    });
+    return ((await res.json()) as { data: { subject_key: string; reps: number }[] }).data;
+  };
+
+  /** Reads this device's reviewed cards, after writing `cards` if given. */
+  const deviceCards = (page: Page, cards: unknown[] | null = null) =>
+    page.evaluate(
+      async ([key, toWrite]) => {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const req = indexedDB.open("poke-memory");
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        const store = db.transaction("kv", "readwrite").objectStore("kv");
+        if (toWrite) {
+          const limit = { maxNewPerDay: 10, maxReviewsPerDay: 100 };
+          store.put(
+            JSON.stringify({
+              cards: toWrite,
+              limits: { name: limit, evolution: limit, reverse: limit, cry: limit },
+            }),
+            key as string,
+          );
+        }
+        const raw = await new Promise<unknown>((resolve, reject) => {
+          const req = store.get(key as string);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        db.close();
+        if (typeof raw !== "string") return [];
+        const session = JSON.parse(raw) as { cards: { subjectKey: string; state: { reps: number } }[] };
+        return session.cards
+          .filter((c) => c.state.reps > 0)
+          .map((c) => ({ subject_key: c.subjectKey, reps: c.state.reps }));
+      },
+      [SESSION_KEY, cards] as const,
+    );
+
+  const owner = (page: Page) =>
+    page.evaluate(
+      () => (JSON.parse(localStorage.getItem("poke-memory:sync-status:v1") ?? "{}") as { ownerUserId?: string }).ownerUserId ?? null,
+    );
+
+  // Two accounts for both tests: sign-ups are limited per IP address.
+  const first = makeUsername();
+  const second = makeUsername();
+  test.beforeAll(async () => {
+    const context = await playwrightRequest.newContext({ baseURL: BASE_URL, extraHTTPHeaders: { origin } });
+    for (const name of [first, second]) {
+      const res = await context.post("/api/auth/sign-up/email", {
+        data: { email: syntheticEmail(name), password: E2E_PASSWORD, name, username: name },
+      });
+      expect(res.status(), await res.text()).toBe(200);
+    }
+    await context.dispose();
+  });
+
+  for (const [door, landing] of [
+    ["the page a GitHub or Google sign-in returns to", "/auth/callback-complete"],
+    ["the home page, where a username sign-in lands", "/"],
+  ] as const) {
+    test(`leaves no cards behind through ${door}`, async ({ page }) => {
+      await addOnboardingPreDismiss(page);
+      await auth(page, "sign-in/username", { username: first, password: E2E_PASSWORD });
+      await page.goto("/");
+      await expect.poll(() => owner(page), { timeout: 20_000 }).not.toBeNull();
+      const firstOwner = await owner(page);
+
+      await page.goto("/privacy");
+      const state = {
+        stability: 10, difficulty: 5, elapsedDays: 1, scheduledDays: 21, reps: 7, lapses: 0,
+        fsrsState: "review", dueDate: "2026-01-02", lastReview: "2026-01-01", firstSeen: "2025-12-01",
+        learningStep: null, stepStartedAt: null, hiddenSince: null, seenInPasture: false,
+      };
+      const card = {
+        id: 1, name: "Bulbasaur", spriteUrl: "/sprites/pokemon/1.png", cardType: "name",
+        subjectKey: "1", locale: "en", state,
+      };
+      expect(await deviceCards(page, [card])).toEqual([{ subject_key: "1", reps: 7 }]);
+
+      // Off the app first: an open page's own session check could answer late and
+      // clear the second account's cookie.
+      await page.goto("about:blank");
+      await auth(page, "sign-out");
+      await auth(page, "sign-in/username", { username: second, password: E2E_PASSWORD });
+      await page.goto(landing);
+      await expect.poll(() => owner(page), { timeout: 20_000 }).not.toBe(firstOwner);
+      await expect(page).toHaveURL(new URL("/", BASE_URL).href, { timeout: 20_000 });
+
+      // The second account is new here, so it gets the welcome guide.
+      const guide = page.getByRole("button", { name: "Get started" });
+      await page.addLocatorHandler(guide, () => guide.click());
+
+      // Grade whatever Practice offers: a page still holding the first person's
+      // session would save it all again and push the graded card.
+      await page.getByRole("button", { name: /reveal/i }).first().click();
+      await page.getByRole("button", { name: /^good/i }).first().click();
+      await page.waitForTimeout(3_000);
+
+      const theirs = (cards: { reps: number }[]) => cards.filter((c) => c.reps >= 7);
+      expect(theirs(await cloudCards(page)), "in the second account's cloud").toEqual([]);
+      expect(theirs(await deviceCards(page)), "on the device").toEqual([]);
+    });
+  }
 });

@@ -4,6 +4,8 @@ import { createDataClient, type DataClient } from "@/lib/db/client";
 import { isMockAuthEnabled, createMockClient, MOCK_USER } from "@/lib/auth/mockAuth";
 import { authClient } from "@/lib/auth/client";
 import { toAppUser, type AppUser } from "@/lib/auth/types";
+import { guardAccountSwitch } from "@/lib/sync/guardAccountSwitch";
+import { loadSyncStatus } from "@/lib/sync/persistence";
 
 type AuthContextValue = {
   user: AppUser | null;
@@ -46,6 +48,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
  * Follows Better Auth's session (useSession) and reports the signed-in user,
  * with their linked accounts, as an AppUser; null when signed out. Reports
  * again only when the signed-in user changes, not on every session refetch.
+ *
+ * A user is reported only once this device is ready for them. If it holds another
+ * account's data, that is archived and cleared first, and the page then reloads:
+ * what is on screen, and in memory, was built from the other account's cards. If
+ * it cannot be cleared, nobody is signed in here, and the next load tries again.
  */
 function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void }) {
   const { data, isPending } = authClient.useSession();
@@ -55,6 +62,9 @@ function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void 
     latest.current = sessionUser;
   });
   const userId = sessionUser?.id ?? null;
+  // Whose data this page was built from; null for a guest's.
+  const [ownerAtLoad] = useState(() => loadSyncStatus().ownerUserId);
+  const pageOwner = useRef(ownerAtLoad);
 
   useEffect(() => {
     if (isPending) return;
@@ -68,8 +78,20 @@ function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void 
       .listAccounts()
       .then(({ data: accounts }) => accounts ?? [])
       .catch(() => [])
-      .then((accounts) => {
-        if (!cancelled) onSession(toAppUser(current, accounts));
+      .then(async (accounts) => {
+        if (cancelled) return;
+        const ready = await guardAccountSwitch(current.id);
+        if (cancelled) return;
+        if (!ready) {
+          onSession(null);
+          return;
+        }
+        if (pageOwner.current !== null && pageOwner.current !== current.id) {
+          window.location.reload();
+          return;
+        }
+        pageOwner.current = current.id;
+        onSession(toAppUser(current, accounts));
       });
     return () => {
       cancelled = true;

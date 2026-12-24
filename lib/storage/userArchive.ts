@@ -30,7 +30,7 @@
  *   IDB MIGRATION_FLAG_KEY.
  */
 
-import { idbGet, idbSet, idbDelete } from "@/lib/idb/db";
+import { idbSet, idbTryDelete, idbTryGet } from "@/lib/idb/db";
 import {
   KEY_REVIEW_SESSION,
   KEY_GRADE_LOG,
@@ -114,13 +114,14 @@ export async function archiveUserData(userId: string): Promise<void> {
       }
     }
 
-    // Snapshot IDB keys in parallel.
+    // Snapshot IDB keys in parallel. idbTryGet, because the originals are deleted
+    // next: one failed read must not leave the cards out of the archive.
     const idbValues = await Promise.all(
-      IDB_ARCHIVE_KEYS.map((key) => idbGet(key).then((val) => ({ key, val }))),
+      IDB_ARCHIVE_KEYS.map(async (key) => ({ key, read: await idbTryGet(key) })),
     );
     const idbData: Record<string, string> = {};
-    for (const { key, val } of idbValues) {
-      if (val !== null) idbData[key] = val;
+    for (const { key, read } of idbValues) {
+      if (read.status === "ok" && read.value !== null) idbData[key] = read.value;
     }
 
     const blob: ArchiveBlob = { v: 1, ls: lsData, idb: idbData };
@@ -195,9 +196,10 @@ export async function restoreUserData(userId: string): Promise<void> {
  * Clears the IDB pending-grade queue for the outgoing user after archiving,
  * so the service worker does not replay grades under the wrong session cookie.
  * The LS copy is handled by the main clear step in guardAccountSwitch.
+ * Returns whether it is gone.
  */
-export async function clearIdbPendingQueue(): Promise<void> {
-  await idbDelete(KEY_PENDING_GRADE_QUEUE);
+export async function clearIdbPendingQueue(): Promise<boolean> {
+  return idbTryDelete([KEY_PENDING_GRADE_QUEUE]);
 }
 
 /**
@@ -221,12 +223,11 @@ export async function clearIdbPendingQueue(): Promise<void> {
  * `saveGradeLog` inside the following `pullAndMerge`, so nothing invalidates
  * `useSpeciesMasteryDate`'s module-level cache - the outgoing user's derived
  * mastery dates would keep rendering under the incoming user's session.
+ *
+ * Returns whether both are gone.
  */
-export async function clearIdbUserData(): Promise<void> {
-  await Promise.all([
-    idbDelete(KEY_REVIEW_SESSION),
-    idbDelete(KEY_GRADE_LOG),
-  ]);
+export async function clearIdbUserData(): Promise<boolean> {
+  const cleared = await idbTryDelete([KEY_REVIEW_SESSION, KEY_GRADE_LOG]);
 
   if (typeof window !== "undefined") {
     try {
@@ -235,4 +236,5 @@ export async function clearIdbUserData(): Promise<void> {
       // Older browsers / non-standard envs without a StorageEvent constructor.
     }
   }
+  return cleared;
 }

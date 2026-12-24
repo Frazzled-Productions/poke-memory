@@ -14,6 +14,8 @@
 - [x] 2.5 A replacement save that leaves IndexedDB as it was when refused, verified by 2.4 and `lib/idb/db.test.ts`.
 
 - [x] 2.6 Failing tests first for one failed read, of the session and of another key, at sign-in (cloud full and empty), signed-in restore and background pull. Verified in `components/sync/replaceLocalFlows.test.tsx`.
+- [x] 2.8 Failing tests first for a session record that can never be read, at sign-in, pull and each restore, and for one that becomes readable later. Verified in `components/sync/replaceLocalFlows.test.tsx`.
+- [x] 2.9 A failure turns off one record only, verified in `lib/idb/db.test.ts`.
 - [x] 2.7 `readSession` where a missing session decides something, and a check before a replacement save. Verified by 2.6 and `lib/idb/db.test.ts`.
 
 ## 3. Pins

@@ -12,6 +12,7 @@ import {
 import { loadSyncStatus, saveSyncStatus } from "@/lib/sync/persistence";
 import { replaceLocalWithCloud, settingsForKeepLocal } from "@/lib/sync/replaceLocal";
 import { idbReconnect } from "@/lib/idb/db";
+import { KEY_REVIEW_SESSION } from "@/lib/storage/keys";
 import { readSession } from "@/lib/review/persistence";
 import { useSeed } from "@/lib/pokemon/SeedContext";
 import { loadSettings, type UserSettings } from "@/lib/settings/persistence";
@@ -102,10 +103,10 @@ export default function CallbackCompletePage() {
       }
       const local = await readSession();
       if (!local.ok) {
-        // This device holds progress the page could not read, so it must not pass
-        // for a new device. Nothing here was built from the failed read, so
-        // IndexedDB can go back on for Retry.
-        idbReconnect();
+        // This device holds progress an earlier failed read hid from the page, so
+        // it must not pass for a new device. Nothing here was built from that
+        // read, so IndexedDB can go back on for Retry.
+        idbReconnect(KEY_REVIEW_SESSION);
         if (!cancelled) setStatus({ kind: "error" });
         return;
       }

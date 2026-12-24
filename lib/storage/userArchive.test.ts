@@ -2,7 +2,7 @@
  * Unit tests for lib/storage/userArchive.ts (#1712).
  *
  * Exercises archiveUserData, restoreUserData, and clearIdbPendingQueue with
- * mocked IDB (idbGet/idbSet/idbDelete) and a fake localStorage.
+ * mocked IDB (idbTryGet/idbSet/idbTryDelete) and a fake localStorage.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -11,12 +11,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const mockIdbGet = vi.fn((_key: string): Promise<string | null> => Promise.resolve(null));
 const mockIdbSet = vi.fn((_key: string, _val: string): Promise<void> => Promise.resolve());
-const mockIdbDelete = vi.fn((_key: string): Promise<void> => Promise.resolve());
+const mockIdbDelete = vi.fn((_keys: readonly string[]): Promise<boolean> => Promise.resolve(true));
 
 vi.mock("@/lib/idb/db", () => ({
-  idbGet: (key: string) => mockIdbGet(key),
+  idbTryGet: async (key: string) => ({ status: "ok", value: await mockIdbGet(key) }),
   idbSet: (key: string, val: string) => mockIdbSet(key, val),
-  idbDelete: (key: string) => mockIdbDelete(key),
+  idbTryDelete: (keys: readonly string[]) => mockIdbDelete(keys),
 }));
 
 // ─── Fake localStorage ────────────────────────────────────────────────────────
@@ -78,7 +78,7 @@ beforeEach(() => {
   // Default: IDB has no data.
   mockIdbGet.mockResolvedValue(null);
   mockIdbSet.mockResolvedValue(undefined);
-  mockIdbDelete.mockResolvedValue(undefined);
+  mockIdbDelete.mockResolvedValue(true);
 });
 
 // ─── archiveUserData ──────────────────────────────────────────────────────────
@@ -262,9 +262,9 @@ describe("restoreUserData", () => {
 // ─── clearIdbPendingQueue ─────────────────────────────────────────────────────
 
 describe("clearIdbPendingQueue", () => {
-  it("calls idbDelete on the pending-grade-queue key", async () => {
+  it("deletes the pending-grade-queue key", async () => {
     await clearIdbPendingQueue();
-    expect(mockIdbDelete).toHaveBeenCalledWith(KEY_PENDING_GRADE_QUEUE);
+    expect(mockIdbDelete).toHaveBeenCalledWith([KEY_PENDING_GRADE_QUEUE]);
   });
 });
 
@@ -274,15 +274,13 @@ describe("clearIdbUserData", () => {
   it("deletes exactly the IDB review-session and grade-log keys", async () => {
     await clearIdbUserData();
 
-    expect(mockIdbDelete).toHaveBeenCalledWith(KEY_REVIEW_SESSION);
-    expect(mockIdbDelete).toHaveBeenCalledWith(KEY_GRADE_LOG);
-    expect(mockIdbDelete).toHaveBeenCalledTimes(2);
+    expect(mockIdbDelete).toHaveBeenCalledExactlyOnceWith([KEY_REVIEW_SESSION, KEY_GRADE_LOG]);
   });
 
   it("does not touch the pending-grade queue or the migration flag", async () => {
     await clearIdbUserData();
 
-    const deletedKeys = mockIdbDelete.mock.calls.map((c) => c[0]);
+    const deletedKeys = mockIdbDelete.mock.calls.flatMap((c) => c[0]);
     expect(deletedKeys).not.toContain(KEY_PENDING_GRADE_QUEUE);
     // The migration flag is device-level and must survive a user switch
     // (see the clearIdbUserData doc comment).

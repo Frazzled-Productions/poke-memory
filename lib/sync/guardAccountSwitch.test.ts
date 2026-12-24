@@ -12,8 +12,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const mockArchive = vi.fn((_userId: string): Promise<void> => Promise.resolve());
 const mockRestore = vi.fn((_userId: string): Promise<void> => Promise.resolve());
-const mockClearIdb = vi.fn((): Promise<void> => Promise.resolve());
-const mockClearIdbUserData = vi.fn((): Promise<void> => Promise.resolve());
+const mockClearIdb = vi.fn((): Promise<boolean> => Promise.resolve(true));
+const mockClearIdbUserData = vi.fn((): Promise<boolean> => Promise.resolve(true));
 
 vi.mock("@/lib/storage/userArchive", () => ({
   archiveUserData: (...args: [string]) => mockArchive(...args),
@@ -135,8 +135,8 @@ describe("switch path (ownerUserId !== incomingUserId)", () => {
   it("calls archive(outgoing), clearIdb, clearIdbUserData, restore(incoming) in order", async () => {
     const callOrder: string[] = [];
     mockArchive.mockImplementation(async () => { callOrder.push("archive"); });
-    mockClearIdb.mockImplementation(async () => { callOrder.push("clearIdb"); });
-    mockClearIdbUserData.mockImplementation(async () => { callOrder.push("clearIdbUserData"); });
+    mockClearIdb.mockImplementation(async () => { callOrder.push("clearIdb"); return true; });
+    mockClearIdbUserData.mockImplementation(async () => { callOrder.push("clearIdbUserData"); return true; });
     mockRestore.mockImplementation(async () => { callOrder.push("restore"); });
 
     saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
@@ -241,7 +241,7 @@ describe("switch path (ownerUserId !== incomingUserId)", () => {
     saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
 
     // Must not throw even if archive fails.
-    await expect(guardAccountSwitch("user-B")).resolves.toBeUndefined();
+    await expect(guardAccountSwitch("user-B")).resolves.toBe(true);
 
     // Clear and restore still ran.
     expect(mockRestore).toHaveBeenCalledWith("user-B");
@@ -287,5 +287,20 @@ describe("switch path (ownerUserId !== incomingUserId)", () => {
     const after = loadSyncStatus();
     expect(after.ownerUserId).toBe("user-B");
     expect(after.lastPullAt).toBeNull();
+  });
+});
+
+describe("when the outgoing user's cards cannot be deleted", () => {
+  it.each([
+    ["the pending queue", () => mockClearIdb.mockResolvedValueOnce(false)],
+    ["the session and grade log", () => mockClearIdbUserData.mockResolvedValueOnce(false)],
+  ])("refuses the switch at %s: nothing wiped, nothing restored, same owner", async (_name, refuse) => {
+    saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
+    storage.setItem(KEY_STREAK, "[]");
+    refuse();
+    expect(await guardAccountSwitch("user-B")).toBe(false);
+    expect(mockRestore).not.toHaveBeenCalled();
+    expect(storage.getItem(KEY_STREAK)).toBe("[]");
+    expect(loadSyncStatus().ownerUserId).toBe("user-A");
   });
 });

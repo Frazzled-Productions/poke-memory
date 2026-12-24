@@ -17,10 +17,11 @@ import { buildSession, DEFAULT_LIMITS } from "@/lib/review/session";
 import { loadSession, saveSession } from "@/lib/review/persistence";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings } from "@/lib/settings/persistence";
 import { loadStreakData, saveStreakData } from "@/lib/streak/persistence";
-import { loadSyncStatus } from "@/lib/sync/persistence";
+import { loadSyncStatus, saveSyncStatus } from "@/lib/sync/persistence";
 import { __resetForTests } from "@/lib/idb/db";
 import { KEY_GRADE_LOG, KEY_REVIEW_SESSION, KEY_SETTINGS } from "@/lib/storage/keys";
 import { loadGradeLog } from "@/lib/gradelog/persistence";
+import { guardAccountSwitch } from "@/lib/sync/guardAccountSwitch";
 import { pullAndMerge } from "@/lib/sync/pullAndMerge";
 import { restoreBackupSignedIn } from "@/lib/sync/restoreBackup";
 import type { CloudRow } from "@/lib/sync/cloud";
@@ -125,15 +126,12 @@ function failIndexedDb() {
   });
 }
 
-/** Makes the next IndexedDB read of `key` fail. */
-function failOneRead(key: string) {
+/** Makes the next `times` IndexedDB reads of `key` fail; every one by default. */
+function failReads(key: string, times = Infinity) {
   const real = IDBObjectStore.prototype.get;
-  let failed = false;
-  vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, k) {
-    if (k === key && !failed) {
-      failed = true;
-      throw new DOMException("read failed", "UnknownError");
-    }
+  let left = times;
+  return vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, k) {
+    if (k === key && left-- > 0) throw new DOMException("read failed", "UnknownError");
     return real.call(this, k);
   });
 }
@@ -155,6 +153,7 @@ beforeEach(async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(window, "confirm").mockReturnValue(true);
   localStorage.clear();
+  await reload();
   router.replace.mockClear();
   cloud.pushed.mockClear();
   seed.current = { seedPokemon: SEED, seedEvolutionCards: [], seedReverseEvolutionCards: [] };
@@ -335,79 +334,197 @@ describe("a signed-in backup restore", () => {
   });
 });
 
+const backup = () => ({
+  cards: buildSession(SEED, [], new Date("2026-05-30"), { locale: "zh-Hant" }),
+  limits: DEFAULT_LIMITS,
+  settings: DEFAULT_SETTINGS,
+});
+const restoreBackup = () => restoreBackupSignedIn({} as DataClient, "user-1", backup());
+
+const guestReps = async () =>
+  (await loadSession())!.cards.find((c) => c.locale === "ja" && c.state.reps > 0)?.state.reps;
+
 // A failed read looks like "no session", which must never pass for "new device".
-// The read that fails may be anyone's: any failure turns IndexedDB off for the page.
 describe.each([
-  ["the session read fails once", async () => failOneRead(KEY_REVIEW_SESSION)],
-  [
-    "another read has already failed on the page",
-    async () => {
-      failOneRead(KEY_GRADE_LOG);
-      await loadGradeLog();
-    },
-  ],
-])("when %s", (_name, breakRead) => {
-  const backup = () => ({
-    cards: buildSession(SEED, [], new Date("2026-05-30"), { locale: "zh-Hant" }),
-    limits: DEFAULT_LIMITS,
-    settings: DEFAULT_SETTINGS,
+  ["one read of the session fails", KEY_REVIEW_SESSION, 1],
+  ["the grade log can never be read", KEY_GRADE_LOG, Infinity],
+])("when %s", (_name, key, times) => {
+  it("sign-in still offers the guest's cards, and Keep cloud works", async () => {
+    failReads(key, times);
+    await loadGradeLog();
+    await keep("cloud");
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+    await reload();
+    expect(loadSettings().maxNewPerDay).toBe(7);
+    expect((await loadSession())!.cards.some((c) => c.state.reps === 9)).toBe(true);
+  });
+
+  it("sign-in to an empty account pushes the guest's cards", async () => {
+    cloud.rows = [];
+    failReads(key, times);
+    await loadGradeLog();
+    renderWithIntl(<CallbackCompletePage />);
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+    expect(loadSyncStatus().lastPushAt).not.toBeNull();
+  });
+
+  it("a background pull completes and keeps this device's cards", async () => {
+    failReads(key, times);
+    await loadGradeLog();
+    expect(await pullAndMerge({} as DataClient, "user-1")).toBe("ok");
+    await reload();
+    expect(await guestReps()).toBe(2);
+    expect(loadSyncStatus().ownerUserId).toBe("user-1");
+  });
+});
+
+// The page has already read the session, failed, and gone over to localStorage.
+describe("when the page fell back before the session became readable", () => {
+  beforeEach(async () => {
+    const spy = failReads(KEY_REVIEW_SESSION, 1);
+    expect(await loadSession()).toBeNull();
+    spy.mockRestore();
   });
 
   it("sign-in shows the error, changes nothing, and Retry offers the choice", async () => {
-    const before = await snapshot();
-    await breakRead();
     renderWithIntl(<CallbackCompletePage />);
     await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
 
     expect(await screen.findByRole("button", { name: "Keep local" })).toBeInTheDocument();
     expect(router.replace).not.toHaveBeenCalled();
-    expect(await snapshot()).toEqual(before);
     await reload();
-    expect(await snapshot()).toEqual(before);
-  });
-
-  it("sign-in to an empty account does not take the guest's device for a new one", async () => {
-    cloud.rows = [];
-    await breakRead();
-    renderWithIntl(<CallbackCompletePage />);
-    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(await guestReps()).toBe(2);
+    expect(loadSettings().maxNewPerDay).toBe(22);
     expect(loadSyncStatus().ownerUserId).toBeNull();
-
-    await userEvent.click(retry);
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
-    expect(loadSyncStatus().lastPushAt).not.toBeNull();
   });
 
   it("a signed-in restore changes nothing, and a second try keeps this device's cards", async () => {
-    const before = await snapshot();
-    await breakRead();
-    const restore = () => restoreBackupSignedIn({} as DataClient, "user-1", backup());
-    expect(await restore()).toEqual({ ok: false, reason: "save-failed" });
-    expect(await snapshot()).toEqual(before);
+    expect(await restoreBackup()).toEqual({ ok: false, reason: "save-failed" });
+    expect(await guestReps()).toBe(2);
 
-    expect(await restore()).toEqual({ ok: true });
+    expect(await restoreBackup()).toEqual({ ok: true });
     await reload();
-    expect((await snapshot()).cards).toEqual(expect.arrayContaining(before.cards!));
+    expect(await guestReps()).toBe(2);
   });
 
   it("a restore is not misled by a fresh session Practice built meanwhile", async () => {
-    const before = await snapshot();
-    await breakRead();
-    await loadSession();
     const fresh = buildSession(SEED, [], new Date("2026-05-30"), { locale: "ja" });
     await saveSession({ cards: fresh, limits: DEFAULT_LIMITS });
 
-    const result = await restoreBackupSignedIn({} as DataClient, "user-1", backup());
-    expect(result).toEqual({ ok: false, reason: "save-failed" });
+    expect(await restoreBackup()).toEqual({ ok: false, reason: "save-failed" });
     await reload();
-    expect(await snapshot()).toEqual(before);
+    expect(await guestReps()).toBe(2);
   });
 
   it("a background pull stops, leaving the sync cursors and settings alone", async () => {
-    const before = await snapshot();
-    await breakRead();
+    const status = loadSyncStatus();
     expect(await pullAndMerge({} as DataClient, "user-1")).toBe("error");
     await reload();
-    expect(await snapshot()).toEqual(before);
+    expect(await guestReps()).toBe(2);
+    expect(loadSyncStatus()).toEqual(status);
+    expect(loadSettings().maxNewPerDay).toBe(22);
+  });
+});
+
+// Nothing may trap the player, and nothing may write over a record nobody has read.
+describe("when the session record can never be read", () => {
+  let broken: ReturnType<typeof failReads>;
+  let writes: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    broken = failReads(KEY_REVIEW_SESSION);
+    writes = vi.spyOn(IDBObjectStore.prototype, "put");
+  });
+
+  const cloudReps = async () => (await loadSession())!.cards.filter((c) => c.state.reps === 9).length;
+
+  /** The record was left alone, and the guest's cards are back once it can be read. */
+  async function laterLoadStillHasTheGuestsCards() {
+    expect(writes.mock.calls.filter((c: unknown[]) => c[1] === KEY_REVIEW_SESSION)).toEqual([]);
+    broken.mockRestore();
+    await reload();
+    expect(await guestReps()).toBe(2);
+  }
+
+  it("sign-in completes with the cloud's cards, on this load and the next", async () => {
+    renderWithIntl(<CallbackCompletePage />);
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+    expect(await cloudReps()).toBe(1);
+    await reload();
+    expect(await cloudReps()).toBe(1);
+    expect(loadSettings().maxNewPerDay).toBe(7);
+    await laterLoadStillHasTheGuestsCards();
+  });
+
+  it("sign-in to an empty account completes", async () => {
+    cloud.rows = [];
+    renderWithIntl(<CallbackCompletePage />);
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+    await laterLoadStillHasTheGuestsCards();
+  });
+
+  it("a background pull completes on every load, and keeps grades made in between", async () => {
+    expect(await pullAndMerge({} as DataClient, "user-1")).toBe("ok");
+    const session = (await loadSession())!;
+    const graded = session.cards.findIndex((c) => c.state.reps === 9);
+    session.cards[graded] = {
+      ...session.cards[graded],
+      state: { ...session.cards[graded].state, reps: 10, lastReview: "2026-05-31" },
+    };
+    expect(await saveSession(session)).toEqual({ ok: true });
+
+    await reload();
+    expect(await pullAndMerge({} as DataClient, "user-1")).toBe("ok");
+    expect((await loadSession())!.cards.some((c) => c.state.reps === 10)).toBe(true);
+    await laterLoadStillHasTheGuestsCards();
+  });
+
+  it("Restore from cloud completes", async () => {
+    await restoreFromCloud();
+    await screen.findByText(/stats updated from cloud/i);
+    await reload();
+    expect(await cloudReps()).toBe(1);
+    expect(loadSettings().maxNewPerDay).toBe(7);
+    await laterLoadStillHasTheGuestsCards();
+  });
+
+  it("a signed-in backup restore completes", async () => {
+    expect(await restoreBackup()).toEqual({ ok: true });
+    await reload();
+    expect((await loadSession())!.cards.some((c) => c.locale === "zh-Hant")).toBe(true);
+    await laterLoadStillHasTheGuestsCards();
+  });
+
+  it("a record that becomes readable on a later load syncs on from the guest's cards", async () => {
+    expect(await pullAndMerge({} as DataClient, "user-1")).toBe("ok");
+    broken.mockRestore();
+    await reload();
+    expect(await pullAndMerge({} as DataClient, "user-1")).toBe("ok");
+    await reload();
+    expect(await guestReps()).toBe(2);
+    expect(await cloudReps()).toBe(1);
+  });
+});
+
+// #2475: AuthProvider runs the guard before the page sees a second account, so
+// Retry and the fallback can only ever find that account's own data.
+describe("a second account signs in after failed reads", () => {
+  it.each([
+    ["one read had failed on the page", 1],
+    ["the first account's record can never be read", Infinity],
+  ])("and is never offered the first account's cards when %s", async (_name, times) => {
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: "someone-else" });
+    const spy = failReads(KEY_REVIEW_SESSION, times);
+    await loadSession();
+    expect(await guardAccountSwitch("user-1")).toBe(true);
+    spy.mockRestore();
+    await reload();
+
+    cloud.rows = [];
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: null });
+    renderWithIntl(<CallbackCompletePage />);
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+    expect(await loadSession()).toBeNull();
+    // Nothing was pushed: the device counts as empty.
+    expect(loadSyncStatus().lastPushAt).toBeNull();
   });
 });

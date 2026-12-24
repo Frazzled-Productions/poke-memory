@@ -175,7 +175,7 @@ function loadGradeLogLS(): GradeLog {
 export async function loadGradeLog(): Promise<GradeLog> {
   if (typeof window === "undefined") return [];
 
-  if (!isIdbAvailable()) {
+  if (!isIdbAvailable(STORAGE_KEY)) {
     return loadGradeLogLS();
   }
 
@@ -290,7 +290,7 @@ export async function appendGradeEntry(
     const existing = await loadGradeLog();
     existing.push(stamped);
 
-    if (isIdbAvailable()) {
+    if (isIdbAvailable(STORAGE_KEY)) {
       await idbSet(STORAGE_KEY, JSON.stringify(existing));
     } else {
       // localStorage fallback: apply quota-aware trim before writing.
@@ -330,7 +330,7 @@ export async function removeGradeEntry(occurredAt: number): Promise<void> {
   try {
     const log = (await loadGradeLog()).filter((e) => e.occurredAt !== occurredAt);
     const json = JSON.stringify(log);
-    if (isIdbAvailable()) {
+    if (isIdbAvailable(STORAGE_KEY)) {
       await idbSet(STORAGE_KEY, json);
     } else {
       saveGradeLogLS(log);
@@ -384,7 +384,7 @@ export async function saveGradeLog(log: GradeLog): Promise<void> {
   if (typeof window === "undefined") return;
   const json = JSON.stringify(log);
   try {
-    if (isIdbAvailable()) {
+    if (isIdbAvailable(STORAGE_KEY)) {
       await idbSet(STORAGE_KEY, json);
     } else {
       saveGradeLogLS(log);
