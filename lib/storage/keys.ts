@@ -267,6 +267,12 @@ export function userArchiveKey(userId: string): string {
   return `${USER_ARCHIVE_PREFIX}:${userId}`;
 }
 
+/**
+ * Present while an account switch is under way (lib/sync/deviceOwner.ts), so that
+ * the next page load finishes one that was cut off. Device-level.
+ */
+export const KEY_ACCOUNT_SWITCH = "poke-memory:account-switch:v1";
+
 // ─── Machine-translation banner dismissal ────────────────────────────────────
 
 /**

@@ -10,7 +10,8 @@ import { clearLocalProgress } from "@/lib/storage/reset";
  * limits, practice scope, etc.) are unrelated to card-review history and
  * should survive a progress reset.
  *
- * The RPC reads `auth.uid()` server-side - no `user_id` parameter is needed.
+ * The server resets the session user, and refuses if that is not `userId`: this tab
+ * may have been left open under another account.
  * Returns `true` on success, `false` on any error (logs to console).
  *
  * Most callers should use `resetAllProgressEverywhere` instead - calling this
@@ -18,9 +19,9 @@ import { clearLocalProgress } from "@/lib/storage/reset";
  * state will resurrect the cloud rows on the next push (the #293 + #576
  * delete-resurrection class).
  */
-export async function resetAllProgress(client: DataClient): Promise<boolean> {
+export async function resetAllProgress(client: DataClient, userId: string): Promise<boolean> {
   try {
-    const { error } = await client.rpc("reset_all_progress");
+    const { error } = await client.rpc("reset_all_progress", { p_user_id: userId });
     if (error) {
       console.error("[sync] reset_all_progress RPC failed:", error);
       return false;
@@ -49,8 +50,9 @@ export type ResetEverywhereResult =
  */
 export async function resetAllProgressEverywhere(
   client: DataClient,
+  userId: string,
 ): Promise<ResetEverywhereResult> {
-  const cloudOk = await resetAllProgress(client);
+  const cloudOk = await resetAllProgress(client, userId);
   if (!cloudOk) return { ok: false, reason: "cloud-reset-failed" };
   await clearLocalProgress({ keepOwner: true });
   return { ok: true };

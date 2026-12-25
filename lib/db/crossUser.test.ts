@@ -262,10 +262,10 @@ describe("RPCs only ever act on the session user", () => {
     expect((await asBob.rpc("reset_all_progress")).error).toBeNull();
   });
 
-  it("reset_all_progress and delete_account refuse arguments (no way to name a user)", async () => {
+  it("reset_all_progress and delete_account refuse to name another user", async () => {
     for (const name of ["reset_all_progress", "delete_account"]) {
       const result = await bobRequest({ kind: "rpc", name, args: { p_user_id: alice } });
-      expect(result.status).toBe(400);
+      expect(result.status).toBe(403);
     }
   });
 

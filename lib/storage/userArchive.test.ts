@@ -13,8 +13,10 @@ const mockIdbGet = vi.fn((_key: string): Promise<string | null> => Promise.resol
 const mockIdbSet = vi.fn((_key: string, _val: string): Promise<boolean> => Promise.resolve(true));
 const mockIdbDelete = vi.fn((_keys: readonly string[]): Promise<boolean> => Promise.resolve(true));
 
+const mockIdbStatus = vi.fn((): { status: "failed" | "unavailable" } | undefined => undefined);
+
 vi.mock("@/lib/idb/db", () => ({
-  idbTryGet: async (key: string) => ({ status: "ok", value: await mockIdbGet(key) }),
+  idbTryGet: async (key: string) => mockIdbStatus() ?? { status: "ok", value: await mockIdbGet(key) },
   idbTryPut: (key: string, val: string) => mockIdbSet(key, val),
   idbTryDelete: (keys: readonly string[]) => mockIdbDelete(keys),
 }));
@@ -40,6 +42,7 @@ let storage: ReturnType<typeof makeMockStorage>;
 
 import {
   archiveUserData,
+  dropArchive,
   restoreUserData,
   clearIdbPendingQueue,
   clearIdbUserData,
@@ -180,13 +183,18 @@ describe("archiveUserData", () => {
 describe("restoreUserData", () => {
   it("is a no-op when window is undefined (SSR)", async () => {
     vi.unstubAllGlobals();
-    await expect(restoreUserData(USER_B)).resolves.toBeUndefined();
+    await expect(restoreUserData(USER_B)).resolves.toBe(false);
   });
 
   it("is a no-op when no archive exists for the user", async () => {
     const before = storage.length;
-    await restoreUserData(USER_B);
+    expect(await restoreUserData(USER_B)).toBe(false);
     expect(storage.length).toBe(before);
+  });
+
+  it.each(["failed", "unavailable"] as const)("does not report an archive restored when its read is %s", async (status) => {
+    mockIdbStatus.mockReturnValueOnce({ status });
+    expect(await restoreUserData(USER_B)).toBe(false);
   });
 
   it("restores LS keys from the archive blob", async () => {
@@ -225,16 +233,20 @@ describe("restoreUserData", () => {
     expect(mockIdbSet).toHaveBeenCalledWith(KEY_GRADE_LOG, '[{"grade":4}]');
   });
 
-  it("removes the archive blob after restore (consumed)", async () => {
+  it("leaves the archive for dropArchive to remove", async () => {
     const blob = { v: 1, ls: { [KEY_STREAK]: "[]" }, idb: {} };
     storage.setItem(userArchiveKey(USER_B), JSON.stringify(blob));
 
-    await restoreUserData(USER_B);
+    // Kept until the switch is over: a cut-off one restores it again.
+    expect(await restoreUserData(USER_B)).toBe(true);
+    expect(storage.getItem(userArchiveKey(USER_B))).not.toBeNull();
 
+    await dropArchive(USER_B);
     expect(storage.getItem(userArchiveKey(USER_B))).toBeNull();
+    expect(mockIdbDelete).toHaveBeenCalledWith([userArchiveKey(USER_B)]);
   });
 
-  it("keeps the archive when a key does not fit (#2208)", async () => {
+  it("says so when a key does not fit (#2208)", async () => {
     const blob = { v: 1, ls: { [KEY_STREAK]: "[]", [KEY_SETTINGS]: "{}" }, idb: {} };
     storage.setItem(userArchiveKey(USER_B), JSON.stringify(blob));
     const set = storage.setItem;
@@ -243,10 +255,9 @@ describe("restoreUserData", () => {
       set(key, value);
     };
 
-    await restoreUserData(USER_B);
+    expect(await restoreUserData(USER_B)).toBe(false);
 
     expect(storage.getItem(KEY_SETTINGS)).toBe("{}");
-    expect(storage.getItem(userArchiveKey(USER_B))).not.toBeNull();
   });
 
   it("dispatches StorageEvents for KEY_REVIEW_SESSION and KEY_GRADE_LOG after restore", async () => {
@@ -265,7 +276,7 @@ describe("restoreUserData", () => {
 
   it("ignores a malformed archive blob (non-fatal)", async () => {
     storage.setItem(userArchiveKey(USER_B), "not-valid-json");
-    await expect(restoreUserData(USER_B)).resolves.toBeUndefined();
+    await expect(restoreUserData(USER_B)).resolves.toBe(false);
   });
 
   it("ignores an archive blob with wrong version tag", async () => {

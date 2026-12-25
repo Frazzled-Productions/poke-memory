@@ -187,7 +187,7 @@ describe("settings: merge RPC, regional prefs, last reset", () => {
 
   it("pullLastResetAt and pullUserSettingsRow read the tombstone", async () => {
     expect(await pullLastResetAt(db, alice)).toEqual({ lastResetAt: null });
-    expect(await resetAllProgress(db)).toBe(true);
+    expect(await resetAllProgress(db, alice)).toBe(true);
     const reset = await pullLastResetAt(db, alice);
     expect(reset?.lastResetAt).toMatch(/Z$/);
     const row = await pullUserSettingsRow(db, alice);
@@ -215,7 +215,7 @@ describe("streak and grade log", () => {
       { occurredAt: 2000, date: daysAgo(1), cardType: "name", grade: 4, subjectKey: "25", locale: "en", learningStep: 1, stepStartedAt: 1999 },
     ]);
 
-    expect(await resetAllProgress(db)).toBe(true);
+    expect(await resetAllProgress(db, alice)).toBe(true);
     expect(await pushGradeLogDetailed(db, alice, [entry(3000, daysAgo(5))])).toBe("rejected");
   });
 
@@ -249,17 +249,17 @@ describe("push subscriptions, reset, delete", () => {
     await pushSession(db, alice, [card("1", reviewed(1, 3))]);
     await pushStreak(db, alice, [daysAgo(1)]);
     await pushSettings(db, alice, { maxNewPerDay: 12 } as Partial<UserSettings>);
-    expect(await resetAllProgress(db)).toBe(true);
+    expect(await resetAllProgress(db, alice)).toBe(true);
     expect(count("card_reviews") + count("streak_days") + count("grade_log")).toBe(0);
     expect((await pullSettingsWithTimestamp(db, alice))?.settings).toEqual({ maxNewPerDay: 12 });
     // Within 5 s: P0001, reported as a failure.
-    expect(await resetAllProgress(db)).toBe(false);
+    expect(await resetAllProgress(db, alice)).toBe(false);
   });
 
   it("deleteAccount removes every row and the user", async () => {
     await pushSession(db, alice, [card("1", reviewed(1, 3))]);
     await pushSettings(db, alice, { maxNewPerDay: 12 } as Partial<UserSettings>);
-    expect(await deleteAccount(db)).toBe(true);
+    expect(await deleteAccount(db, alice)).toBe(true);
     for (const table of ["card_reviews", "user_settings", "streak_days", "grade_log", "push_subscriptions"]) {
       expect(count(table)).toBe(0);
     }

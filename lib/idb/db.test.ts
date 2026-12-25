@@ -610,13 +610,14 @@ describe("idbTryGet and idbTryDelete", () => {
     expect(await idbTryGet("b")).toEqual({ status: "ok", value: null });
   });
 
-  it("has nothing to read or delete when the database cannot be opened twice running", async () => {
+  it("neither reads nor claims to have deleted when the database cannot be opened twice running", async () => {
     const { idbTryDelete, idbTryGet } = await import("./db");
     const open = vi.spyOn(globalThis.indexedDB, "open");
     open.mockImplementationOnce(fail).mockImplementationOnce(fail);
     expect(await idbTryGet("k")).toEqual({ status: "unavailable" });
     open.mockImplementationOnce(fail).mockImplementationOnce(fail);
-    expect(await idbTryDelete(["k"])).toBe(true);
+    // The data may still be there. Only a browser with no IndexedDB has none.
+    expect(await idbTryDelete(["k"])).toBe(false);
     open.mockImplementationOnce(fail);
     expect((await idbTryGet("k")).status).toBe("ok");
   });
