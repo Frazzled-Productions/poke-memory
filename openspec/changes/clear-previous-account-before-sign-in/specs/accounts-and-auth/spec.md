@@ -30,8 +30,8 @@ session SHALL be followed by a full navigation.
 
 #### Scenario: A second tab
 
-- **WHEN** one tab has made the switch to B and another, opened under A, sees B's session
-- **THEN** the second tab reloads before it shows B
+- **WHEN** one tab has made the switch to B and another is still open under A
+- **THEN** the second tab reloads once the switch is done, and saves and sends nothing of A's meanwhile
 
 #### Scenario: The previous account's cards cannot be cleared
 
@@ -49,9 +49,8 @@ Source (planned): `lib/auth/AuthContext.tsx`, `lib/auth/client.ts`, `app/layout.
 ### Requirement: Sign-in pulls once per signed-in user
 
 `SignInPull`, mounted in the root layout, SHALL run once per change of `userId` to a new non-null
-value, including a cold load. It SHALL call `pullAndMerge`, for which the account guard has already run, and which
-SHALL write the incoming user as `ownerUserId` only at the end of a successful pass; a failed pull or
-save leaves `ownerUserId` as it was. Reads SHALL run with a superuser
+value, including a cold load. It SHALL call `pullAndMerge`, for which the account guard has already run and
+recorded the owner. Only a successful pass SHALL settle a guest's claim. Reads SHALL run with a superuser
 flag on; only the push-back inside `pullAndMerge` is suppressed.
 
 #### Scenario: Re-render
@@ -62,23 +61,23 @@ flag on; only the push-back inside `pullAndMerge` is suppressed.
 #### Scenario: Guest signs in through the username door
 
 - **WHEN** a guest with local cards signs in with a username
-- **THEN** no picker shows, the guard does nothing, and `pullAndMerge` merges and sets `ownerUserId`
+- **THEN** no picker shows, the guard clears nothing, and `pullAndMerge` merges and settles the claim
 
 #### Scenario: Guest's first pull fails
 
 - **WHEN** a guest signs in and `pullAndMerge` returns `error`
-- **THEN** `ownerUserId` stays null
+- **THEN** `ownerUserId` is already theirs, the claim stays pending, and the sign-in page still asks about their progress on the next arrival
 
 Source: `components/sync/SignInPull.tsx:12-19`, `app/layout.tsx:202`, `lib/sync/useSignInPull.ts:25-53`,
 `lib/sync/pullAndMerge.ts:152`, `lib/sync/pullAndMerge.ts:351`, `lib/sync/pullAndMerge.ts:620-631`; tests `components/sync/useSignInPull.test.tsx`.
 
 ### Requirement: The account guard isolates local data between accounts (baseline, current behaviour)
 
-`guardAccountSwitch` SHALL do nothing when `ownerUserId` is null or equals the incoming user. For a
-different user it SHALL, in order: archive the outgoing user under
-`poke-memory:user-archive:<id>`; clear the IndexedDB pending-grade queue, review session and grade
-log; wipe per-user localStorage keys; restore the incoming user's archive if any; and write a fresh
-sync status unless the restore set the incoming user as owner. If the clear fails it SHALL stop there.
+`guardAccountSwitch` SHALL do nothing when the incoming user is the owner. With no owner it SHALL record
+them with `claimPending` and clear nothing. An unreadable owner counts as another user, for whom it SHALL:
+archive them; clear the IndexedDB queue, session and grade log; wipe per-user localStorage keys; record the
+new owner; clear IndexedDB again; and restore the new owner's archive. It SHALL stop if archiving or the
+first clear fails, and only one switch SHALL run at a time.
 
 #### Scenario: Two accounts on one device, second has no archive
 
@@ -92,8 +91,18 @@ sync status unless the restore set the incoming user as owner. If the clear fail
 
 #### Scenario: Archive write fails
 
-- **WHEN** archiving the outgoing user throws
-- **THEN** the guard continues and still wipes local state and sets the incoming owner
+- **WHEN** the outgoing user's data cannot be read, or fits in neither localStorage nor IndexedDB
+- **THEN** nothing is cleared, the owner stays, and nobody is signed in on this device
+
+#### Scenario: The owner signs in, resets their progress and plays on
+
+- **WHEN** user A resets while signed in, grades cards and signs out, and B then signs in
+- **THEN** those cards are archived as A's and B gets none of them
+
+#### Scenario: Two tabs switch at the same moment
+
+- **WHEN** two tabs run the guard for B at once
+- **THEN** the second waits for the first, finds B the owner, and A's archive stays whole
 
 #### Scenario: Device settings
 
@@ -104,3 +113,17 @@ Source: `lib/sync/guardAccountSwitch.ts:66-102`, `lib/sync/guardAccountSwitch.ts
 `lib/storage/userArchive.ts:90-132`, `lib/storage/userArchive.ts:145-192`; tests
 `lib/sync/guardAccountSwitch.test.ts:82-277`, `lib/sync/integration/account-switch.test.ts:186-247`.
 
+
+## ADDED Requirements
+
+### Requirement: The sign-in page keeps a guest's claim open until it is settled
+
+`/auth/callback-complete` SHALL go straight home only when, on arrival, this user owned the device and no
+claim was pending. Every way it settles a guest's progress SHALL end the claim.
+
+#### Scenario: The page is closed on the picker
+
+- **WHEN** a guest signs in, leaves on the picker before a pull finishes, and arrives again
+- **THEN** the picker shows again
+
+Source (planned): `app/auth/callback-complete/page.tsx`; tests `app/auth/callback-complete/page.test.tsx`.
