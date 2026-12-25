@@ -13,13 +13,15 @@ import { AuthProvider, useAuth } from "@/lib/auth/AuthContext";
 import { __resetForTests, idbDelete, idbGet, idbSet } from "@/lib/idb/db";
 import { clearLocalProgress } from "@/lib/storage/reset";
 import { SEED_POKEMON } from "@/lib/pokemon/seed";
-import { loadSession, saveSession } from "@/lib/review/persistence";
+import { loadSession, replaceSession, saveSession } from "@/lib/review/persistence";
 import { buildSession, DEFAULT_LIMITS } from "@/lib/review/session";
-import { KEY_GRADE_LOG, KEY_PENDING_GRADE_QUEUE, KEY_REVIEW_SESSION, userArchiveKey } from "@/lib/storage/keys";
+import { KEY_GRADE_LOG, KEY_PENDING_GRADE_QUEUE, KEY_REVIEW_SESSION, KEY_SETTINGS, userArchiveKey } from "@/lib/storage/keys";
 import type { DataClient } from "@/lib/db/client";
 import { loadSyncStatus, savePendingQueue, saveSyncStatus } from "@/lib/sync/persistence";
 import { setPageOwner } from "@/lib/sync/deviceOwner";
 import { pullAndMerge } from "@/lib/sync/pullAndMerge";
+import { DEFAULT_SETTINGS } from "@/lib/settings/persistence";
+import { saveSessionAndSettings } from "@/lib/sync/replaceLocal";
 import { resetAllProgressEverywhere } from "@/lib/sync/reset";
 import { usePerGradeSync } from "@/lib/sync/usePerGradeSync";
 import { useSyncOnUnload } from "@/lib/sync/useSyncOnUnload";
@@ -291,6 +293,30 @@ describe("a second tab still open under the first account", () => {
     const { createDataClient } = await import("@/lib/db/client");
     expect((await createDataClient().rpc("reset_all_progress")).error).not.toBeNull();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not replace the second account's data: Restore from cloud, Keep cloud or a backup", async () => {
+    await openPractice();
+    switchElsewhere();
+    const theirs = JSON.stringify({ ...localStorage });
+    const session = { cards: gradedCards(8), limits: DEFAULT_LIMITS };
+    expect(await replaceSession(session)).toMatchObject({ ok: false });
+    expect(await saveSessionAndSettings(session, DEFAULT_SETTINGS)).toMatchObject({ ok: false });
+    expect(await storedCards()).toContain('"reps":7');
+    expect(JSON.stringify({ ...localStorage })).toBe(theirs);
+  });
+
+  it("does not take the second account's settings with it when such a save fails", async () => {
+    await openPractice();
+    localStorage.removeItem(KEY_SETTINGS);
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const saving = saveSessionAndSettings({ cards: gradedCards(8), limits: DEFAULT_LIMITS }, DEFAULT_SETTINGS);
+    switchElsewhere();
+    localStorage.setItem(KEY_SETTINGS, "bob's");
+    expect(await saving).toMatchObject({ ok: false });
+    expect(localStorage.getItem(KEY_SETTINGS)).toBe("bob's");
   });
 
   it("reloads as soon as the other tab has switched", async () => {

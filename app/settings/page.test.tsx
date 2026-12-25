@@ -2181,7 +2181,7 @@ describe("SettingsPage - backup restore (#2218)", () => {
   }
 
   beforeEach(() => {
-    vi.mocked(applyBackup).mockReset();
+    vi.mocked(applyBackup).mockReset().mockResolvedValue({ ok: true });
     vi.mocked(restoreBackupSignedIn).mockReset();
   });
 
@@ -2229,6 +2229,13 @@ describe("SettingsPage - backup restore (#2218)", () => {
     expect(confirm).toHaveBeenCalledWith(GUEST_CONFIRM);
     await waitFor(() => expect(applyBackup).toHaveBeenCalledOnce());
     expect(restoreBackupSignedIn).not.toHaveBeenCalled();
+  });
+
+  it("a guest restore that cannot save says so (#2459)", async () => {
+    vi.mocked(applyBackup).mockResolvedValue({ ok: false, reason: "quota" });
+    await importFile();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/couldn't save the backup on this device/i);
   });
 
   it("a signed-in restore under a superuser flag stays local", async () => {

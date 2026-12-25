@@ -29,8 +29,8 @@ import {
   saveFavourite,
   isFavouriteEarned,
 } from "@/lib/theme/persistence";
-import { DEFAULT_SETTINGS, loadSettings, saveSettings } from "@/lib/settings/persistence";
-import { keepDeviceFavouriteKeys } from "@/lib/settings/lastPushedSnapshot";
+import { loadSettings, saveSettings } from "@/lib/settings/persistence";
+import { settingsFromCloud } from "@/lib/sync/replaceLocal";
 import { saveStreakData } from "@/lib/streak/persistence";
 import { saveGradeLog } from "@/lib/gradelog/persistence";
 import { loadSeed } from "@/lib/pokemon/seed-async";
@@ -138,17 +138,14 @@ export function SuperuserProvider({ children }: { children: React.ReactNode }) {
           // Apply settings first so the seed opts pick up cloud-side card-type
           // flags (#391 lesson).
           if (pulledSettings !== null) {
-            // Normalise before writing: a cloud row that pre-dates a field (e.g.
-            // mobileNav) would store an incomplete object and trigger a two-load
-            // inconsistency until the next loadSettings() call. Spreading over
-            // DEFAULT_SETTINGS ensures the stored blob is always complete.
-            // keepDeviceFavouriteKeys (#2187): a cloud row older than the
-            // favourite keys must not wipe them.
-            saveSettings(keepDeviceFavouriteKeys(
-              { ...DEFAULT_SETTINGS, ...pulledSettings.settings },
-              pulledSettings.settings,
-              loadSettings(),
-            ).settings);
+            // This device keeps its own visit count and active language
+            // (#2353). Its enrolled languages are left out of the union: a QA
+            // session may have changed them, and the exit wipes what QA changed.
+            saveSettings(settingsFromCloud(pulledSettings.settings, {
+              ...loadSettings(),
+              learningLocales: ["en"],
+              removedLocales: [],
+            }));
           }
           // Regional prefs overlay runs ONLY if the JSONB pull succeeded -
           // otherwise the loadSettings() base is the QA-dirty local snapshot,

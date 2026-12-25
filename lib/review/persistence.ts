@@ -1,7 +1,7 @@
 import type { ReviewableCard, DailyLimits, PerTypeLimits } from "@/lib/review/session";
 import { DEFAULT_LIMITS } from "@/lib/review/session";
 import { Subject } from "@/lib/cards/subjectKey";
-import { idbGet, idbSet, isIdbAvailable } from "@/lib/idb/db";
+import { idbGet, idbReconnect, idbSet, idbTryGet, idbTrySet, idbTurnOff, isIdbAvailable } from "@/lib/idb/db";
 import { KEY_REVIEW_SESSION } from "@/lib/storage/keys";
 import { pageIsStale } from "@/lib/sync/deviceOwner";
 import { isBaseCardShaped, isNonNullObject } from "@/lib/review/card-shape";
@@ -307,7 +307,7 @@ export async function loadSession(): Promise<SavedSession | null> {
     await window.__seedIdbReady;
   }
 
-  if (!isIdbAvailable()) {
+  if (!isIdbAvailable(STORAGE_KEY)) {
     return loadSessionLS();
   }
 
@@ -322,6 +322,62 @@ export async function loadSession(): Promise<SavedSession | null> {
   } catch {
     return loadSessionLS();
   }
+}
+
+/** True when `held` has every reviewed card of `stored`, at least as far on. */
+function covers(held: SavedSession | null, stored: SavedSession): boolean {
+  const key = (c: ReviewableCard) => `${c.cardType}:${c.subjectKey}:${c.locale ?? "en"}`;
+  const heldByKey = new Map(held?.cards.map((c) => [key(c), c.state]));
+  return stored.cards.every((card) => {
+    const { firstSeen, lastReview, reps } = card.state;
+    if (firstSeen === null && lastReview === null) return true;
+    const mine = heldByKey.get(key(card));
+    return mine !== undefined && (mine.lastReview ?? "") >= (lastReview ?? "") && mine.reps >= reps;
+  });
+}
+
+/**
+ * What this page can say about the stored session:
+ *   - "seen": `session` is all there is to know, null included;
+ *   - "unseen": IndexedDB holds reviewed cards that the page, which has fallen back
+ *     to localStorage, does not have;
+ *   - "unreadable": the record fails however often it is read. The page uses
+ *     localStorage from then on, and must leave the record alone: it may hold
+ *     progress, and may be readable on a later load.
+ */
+async function lookAtSession(): Promise<
+  { kind: "seen" | "unreadable"; session: SavedSession | null } | { kind: "unseen" }
+> {
+  const read = await idbTryGet(STORAGE_KEY);
+  if (read.status === "failed") {
+    idbTurnOff(STORAGE_KEY);
+    return { kind: "unreadable", session: loadSessionLS() };
+  }
+  const stored = read.status === "ok" && read.value !== null ? parseSession(read.value) : null;
+  if (isIdbAvailable(STORAGE_KEY) && read.status === "ok" && read.value !== null) {
+    return { kind: "seen", session: stored };
+  }
+  const fallback = loadSessionLS();
+  if (stored !== null && !covers(fallback, stored)) return { kind: "unseen" };
+  return { kind: "seen", session: fallback ?? stored };
+}
+
+/**
+ * Loads the session for a caller that acts on there being none, such as "this is
+ * a new device". `loadSession` answers null both when nothing is stored and when
+ * one read failed; this tries again, and looks behind a fallback.
+ *
+ * `ok: false` means IndexedDB holds reviewed cards this page has not seen. Change
+ * nothing then. A record that cannot be read at all does not stop the caller: it
+ * gets the localStorage copy, and every save on this page goes there too.
+ */
+export async function readSession(): Promise<
+  { ok: true; session: SavedSession | null } | { ok: false }
+> {
+  if (typeof window === "undefined") return { ok: true, session: null };
+  if (window.__seedIdbReady) await window.__seedIdbReady;
+  const found = await lookAtSession();
+  return found.kind === "unseen" ? { ok: false } : { ok: true, session: found.session };
 }
 
 // Strips large seed-derived arrays from name and reverse cards before
@@ -442,7 +498,7 @@ export async function saveSession(session: SavedSession): Promise<SaveResult> {
   const payload = { cards: session.cards.map(serializeCard), limits: session.limits };
   const json = JSON.stringify(payload);
 
-  if (!isIdbAvailable()) {
+  if (!isIdbAvailable(STORAGE_KEY)) {
     const result = saveSessionLS(session);
     if (result.ok) {
       dispatchStorageEvent();
@@ -455,7 +511,7 @@ export async function saveSession(session: SavedSession): Promise<SaveResult> {
   // idbSet swallows internal errors without throwing - it just flips
   // idbAvailable to false. Check after the await so a silently-failed write
   // falls back to localStorage instead of returning a false-positive ok.
-  if (!isIdbAvailable()) {
+  if (!isIdbAvailable(STORAGE_KEY)) {
     const result = saveSessionLS(session);
     if (result.ok) {
       dispatchStorageEvent();
@@ -465,4 +521,40 @@ export async function saveSession(session: SavedSession): Promise<SaveResult> {
 
   dispatchStorageEvent();
   return { ok: true };
+}
+
+/**
+ * Saves a session that replaces this device's whole copy, or changes nothing.
+ *
+ * `saveSession` answers a failed IndexedDB write by saving to localStorage, which
+ * suits a grade but not a replacement: the next page load reads the old IndexedDB
+ * copy again (#2236), and until then the open page reads localStorage only. Here
+ * localStorage is used only on a device where IndexedDB cannot be opened at all.
+ *
+ * If the page has fallen back and IndexedDB holds reviewed cards it never saw, that
+ * is a failure too: nothing is written, and IndexedDB goes back on so a second try
+ * sees them. If the record cannot be read at all, the save goes to localStorage and
+ * the record is left as it is.
+ */
+export async function replaceSession(session: SavedSession): Promise<SaveResult> {
+  if (typeof window === "undefined") return { ok: true };
+  if (pageIsStale()) return { ok: false, reason: "unknown" };
+  if (!isIdbAvailable(STORAGE_KEY)) {
+    const found = await lookAtSession();
+    if (found.kind === "unseen") {
+      idbReconnect(STORAGE_KEY);
+      return { ok: false, reason: "unknown" };
+    }
+    if (found.kind === "unreadable") {
+      const result = saveSessionLS(session);
+      if (result.ok) dispatchStorageEvent();
+      return result;
+    }
+  }
+  const payload = { cards: session.cards.map(serializeCard), limits: session.limits };
+  const written = await idbTrySet(STORAGE_KEY, JSON.stringify(payload));
+  if (written === "failed") return { ok: false, reason: "unknown" };
+  const result: SaveResult = written === "ok" ? { ok: true } : saveSessionLS(session);
+  if (result.ok) dispatchStorageEvent();
+  return result;
 }

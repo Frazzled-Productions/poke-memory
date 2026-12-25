@@ -5,6 +5,9 @@ import { pageIsStale } from "@/lib/sync/deviceOwner";
 // Module-level availability flag. Set to false on the first open() failure
 // so subsequent calls fall back to localStorage gracefully.
 let idbAvailable = true;
+// Keys whose own read or write failed since the page loaded. Only that key falls
+// back to localStorage: a broken grade log must not hide the review session.
+const offKeys = new Set<string>();
 let dbPromise: Promise<IDBPDatabase> | null = null;
 
 export const DB_NAME = "poke-memory";
@@ -73,21 +76,24 @@ export function openAppDb(): Promise<IDBPDatabase> {
   return dbPromise;
 }
 
-/** Returns true when IndexedDB opened successfully. */
-export function isIdbAvailable(): boolean {
-  return idbAvailable;
+/**
+ * Returns true when IndexedDB opened and nothing has failed since the page loaded:
+ * for `key`, or for any key when none is given.
+ */
+export function isIdbAvailable(key?: string): boolean {
+  return idbAvailable && (key === undefined ? offKeys.size === 0 : !offKeys.has(key));
 }
 
 /** Gets a value from the kv store. Returns null when unavailable or missing. */
 export async function idbGet(key: string): Promise<string | null> {
-  if (typeof window === "undefined" || !idbAvailable) return null;
+  if (typeof window === "undefined" || !isIdbAvailable(key)) return null;
   try {
     const db = await openAppDb();
     const val: unknown = await db.get(STORE_NAME, key);
     return typeof val === "string" ? val : null;
   } catch (err) {
     console.warn("[poke-memory] idbGet failed:", err);
-    idbAvailable = false;
+    offKeys.add(key);
     return null;
   }
 }
@@ -123,17 +129,62 @@ export async function idbTryGet(
 }
 
 /**
+ * Turns IndexedDB back on for `key` after a failure, as a page load would. Only for a page
+ * where nothing on screen was built from the failed read: Practice, for one,
+ * would save its stand-in session over the real one.
+ */
+export function idbReconnect(key: string): void {
+  idbAvailable = true;
+  offKeys.delete(key);
+}
+
+/** Uses localStorage for `key` until the page reloads. Its record is left alone. */
+export function idbTurnOff(key: string): void {
+  offKeys.add(key);
+}
+
+/**
  * Puts a string value into the kv store. No-ops on failure, and in a page whose
  * device has passed to another account (deviceOwner.ts).
  */
 export async function idbSet(key: string, value: string): Promise<void> {
-  if (typeof window === "undefined" || !idbAvailable || pageIsStale()) return;
+  if (typeof window === "undefined" || !isIdbAvailable(key) || pageIsStale()) return;
   try {
     const db = await openAppDb();
     await db.put(STORE_NAME, value, key);
   } catch (err) {
     console.warn("[poke-memory] idbSet failed:", err);
-    idbAvailable = false;
+    offKeys.add(key);
+  }
+}
+
+/**
+ * Puts a string value into the kv store and says how it went, for a caller that
+ * would rather fail than fall back to localStorage. Unlike `idbSet`:
+ *   - a failure leaves IndexedDB on or off as it was, so one refused write does
+ *     not hide everything already stored from the open page (#2236);
+ *   - it tries even when an earlier failure turned IndexedDB off, because the
+ *     next page load will read IndexedDB again. Success turns it back on.
+ *
+ * "unavailable" means the database was already off and still cannot be opened.
+ */
+export async function idbTrySet(
+  key: string,
+  value: string,
+): Promise<"ok" | "failed" | "unavailable"> {
+  const wasAvailable = isIdbAvailable(key);
+  const wasOpen = idbAvailable;
+  let opened = false;
+  try {
+    const db = await openAppDb();
+    opened = true;
+    await db.put(STORE_NAME, value, key);
+    idbReconnect(key);
+    return "ok";
+  } catch (err) {
+    console.warn("[poke-memory] idbTrySet failed:", err);
+    idbAvailable = wasOpen;
+    return wasAvailable || opened ? "failed" : "unavailable";
   }
 }
 
@@ -158,13 +209,13 @@ export async function idbTryPut(key: string, value: string): Promise<boolean> {
 
 /** Deletes a key from the kv store. No-ops on failure, and in a stale page as `idbSet`. */
 export async function idbDelete(key: string): Promise<void> {
-  if (typeof window === "undefined" || !idbAvailable || pageIsStale()) return;
+  if (typeof window === "undefined" || !isIdbAvailable(key) || pageIsStale()) return;
   try {
     const db = await openAppDb();
     await db.delete(STORE_NAME, key);
   } catch (err) {
     console.warn("[poke-memory] idbDelete failed:", err);
-    idbAvailable = false;
+    offKeys.add(key);
   }
 }
 
@@ -204,6 +255,7 @@ export async function idbTryDelete(keys: readonly (string | IDBKeyRange)[]): Pro
   };
   try {
     await remove().catch(remove);
+    for (const key of keys) if (typeof key === "string") offKeys.delete(key);
     return true;
   } catch (err) {
     console.warn("[poke-memory] idbTryDelete failed:", err);
@@ -226,6 +278,7 @@ export async function __resetForTests(): Promise<void> {
     dbPromise = null;
   }
   idbAvailable = true;
+  offKeys.clear();
 }
 
 export const MIGRATION_FLAG_KEY = "migration_done_v1";

@@ -14,17 +14,11 @@ import { useState } from "react";
 import type { DataClient } from "@/lib/db/client";
 import { useTranslations } from "next-intl";
 import { useSeed } from "@/lib/pokemon/SeedContext";
-import { pullSession, applyCloudAuthoritative, maxCloudUpdatedAt } from "@/lib/sync/cloud";
+import { pullSession } from "@/lib/sync/cloud";
 import { pullSettingsWithTimestamp, pullRegionalPrefs } from "@/lib/sync/settings";
 import { pullStreak } from "@/lib/sync/streak";
 import { pullGradeLog } from "@/lib/sync/gradeLog";
-import { loadSettings, saveSettings } from "@/lib/settings/persistence";
-import { saveStreakData } from "@/lib/streak/persistence";
-import { saveGradeLog } from "@/lib/gradelog/persistence";
-import { loadSession, saveSession, bumpSessionStorageKey } from "@/lib/review/persistence";
-import { DEFAULT_LIMITS } from "@/lib/review/session";
-import { loadSyncStatus, saveSyncStatus } from "@/lib/sync/persistence";
-import { seedOptsFromSettings } from "@/lib/review/seedOpts";
+import { replaceLocalWithCloud } from "@/lib/sync/replaceLocal";
 import { cn } from "@/lib/utils/cn";
 import { colStack, mutedText } from "@/lib/utils/class-names";
 
@@ -65,58 +59,21 @@ export function ForcePullSection({ db, userId }: ForcePullSectionProps) {
         return;
       }
 
-      if (pulledSettings !== null) {
-        saveSettings(pulledSettings.settings);
-      }
-
-      if (cloudPrefs !== null) {
-        const local = loadSettings();
-        const next = {
-          ...local,
-          ...(cloudPrefs.timezone !== null ? { timezone: cloudPrefs.timezone } : {}),
-          ...(cloudPrefs.dateFormat !== null ? { dateFormat: cloudPrefs.dateFormat } : {}),
-        };
-        if (next.timezone !== local.timezone || next.dateFormat !== local.dateFormat) {
-          saveSettings(next);
-        }
-      }
-
-      const settings = loadSettings();
-      const opts = seedOptsFromSettings(settings);
-      const cards = applyCloudAuthoritative(
-        seed?.seedPokemon ?? [],
-        seed?.seedEvolutionCards ?? [],
-        cloudRows,
-        opts,
+      const saved = await replaceLocalWithCloud(
+        {
+          rows: cloudRows,
+          settings: pulledSettings?.settings ?? null,
+          settingsUpdatedAt: pulledSettings?.updatedAt ?? null,
+          prefs: cloudPrefs,
+          streak: cloudStreak,
+          gradeLog: cloudGradeLog,
+        },
+        seed,
       );
-
-      if (cloudStreak !== null) {
-        saveStreakData([...cloudStreak].sort());
-      }
-      if (cloudGradeLog !== null) {
-        await saveGradeLog(cloudGradeLog);
-      }
-
-      const saved = await loadSession();
-      const limits = saved?.limits ?? DEFAULT_LIMITS;
-      const result = await saveSession({ cards, limits });
-
-      if (!result.ok) {
+      if (!saved.ok) {
         setStatus("error");
         return;
       }
-
-      const syncStatus = loadSyncStatus();
-      saveSyncStatus({
-        ...syncStatus,
-        lastPullAt: maxCloudUpdatedAt(cloudRows),
-        ...(pulledSettings?.updatedAt !== undefined &&
-        pulledSettings.updatedAt !== null
-          ? { lastSettingsPullAt: pulledSettings.updatedAt }
-          : {}),
-      });
-
-      bumpSessionStorageKey();
 
       setStatus("success");
       setTimeout(() => setStatus("idle"), 4000);
