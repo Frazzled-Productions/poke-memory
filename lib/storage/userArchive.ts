@@ -122,7 +122,9 @@ export async function archiveUserData(userId: string): Promise<boolean> {
     );
     const idbData: Record<string, string> = {};
     for (const { key, read } of idbValues) {
-      if (read.status === "failed") return false;
+      // A database that does not open may still hold the cards. Only a browser with
+      // no IndexedDB has nothing there.
+      if (read.status === "failed" || (read.status === "unavailable" && typeof indexedDB !== "undefined")) return false;
       if (read.status === "ok" && read.value !== null) idbData[key] = read.value;
     }
 
@@ -151,15 +153,16 @@ export async function archiveUserData(userId: string): Promise<boolean> {
  * be clean (just cleared by the switch guard) and `pullAndMerge` will populate
  * it from cloud.
  *
- * The archive goes only once every key is back. A session or grade log IndexedDB
+ * Returns whether an archive was found and every key is back. The archive stays: the caller drops it with
+ * `dropArchive` once the switch can no longer be cut off and need it again. A session or grade log IndexedDB
  * refuses goes to localStorage, where a page without IndexedDB reads it.
  *
  * After restore, dispatches synthetic StorageEvents for KEY_REVIEW_SESSION and
  * KEY_GRADE_LOG so same-tab subscribers (Stats / Pasture / NavLinks) react to
  * the restored data without a full reload.
  */
-export async function restoreUserData(userId: string): Promise<void> {
-  if (typeof window === "undefined") return;
+export async function restoreUserData(userId: string): Promise<boolean> {
+  if (typeof window === "undefined") return false;
 
   try {
     const ls = window.localStorage;
@@ -169,7 +172,9 @@ export async function restoreUserData(userId: string): Promise<void> {
       const read = await idbTryGet(archiveKey);
       raw = read.status === "ok" ? read.value : null;
     }
-    if (raw === null) return; // No archive - fresh start for this user on this device.
+    // No archive, a fresh start for this user here, or one that could not be read just
+    // now. Either way there is nothing to drop.
+    if (raw === null) return false;
 
     const parsed: unknown = JSON.parse(raw);
     if (
@@ -178,7 +183,7 @@ export async function restoreUserData(userId: string): Promise<void> {
       (parsed as ArchiveBlob).v !== 1
     ) {
       console.warn("[userArchive] restoreUserData: malformed archive blob, ignoring");
-      return;
+      return false;
     }
     const blob = parsed as ArchiveBlob;
 
@@ -200,12 +205,6 @@ export async function restoreUserData(userId: string): Promise<void> {
       }),
     );
 
-    // Remove the archive blob itself (now consumed), wherever it was.
-    if (complete) {
-      ls.removeItem(archiveKey);
-      await idbTryDelete([archiveKey]);
-    }
-
     // Notify same-tab subscribers of the restored data.
     try {
       window.dispatchEvent(new StorageEvent("storage", { key: KEY_REVIEW_SESSION }));
@@ -213,9 +212,21 @@ export async function restoreUserData(userId: string): Promise<void> {
     } catch {
       // Older browsers / non-standard envs.
     }
+    return complete;
   } catch (e) {
     console.warn("[userArchive] restoreUserData failed (non-fatal):", e);
+    return false;
   }
+}
+
+/** Removes a user's archive once it is back on the device, wherever it was kept. */
+export async function dropArchive(userId: string): Promise<void> {
+  try {
+    window.localStorage.removeItem(userArchiveKey(userId));
+  } catch {
+    // localStorage inaccessible: nothing was kept there.
+  }
+  await idbTryDelete([userArchiveKey(userId)]);
 }
 
 /** Deletes every archive kept in IndexedDB, when an account is erased. */

@@ -31,23 +31,23 @@ describe("deleteAccount", () => {
 
   it("calls the delete_account RPC", async () => {
     const client = makeRpcClient();
-    await deleteAccount(client);
-    expect(client.rpc).toHaveBeenCalledWith("delete_account");
+    await deleteAccount(client, "ann");
+    expect(client.rpc).toHaveBeenCalledWith("delete_account", { p_user_id: "ann" });
   });
 
   it("returns true when the RPC succeeds", async () => {
     const client = makeRpcClient();
-    expect(await deleteAccount(client)).toBe(true);
+    expect(await deleteAccount(client, "ann")).toBe(true);
   });
 
   it("returns false when the RPC returns an error", async () => {
     const client = makeRpcClient({ message: "insufficient_privilege" });
-    expect(await deleteAccount(client)).toBe(false);
+    expect(await deleteAccount(client, "ann")).toBe(false);
   });
 
   it("logs an error when the RPC returns an error", async () => {
     const client = makeRpcClient({ message: "insufficient_privilege" });
-    await deleteAccount(client);
+    await deleteAccount(client, "ann");
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining("delete_account"),
       expect.any(Object),
@@ -60,7 +60,7 @@ describe("deleteAccount", () => {
     } as unknown as import("@/lib/db/client").DataClient & {
       rpc: ReturnType<typeof vi.fn>;
     };
-    expect(await deleteAccount(client)).toBe(false);
+    expect(await deleteAccount(client, "ann")).toBe(false);
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining("delete_account"),
       expect.any(Error),
@@ -91,7 +91,7 @@ describe("deleteAccountEverywhere", () => {
       }),
     } as unknown as import("@/lib/db/client").DataClient;
 
-    const result = await deleteAccountEverywhere(client);
+    const result = await deleteAccountEverywhere(client, "ann");
 
     expect(result).toEqual({ ok: true });
     expect(calls).toEqual(["cloud", "local"]);
@@ -99,7 +99,7 @@ describe("deleteAccountEverywhere", () => {
 
   it("does not clear local when the cloud delete fails", async () => {
     const client = makeRpcClient({ message: "boom" });
-    const result = await deleteAccountEverywhere(client);
+    const result = await deleteAccountEverywhere(client, "ann");
     expect(result).toEqual({ ok: false, reason: "cloud-delete-failed" });
     expect(clearLocalProgress).not.toHaveBeenCalled();
   });

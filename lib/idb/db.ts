@@ -172,7 +172,8 @@ export async function idbDelete(key: string): Promise<void> {
  * Deletes keys from the kv store, all or none, and returns whether they are gone.
  * Unlike `idbDelete`, it tries even when an earlier failure turned IndexedDB off,
  * and tries twice: it clears one account's data before another's session starts.
- * True when the database cannot be opened, as in a browser with no IndexedDB.
+ * False when the database cannot be opened, unless the browser has no IndexedDB:
+ * the data may still be there.
  */
 export async function idbTryDelete(keys: readonly (string | IDBKeyRange)[]): Promise<boolean> {
   const wasAvailable = idbAvailable;
@@ -181,7 +182,7 @@ export async function idbTryDelete(keys: readonly (string | IDBKeyRange)[]): Pro
   try {
     db = await open().catch(open);
   } catch {
-    return true;
+    return typeof indexedDB === "undefined";
   }
   idbAvailable = wasAvailable;
   const remove = async () => {

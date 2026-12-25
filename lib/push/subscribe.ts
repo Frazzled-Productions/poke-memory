@@ -101,12 +101,9 @@ export type UnsubscribeResult =
  *   row for that (user_id, endpoint) pair is deleted and reinserted on every
  *   call so the operation stays inside the INSERT/DELETE policies - there
  *   is no UPDATE policy on push_subscriptions (see the persist block below).
- * - The DB row is keyed by (user_id, endpoint). One device that switches
- *   accounts therefore creates a second row; the new user owns the new
- *   row, the old user's row is still tied to its own user_id and will be
- *   cleaned up when the old user signs in again and re-subscribes (which
- *   replaces it) or when the endpoint goes dead (the daily route deletes
- *   on 410/404).
+ * - The DB row is keyed by (user_id, endpoint). Signing out, or another
+ *   account taking over the browser, ends the subscription
+ *   (stopRemindersHere), so two accounts never share an endpoint.
  */
 export async function subscribeToPush(
   client: DataClient,
@@ -212,6 +209,45 @@ export async function unsubscribeFromPush(
   }
 
   return { ok: true };
+}
+
+/**
+ * Stops this browser's reminders for the account leaving it: on the server too when
+ * `client` and `userId` are given, which needs that account's session. Other browsers
+ * keep theirs. Without a session the row stays until its next reminder, which the push
+ * service answers with 404 or 410 because the endpoint is gone, and the daily route
+ * then deletes it. Best effort and time-limited: it never holds up a sign-out.
+ */
+export async function stopRemindersHere(client?: DataClient, userId?: string): Promise<void> {
+  if (!isPushSupported()) return;
+  try {
+    // Not `ready`, which never settles where no worker is registered.
+    const registration = await atMost(1_000, navigator.serviceWorker.getRegistration());
+    const subscription = await atMost(1_000, registration?.pushManager.getSubscription());
+    if (!subscription) return;
+    if (client && userId) {
+      await atMost(
+        2_000,
+        client.from("push_subscriptions").delete().eq("user_id", userId).eq("endpoint", subscription.endpoint),
+      );
+    }
+    await atMost(1_000, subscription.unsubscribe());
+  } catch (e) {
+    console.warn("[push] could not stop this browser's reminders:", e);
+  }
+}
+
+/** What `work` resolves to, or undefined after `ms`. */
+async function atMost<T>(ms: number, work: PromiseLike<T> | undefined): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(resolve, ms, undefined);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

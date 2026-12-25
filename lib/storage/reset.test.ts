@@ -193,7 +193,7 @@ describe("clearLocalProgress", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     await seedPendingQueue();
 
-    expect(await deleteAccountEverywhere(makeRpcClient())).toEqual({ ok: true });
+    expect(await deleteAccountEverywhere(makeRpcClient(), "ann")).toEqual({ ok: true });
 
     expect(stubLocalStorage.getItem(KEY_PENDING_GRADE_QUEUE)).toBeNull();
     expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBeNull();
@@ -202,7 +202,7 @@ describe("clearLocalProgress", () => {
   it("resetAllProgressEverywhere clears the IDB pending-grade queue", async () => {
     await seedPendingQueue();
 
-    expect(await resetAllProgressEverywhere(makeRpcClient())).toEqual({ ok: true });
+    expect(await resetAllProgressEverywhere(makeRpcClient(), "ann")).toEqual({ ok: true });
 
     expect(stubLocalStorage.getItem(KEY_PENDING_GRADE_QUEUE)).toBeNull();
     expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBeNull();
@@ -212,7 +212,7 @@ describe("clearLocalProgress", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     await seedPendingQueue();
 
-    await deleteAccountEverywhere(makeRpcClient({ message: "boom" }));
+    await deleteAccountEverywhere(makeRpcClient({ message: "boom" }), "ann");
 
     expect(stubLocalStorage.getItem(KEY_PENDING_GRADE_QUEUE)).not.toBeNull();
     expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).not.toBeNull();
@@ -222,7 +222,7 @@ describe("clearLocalProgress", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     await seedPendingQueue();
 
-    await resetAllProgressEverywhere(makeRpcClient({ message: "boom" }));
+    await resetAllProgressEverywhere(makeRpcClient({ message: "boom" }), "ann");
 
     expect(stubLocalStorage.getItem(KEY_PENDING_GRADE_QUEUE)).not.toBeNull();
     expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).not.toBeNull();
