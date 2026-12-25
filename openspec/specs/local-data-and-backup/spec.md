@@ -351,6 +351,11 @@ report failure when a value cannot be read or the blob fits nowhere. Erasing an 
 - **WHEN** the archive does not fit in localStorage
 - **THEN** it is written to IndexedDB and any older one in localStorage is removed
 
+#### Scenario: IndexedDB does not open
+
+- **WHEN** the browser has IndexedDB and it cannot be opened twice running
+- **THEN** archiving reports failure, because the cards may still be there; a browser with no IndexedDB archives localStorage alone
+
 #### Scenario: Two devices
 
 - **WHEN** a user archived on one device signs in on another
@@ -363,8 +368,8 @@ Evidence: `lib/storage/keys.ts:263-268`; `lib/storage/userArchive.ts:19-22`, `:5
 
 `restoreUserData` SHALL look in localStorage, then IndexedDB, do nothing with no archive, and log and ignore
 a blob that is not an object or has the wrong `v`. Otherwise it SHALL write each key, putting a session or
-grade log IndexedDB refuses in localStorage, dispatch `storage` events for the session and grade log, and
-remove the archive only when every key was written.
+grade log IndexedDB refuses in localStorage, and dispatch `storage` events for the session and grade log.
+The switch SHALL delete the archive last, and only when every key was written.
 
 #### Scenario: Returning user
 

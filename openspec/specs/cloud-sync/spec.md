@@ -965,3 +965,17 @@ Queued grades SHALL name their owner when sent, so the server can refuse them.
 
 Source (planned): `lib/sync/deviceOwner.ts`, `lib/sync/useSyncOnUnload.ts`, `app/api/sync/route.ts`; tests
 `components/auth/accountSwitch.test.tsx`, `e2e/auth-real.spec.ts`.
+
+### Requirement: Reset and account deletion name the account they mean
+
+`reset_all_progress` and `delete_account` SHALL be sent with the user the page belongs to as `p_user_id`.
+The server SHALL refuse them with 403 and code 42501 when that is not the session user, and SHALL still
+accept a call that names nobody, from an older client.
+
+#### Scenario: A tab left open under another account
+
+- **WHEN** A's open tab asks for a reset and the browser's session is B's
+- **THEN** nothing of B's is deleted and the reset reports `cloud-reset-failed`
+
+Source (planned): `lib/db/gateway.ts`, `lib/sync/reset.ts`, `lib/sync/deleteAccount.ts`; tests
+`lib/db/gateway.test.ts`, `lib/db/crossUser.test.ts`.

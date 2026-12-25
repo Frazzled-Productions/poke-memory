@@ -340,18 +340,30 @@ Cites: `lib/push/subscribe.ts:110-209`, planned `lib/db/client.ts`.
 
 Cites: `lib/push/subscribe.ts:223-257`, `components/pwa/PushOptIn.tsx:148-164`.
 
-### Requirement: Signing out leaves subscriptions in place
-Signing out and switching accounts SHALL NOT change `push_subscriptions` or the local subscription: `PushOptIn` SHALL be the only caller of `unsubscribeFromPush`. A device used by two accounts SHALL hold one row for each. Account deletion SHALL remove the user's rows in its D1 batch.
+### Requirement: Reminders on a browser end when its account does
+
+Signing out SHALL delete the user's `push_subscriptions` row for this browser's endpoint and end the local
+subscription. Another account taking over the browser SHALL end the local subscription. Neither SHALL touch
+other browsers, wait more than a few seconds, or stop on failure. Account deletion SHALL remove the user's
+rows in its D1 batch.
+
+#### Scenario: Sign-out
+- **WHEN** a player with reminders on signs out
+- **THEN** this browser gets no more of them, their other browsers do, and signing in again shows the toggle off here
 
 #### Scenario: Second account on one device
-- **WHEN** a second account subscribes on the same device
-- **THEN** the endpoint has one row per user, and the first row stays (`lib/push/subscribe.ts:103-108`; see ops #425)
+- **WHEN** a second account signs in where the first never signed out
+- **THEN** the local subscription ends, and the first account's row goes when its next reminder is refused by the push service
+
+#### Scenario: Signing out offline
+- **WHEN** the row cannot be deleted
+- **THEN** the local subscription still ends and the sign-out goes on
 
 #### Scenario: Account deleted
 - **WHEN** a subscribed player deletes their account
 - **THEN** their rows are gone and another account's row for the same endpoint stays
 
-Cites: `lib/push/subscribe.ts:103-108`, `components/pwa/PushOptIn.tsx:152`, planned `lib/db/rpc/deleteAccount.ts`.
+Cites (planned): `lib/push/subscribe.ts` (`stopRemindersHere`), `lib/auth/actions.ts`, `lib/sync/guardAccountSwitch.ts`, `lib/db/rpc/deleteAccount.ts`; tests `components/auth/accountSwitch.test.tsx`.
 
 ### Requirement: Opening Settings reconciles the local subscription
 When Settings loads with a local subscription on a known push host, `reconcileSubscription` SHALL look for the signed-in user's row for that endpoint. A matching row, or a failed query, SHALL show the toggle on. With no row it SHALL re-insert one from the local keys, for whichever account is signed in, superuser flags on or off. If the re-insert fails or the keys are missing, the toggle SHALL show off. With no local subscription, the toggle SHALL show off without a server check.
