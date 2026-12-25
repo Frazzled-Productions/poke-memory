@@ -429,7 +429,7 @@ With local reviewed cards and at least one cloud row, reviewed or not, the page 
 with the reviewed card, streak and grade counts and the latest review date for each side, whoever
 owns the device's data and however close the two sides are. "Keep local" SHALL push cards and,
 best-effort, settings, regional prefs, streak and grade log. "Keep cloud" SHALL apply the cloud
-state. Both SHALL stamp `ownerUserId`.
+state. Both SHALL stamp `ownerUserId`, but a "Keep cloud" that cannot save SHALL change nothing.
 
 #### Scenario: Cloud rows but no cloud reviews
 
@@ -448,8 +448,13 @@ state. Both SHALL stamp `ownerUserId`.
 
 #### Scenario: Keep cloud fails
 
-- **WHEN** applying the cloud state throws
-- **THEN** the error screen shows
+- **WHEN** applying the cloud state throws, or the cards or settings cannot be saved
+- **THEN** the error screen shows, this device keeps what it had, and Retry offers the choice again, without a reload
+
+#### Scenario: This device's cards were hidden by an earlier failed read
+
+- **WHEN** a guest with reviews signs in on a page where an earlier read of them failed
+- **THEN** the error screen shows before the cloud is applied or `ownerUserId` is stamped, and Retry offers the choice with the guest's cards
 
 #### Scenario: Keep local fails
 

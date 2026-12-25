@@ -153,24 +153,45 @@ The paths that skip this are in the next requirement.
 
 Source: `lib/settings/lastPushedSnapshot.ts:41-58`, `lib/settings/lastPushedSnapshot.ts:114-143`, `components/sync/AutoSyncOnChange.tsx:48-49`, `components/sync/AutoSyncOnChange.tsx:54-65`.
 
-### Requirement: Sign-in choices and the superuser exit skip the device-local rule (baseline, current behaviour)
+### Requirement: Sign-in choices and the superuser exit keep the device-local rule
 
-Keep local at sign-in SHALL push the whole local object, device-local keys included, with no diff or
-locale merge. Keep cloud and a brand-new device SHALL save the cloud blob as it is, and the superuser exit
-SHALL spread it over defaults, keeping only the favourite keys. None of these SHALL keep the device's
-own `appVisitCount` or active language, or run the learning-language union (open issue #2353).
+`appVisitCount` and `activePokemonNameLocale` SHALL NOT cross at Keep local, Keep cloud, a new device's
+first sign-in or the superuser exit. Except at the exit, which takes the cloud's languages as they are,
+the learning languages SHALL be merged as a pull merges them, but a language enrolled on the chosen side
+SHALL stay even if the other side removed it. The active language SHALL fall back to English when no
+longer enrolled.
 
 #### Scenario: Keep local
 
-- **WHEN** a user with local and cloud cards chooses Keep local
-- **THEN** the push carries `appVisitCount` and `activePokemonNameLocale`
+- **WHEN** a player with local and cloud cards chooses Keep local
+- **THEN** the push holds neither device-only key, and the cloud's removed languages are kept unless this device is learning them
+
+#### Scenario: Keep local when the cloud's settings could not be read
+
+- **WHEN** the cloud's settings are missing or failed to load
+- **THEN** the language lists are left out of the push, so the next pull merges them
 
 #### Scenario: Keep cloud
 
-- **WHEN** the user chooses Keep cloud and the blob has no `appVisitCount`
-- **THEN** `appVisitCount` reads as 0 on this device
+- **WHEN** the player chooses Keep cloud and the blob holds another device's `appVisitCount`, or none
+- **THEN** this device's own count and active language stay
 
-Source: `app/auth/callback-complete/page.tsx:245`, `app/auth/callback-complete/page.tsx:322`, `lib/superuser/SuperuserContext.tsx:147-151`, `lib/settings/lastPushedSnapshot.ts:41-44`, `lib/sync/settings.ts:27`.
+#### Scenario: First sign-in on a fresh browser
+
+- **WHEN** a Japanese learner signs in on a browser with no settings of its own
+- **THEN** Japanese is enrolled and its cards are there, but the active language is English until the player picks another
+
+#### Scenario: Superuser exit
+
+- **WHEN** the last flag goes off for a signed-in player
+- **THEN** the cloud's settings replace the local ones except the device-only and favourite keys
+
+#### Scenario: Settings from before several languages could be learned
+
+- **WHEN** the blob holds only `pokemonNameLocale: "ja"`
+- **THEN** Japanese is enrolled on this device
+
+Source: `lib/sync/replaceLocal.ts`, `lib/superuser/SuperuserContext.tsx`, `lib/sync/replaceLocal.invariant.test.ts`, `components/sync/replaceLocalFlows.test.tsx`.
 
 ### Requirement: Regional preferences use their own columns (baseline, current behaviour)
 
@@ -479,24 +500,29 @@ The button SHALL replace `onboarding` with `DEFAULT_ONBOARDING`, counters includ
 
 Source: `app/settings/page.tsx:1905-1915`, `lib/settings/persistence.ts:212-256`, `db/migrations/038_user_settings_reject_regression_trigger.sql:178-195`, `e2e/onboarding.spec.ts:74`, `e2e/onboarding.spec.ts:216`.
 
-### Requirement: Restore from cloud saves the raw cloud blob (baseline, current behaviour)
+### Requirement: Restore from cloud keeps the device-local rule
 
 The action SHALL ask for confirmation, show only when signed in with no superuser flag on, and replace
-cards, streak and grade log from the cloud. It SHALL save the pulled settings as they are, without the
-device-local protection a normal pull has, and SHALL restore timezone and date format but not the push
-hour (open issue #2317).
+cards in every language, streak, grade log and settings from the cloud, as Keep cloud does, including the
+timezone, date format and push hour. If the cards or settings cannot be saved it SHALL show its error and
+change nothing, sync cursors included.
 
 #### Scenario: Blob without device-local keys
 
-- **WHEN** the user restores and the cloud blob has no `appVisitCount`
-- **THEN** `appVisitCount` reads as 0 on this device
+- **WHEN** the player restores and the cloud blob has no `appVisitCount`
+- **THEN** this device's own count stays
 
 #### Scenario: Reminder hour
 
 - **WHEN** the cloud holds a push hour that differs from this device's
-- **THEN** this device keeps its own
+- **THEN** this device takes the cloud's
 
-Source: `app/settings/page.tsx:1987-1992`, `components/settings/ForcePullSection.tsx:42-44`, `components/settings/ForcePullSection.tsx:62-81`, `lib/sync/pullAndMerge.ts:223`, `lib/sync/pullAndMerge.ts:238`.
+#### Scenario: Storage full
+
+- **WHEN** the cards or the settings cannot be saved
+- **THEN** cards, settings, streak and sync cursors are as they were
+
+Source: `components/settings/ForcePullSection.tsx`, `lib/sync/replaceLocal.ts`, `components/sync/replaceLocalFlows.test.tsx`.
 
 ### Requirement: Destructive actions and developer tools are gated (baseline, current behaviour)
 
