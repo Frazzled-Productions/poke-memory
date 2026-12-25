@@ -35,16 +35,23 @@ const session = vi.hoisted(() => {
       listeners.add(l);
       return () => listeners.delete(l);
     },
+    signOut: () => {
+      state = { data: null, isPending: false };
+      listeners.forEach((l) => l());
+    },
     signIn: (id: string) => {
       state = { data: { user: { id, name: id, createdAt: "2026-01-01T00:00:00.000Z" } }, isPending: false };
       listeners.forEach((l) => l());
     },
   };
 });
+const calls = vi.hoisted(() => [] as string[]);
 vi.mock("@/lib/auth/client", () => ({
   authClient: {
     useSession: () => useSyncExternalStore(session.subscribe, session.get, session.get),
     listAccounts: async () => ({ data: [] }),
+    revokeSessions: async () => calls.push("revoke"),
+    signOut: async () => calls.push("sign out"),
   },
 }));
 
@@ -196,7 +203,7 @@ describe("the device knows whose it is", () => {
     load();
     await waitFor(() => expect(seen).toHaveLength(1));
     const client = { rpc: async () => ({ data: null, error: null, count: null }) } as unknown as DataClient;
-    expect(await resetAllProgressEverywhere(client)).toEqual({ ok: true });
+    expect(await resetAllProgressEverywhere(client, "ann")).toEqual({ ok: true });
     await saveSession({ cards: gradedCards(7), limits: DEFAULT_LIMITS });
     await annThenBob();
   });
@@ -335,10 +342,14 @@ describe("the archive", () => {
       quota();
       vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
     }],
+    ["cannot be read because IndexedDB does not open", () => {
+      vi.spyOn(indexedDB, "open").mockImplementation(() => { throw new DOMException("no", "UnknownError"); });
+    }],
     ["cannot be read in full", () => {
       vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(() => { throw new DOMException("no", "UnknownError"); });
     }],
   ])("stops the switch when it %s", async (_name, breakIt) => {
+    await __resetForTests();
     breakIt();
     session.signIn("bob");
     load();
@@ -372,7 +383,178 @@ describe("the archive", () => {
   });
 });
 
+describe("reminders on a shared browser", () => {
+  const endpoint = "https://fcm.googleapis.com/fcm/send/ann";
+  const sent = () => vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as unknown);
+
+  beforeEach(() => {
+    calls.length = 0;
+    const subscription = { endpoint, unsubscribe: async () => calls.push("unsubscribe") };
+    const registration = { pushManager: { getSubscription: async () => subscription } };
+    vi.stubGlobal("PushManager", class {});
+    vi.stubGlobal("Notification", class {});
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), {
+      serviceWorker: { getRegistration: async () => registration },
+    }));
+    vi.stubGlobal("location", { ...window.location, reload, assign: vi.fn() });
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      calls.push("delete row");
+      return new Response('{"data":null,"error":null}');
+    }));
+  });
+
+  const signedInAsAnn = async () => {
+    session.signIn("ann");
+    load();
+    await waitFor(() => expect(seen).toHaveLength(1));
+  };
+
+  it("stop at sign-out, here and on the server, for this account and this browser only", async () => {
+    await signedInAsAnn();
+    const { signOut } = await import("@/lib/auth/actions");
+    await signOut();
+    // The row needs her session, so it goes first.
+    expect(calls).toEqual(["delete row", "unsubscribe", "revoke", "sign out"]);
+    expect(sent()).toEqual([expect.objectContaining({
+      kind: "delete",
+      table: "push_subscriptions",
+      filters: [
+        { column: "user_id", op: "eq", value: "ann" },
+        { column: "endpoint", op: "eq", value: endpoint },
+      ],
+    })]);
+  });
+
+  it("do not keep anyone signed in when the network hangs", async () => {
+    await signedInAsAnn();
+    vi.mocked(fetch).mockImplementation(() => new Promise(() => {}));
+    const { signOut } = await import("@/lib/auth/actions");
+    vi.useFakeTimers();
+    try {
+      const done = signOut();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await done;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(calls).toEqual(["unsubscribe", "revoke", "sign out"]);
+  });
+
+  it("stop when another account takes over a browser nobody signed out of", async () => {
+    session.signIn("bob");
+    load();
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce());
+    expect(calls).toEqual(["unsubscribe"]);
+  });
+
+  it("stay when the same account comes back", async () => {
+    await signedInAsAnn();
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("a switch cut off halfway", () => {
+  /**
+   * The page dies at its `n`th write: that one and all later ones are lost.
+   * Returns whether it got that far.
+   */
+  const cutAt = async (n: number) => {
+    let writes = 0;
+    const dead = () => ++writes > n;
+    const ls = { setItem: Storage.prototype.setItem, removeItem: Storage.prototype.removeItem };
+    const idb = { put: IDBObjectStore.prototype.put, delete: IDBObjectStore.prototype.delete };
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k, v) {
+      if (!dead()) ls.setItem.call(this, k, v);
+    });
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, k) {
+      if (!dead()) ls.removeItem.call(this, k);
+    });
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, v, k) {
+      if (dead()) throw new DOMException("page gone", "AbortError");
+      return idb.put.call(this, v, k);
+    });
+    vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementation(function (this: IDBObjectStore, k) {
+      if (dead()) throw new DOMException("page gone", "AbortError");
+      return idb.delete.call(this, k);
+    });
+    const { guardAccountSwitch } = await import("@/lib/sync/guardAccountSwitch");
+    await guardAccountSwitch("bob");
+    vi.restoreAllMocks();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    return writes > n;
+  };
+
+  /** Loads the page until it stops reloading, as `id` or as nobody, and reads the device. */
+  const settle = async (id: string | null) => {
+    if (id) session.signIn(id);
+    else session.signOut();
+    for (let i = 0; i < 4; i++) {
+      reload.mockClear();
+      await nextLoad();
+      await new Promise((r) => setTimeout(r, 30));
+      if (reload.mock.calls.length === 0) break;
+    }
+    expect(reload).not.toHaveBeenCalled();
+    const s = await loadSession();
+    return {
+      owner: loadSyncStatus().ownerUserId,
+      reps: (s?.cards ?? []).map((c) => c.state.reps).filter((r) => r > 0),
+      queue: localStorage.getItem(KEY_PENDING_GRADE_QUEUE),
+    };
+  };
+  const ann = { owner: "ann", reps: [7], queue: "[1]" };
+  const bob = { owner: "bob", reps: [5], queue: "[2]" };
+
+  it.each([
+    ["the second account, then the first", ["bob", "ann", "bob"]],
+    ["the first account, then the second", ["ann", "bob", "ann"]],
+    ["nobody, then the second account", [null, "bob", "ann"]],
+  ])("loses nobody's unsent reviews, whichever write it stops at: next comes %s", async (_name, visits) => {
+    const start = { ...localStorage };
+    const cards = await idbGet(KEY_REVIEW_SESSION);
+    let cut = true;
+    for (let n = 0; cut; n++) {
+      expect(n).toBeLessThan(80);
+      cleanup();
+      localStorage.clear();
+      for (const [k, v] of Object.entries(start)) localStorage.setItem(k, v as string);
+      setPageOwner(null);
+      await idbSet(KEY_REVIEW_SESSION, cards!);
+      // Bob has been here before, and left unsent work of his own.
+      localStorage.setItem(userArchiveKey("bob"), JSON.stringify({
+        v: 1,
+        ls: { [KEY_PENDING_GRADE_QUEUE]: "[2]", "poke-memory:sync-status:v1": '{"ownerUserId":"bob"}' },
+        idb: { [KEY_REVIEW_SESSION]: JSON.stringify({ cards: gradedCards(5), limits: DEFAULT_LIMITS }) },
+      }));
+      cut = await cutAt(n);
+      for (const id of visits) {
+        const found = await settle(id);
+        if (id) expect({ cutAt: n, id, ...found }).toEqual({ cutAt: n, id, ...(id === "ann" ? ann : bob) });
+        // Signed out, the device is wholly one person's, never a mixture.
+        else expect([ann, bob], `cut at ${n}`).toContainEqual(found);
+      }
+    }
+  }, 60_000);
+
+  it("lets no other page save while it is unfinished", async () => {
+    session.signIn("ann");
+    load();
+    await waitFor(() => expect(seen).toHaveLength(1));
+    localStorage.setItem("poke-memory:account-switch:v1", '{"to":"bob","archived":false}');
+    expect(await saveSession({ cards: gradedCards(8), limits: DEFAULT_LIMITS })).toMatchObject({ ok: false });
+  });
+});
+
 describe("no switch", () => {
+  it("does not wait for a hung tab when the device is already theirs", async () => {
+    const request = vi.fn(() => new Promise(() => {}));
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { locks: { request } }));
+    session.signIn("ann");
+    load();
+    await waitFor(() => expect(seen).toHaveLength(1));
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["the same account", "ann"],
     ["a guest's device", null],

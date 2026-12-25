@@ -681,7 +681,7 @@ export default function SettingsPage() {
   async function handleReset() {
     if (anyFlagOn) return;
     if (user && db) {
-      const result = await resetAllProgressEverywhere(db);
+      const result = await resetAllProgressEverywhere(db, user.id);
       if (!result.ok) throw new Error("Could not delete cloud data. Check your connection and try again.");
     } else {
       await clearLocalProgress();
@@ -694,7 +694,7 @@ export default function SettingsPage() {
   async function handleDeleteAccount() {
     if (anyFlagOn) return;
     if (!user || !db) return;
-    const result = await deleteAccountEverywhere(db);
+    const result = await deleteAccountEverywhere(db, user.id);
     if (!result.ok) {
       throw new Error(
         "Could not delete your account. Check your connection and try again.",

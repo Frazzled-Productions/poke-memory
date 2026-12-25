@@ -11,13 +11,15 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // ─── Mock userArchive ─────────────────────────────────────────────────────────
 
 const mockArchive = vi.fn((_userId: string): Promise<boolean> => Promise.resolve(true));
-const mockRestore = vi.fn((_userId: string): Promise<void> => Promise.resolve());
+const mockRestore = vi.fn((_userId: string): Promise<boolean> => Promise.resolve(true));
+const mockDrop = vi.fn((_userId: string): Promise<void> => Promise.resolve());
 const mockClearIdb = vi.fn((): Promise<boolean> => Promise.resolve(true));
 const mockClearIdbUserData = vi.fn((): Promise<boolean> => Promise.resolve(true));
 
 vi.mock("@/lib/storage/userArchive", () => ({
   archiveUserData: (...args: [string]) => mockArchive(...args),
   restoreUserData: (...args: [string]) => mockRestore(...args),
+  dropArchive: (...args: [string]) => mockDrop(...args),
   clearIdbPendingQueue: () => mockClearIdb(),
   clearIdbUserData: () => mockClearIdbUserData(),
 }));
@@ -139,20 +141,20 @@ describe("same-user path (ownerUserId === incomingUserId)", () => {
 describe("switch path (ownerUserId !== incomingUserId)", () => {
   it("calls archive(outgoing), clearIdb, clearIdbUserData, restore(incoming) in order", async () => {
     const callOrder: string[] = [];
+    mockDrop.mockImplementationOnce(async () => { callOrder.push("drop"); });
     mockArchive.mockImplementation(async () => { callOrder.push("archive"); return true; });
     mockClearIdb.mockImplementation(async () => { callOrder.push("clearIdb"); return true; });
     mockClearIdbUserData.mockImplementation(async () => { callOrder.push("clearIdbUserData"); return true; });
-    mockRestore.mockImplementation(async () => { callOrder.push("restore"); });
+    mockRestore.mockImplementation(async () => { callOrder.push("restore"); return true; });
 
     saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
 
     await guardAccountSwitch("user-B");
 
     // clearIdbUserData must run AFTER archive (snapshot already taken) and
-    // BEFORE restore (a restored archive must not be wiped) - #1850. Twice: another
-    // tab may save until the new owner is recorded.
-    const clear = ["clearIdb", "clearIdbUserData"];
-    expect(callOrder).toEqual(["archive", ...clear, ...clear, "restore"]);
+    // BEFORE restore (a restored archive must not be wiped) - #1850. The archive goes
+    // last, once no cut-off switch can need it.
+    expect(callOrder).toEqual(["archive", "clearIdb", "clearIdbUserData", "restore", "drop"]);
   });
 
   it("deletes the IDB review session and grade log on a switch (#1850)", async () => {
@@ -229,6 +231,7 @@ describe("switch path (ownerUserId !== incomingUserId)", () => {
     mockRestore.mockImplementation(async () => {
       // Write the archived status as if restoreUserData had restored it.
       saveSyncStatus(archivedStatus);
+      return true;
     });
 
     saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
@@ -259,7 +262,7 @@ describe("switch path (ownerUserId !== incomingUserId)", () => {
 
   it("clears the sync-status key (it is a per-user key)", async () => {
     // Ensure restoreUserData is a no-op for this test (no archive for user-B).
-    mockRestore.mockResolvedValueOnce(undefined);
+    mockRestore.mockResolvedValueOnce(true);
 
     saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A", lastPullAt: "2026-05-01T10:00:00.000Z" });
 

@@ -368,6 +368,16 @@ async function runWrite(db: D1DatabaseLike, userId: string, q: Record<string, un
   return { status: 200, body: { data: null, error: null } };
 }
 
+/**
+ * The caller says whose data it means, and that must be the session user: a tab left
+ * open under one account can send another's cookie. Optional, for older clients.
+ */
+function ownUserOnly(args: Record<string, unknown>, userId: string, name: string): void {
+  if (args.p_user_id !== undefined && args.p_user_id !== userId) {
+    throw new DbError("42501", `${name}: p_user_id names another user`);
+  }
+}
+
 async function runRpc(db: D1DatabaseLike, userId: string, q: Record<string, unknown>): Promise<GatewayResult> {
   onlyKeys(q, ["kind", "name", "args"], "rpc");
   const args = q.args === undefined || q.args === null ? {} : q.args;
@@ -375,10 +385,7 @@ async function runRpc(db: D1DatabaseLike, userId: string, q: Record<string, unkn
   switch (q.name) {
     case "merge_user_settings": {
       onlyKeys(args, ["p_user_id", "p_patch"], "merge_user_settings");
-      // The id is accepted for the old call shape but must be the caller's own.
-      if (args.p_user_id !== undefined && args.p_user_id !== userId) {
-        throw new DbError("42501", "merge_user_settings: p_user_id names another user");
-      }
+      ownUserOnly(args, userId, "merge_user_settings");
       const patch = args.p_patch;
       if (patch !== undefined && patch !== null && !isPlainObject(patch)) {
         throw new BadRequest("22P02", "merge_user_settings: p_patch must be a JSON object");
@@ -387,11 +394,13 @@ async function runRpc(db: D1DatabaseLike, userId: string, q: Record<string, unkn
       return { status: 200, body: { data: null, error: null } };
     }
     case "reset_all_progress":
-      onlyKeys(args, [], "reset_all_progress");
+      onlyKeys(args, ["p_user_id"], "reset_all_progress");
+      ownUserOnly(args, userId, "reset_all_progress");
       await resetAllProgress(db, userId);
       return { status: 200, body: { data: null, error: null } };
     case "delete_account": {
-      onlyKeys(args, [], "delete_account");
+      onlyKeys(args, ["p_user_id"], "delete_account");
+      ownUserOnly(args, userId, "delete_account");
       await deleteAccount(db, userId);
       return { status: 200, body: { data: null, error: null } };
     }

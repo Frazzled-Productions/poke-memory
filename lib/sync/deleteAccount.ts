@@ -16,9 +16,9 @@ import { clearIdbArchives } from "@/lib/storage/userArchive";
  * Most callers should use `deleteAccountEverywhere` instead - calling this
  * directly wipes the cloud identity while leaving local data intact.
  */
-export async function deleteAccount(client: DataClient): Promise<boolean> {
+export async function deleteAccount(client: DataClient, userId: string): Promise<boolean> {
   try {
-    const { error } = await client.rpc("delete_account");
+    const { error } = await client.rpc("delete_account", { p_user_id: userId });
     if (error) {
       console.error("[sync] delete_account RPC failed:", error);
       return false;
@@ -77,8 +77,9 @@ export type DeleteAccountResult =
  */
 export async function deleteAccountEverywhere(
   client: DataClient,
+  userId: string,
 ): Promise<DeleteAccountResult> {
-  const cloudOk = await deleteAccount(client);
+  const cloudOk = await deleteAccount(client, userId);
   if (!cloudOk) return { ok: false, reason: "cloud-delete-failed" };
   // clearLocalProgress handles the IDB stores and the synthetic storage events
   // that same-tab subscribers listen for; it intentionally spares the settings

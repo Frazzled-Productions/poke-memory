@@ -65,7 +65,7 @@ describe("deleteAccountEverywhere - localStorage sweep", () => {
     localStorage.setItem("poke-memory:superuser:flags", "{}");
     localStorage.setItem("unrelated-key", "keep-me");
 
-    const result = await deleteAccountEverywhere(makeRpcClient());
+    const result = await deleteAccountEverywhere(makeRpcClient(), "ann");
 
     expect(result).toEqual({ ok: true });
     expect(localStorage.getItem("poke-memory:settings:v1")).toBeNull();
@@ -78,7 +78,7 @@ describe("deleteAccountEverywhere - localStorage sweep", () => {
   it("erases an archive that was too big for localStorage (#2214)", async () => {
     await idbTryPut("poke-memory:user-archive:ann", "{}");
     await idbTryPut("poke-memory:other", "{}");
-    await deleteAccountEverywhere(makeRpcClient());
+    await deleteAccountEverywhere(makeRpcClient(), "ann");
     expect(await idbGet("poke-memory:user-archive:ann")).toBeNull();
     expect(await idbGet("poke-memory:other")).toBe("{}");
   });
@@ -86,7 +86,7 @@ describe("deleteAccountEverywhere - localStorage sweep", () => {
   it("does not clear localStorage when the cloud delete fails", async () => {
     localStorage.setItem("poke-memory:settings:v1", "{}");
     const result = await deleteAccountEverywhere(
-      makeRpcClient({ message: "boom" }),
+      makeRpcClient({ message: "boom" }), "ann"
     );
     expect(result).toEqual({ ok: false, reason: "cloud-delete-failed" });
     expect(localStorage.getItem("poke-memory:settings:v1")).toBe("{}");
