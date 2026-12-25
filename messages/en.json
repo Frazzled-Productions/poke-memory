@@ -43,6 +43,7 @@
     "connectedProvidersAriaLabel": "Connected providers",
     "providerConnectedAriaLabel": "{provider} connected",
     "checkingSyncStatusAriaLabel": "Checking sync status",
+    "accountSwitchFailed": "Could not switch accounts on this browser because local storage could not be cleared. Try again, or clear site data in your browser settings.",
     "signInSheet": {
       "heading": "Keep your progress safe",
       "body": "Sign in once to back up your data across all your devices. Free, no spam.",

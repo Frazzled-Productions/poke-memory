@@ -43,6 +43,7 @@
     "connectedProvidersAriaLabel": "已連結的登入方式",
     "providerConnectedAriaLabel": "{provider} 已連結",
     "checkingSyncStatusAriaLabel": "正在檢查同步狀態",
+    "accountSwitchFailed": "無法清除本地儲存空間，因此無法在此瀏覽器上切換帳號。請重試，或在瀏覽器設定中清除網站資料。",
     "signInSheet": {
       "heading": "保護你的學習進度",
       "body": "登入一次，即可在所有裝置上備份資料。免費，無垃圾郵件。",
