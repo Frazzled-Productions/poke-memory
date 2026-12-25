@@ -362,7 +362,7 @@ test.describe("Real auth: username door against a local Worker and D1 (#1710)", 
 // none of the first one's cards, on the device or in the cloud.
 test.describe("Real auth: a second account on the same device", () => {
   // In order, in one worker, with room for a slow runner.
-  test.describe.configure({ mode: "serial", timeout: 90_000 });
+  test.describe.configure({ mode: "serial", timeout: 120_000 });
 
   const origin = new URL(BASE_URL).origin;
   const SESSION_KEY = "poke-memory:review-session:v1";
@@ -415,12 +415,13 @@ test.describe("Real auth: a second account on the same device", () => {
       () => (JSON.parse(localStorage.getItem("poke-memory:sync-status:v1") ?? "{}") as { ownerUserId?: string }).ownerUserId ?? null,
     );
 
-  // Two accounts for both tests, each signed up or in once, and the same two when
-  // CI retries: both are limited per IP address.
+  // One first person, and a new second one for each door, whose cloud is then
+  // empty. Each signs up or in once, and they are the same when CI retries: both
+  // are limited per IP address.
   const run = (process.env.E2E_RUN_ID ?? randomUUID()).toLowerCase().replace(/[^a-z0-9]/g, "").slice(-18);
   type Cookies = Awaited<ReturnType<APIRequestContext["storageState"]>>["cookies"];
   let first: Cookies = [];
-  let second: Cookies = [];
+  const seconds: Cookies[] = [];
 
   async function sessionFor(name: string): Promise<Cookies> {
     const context = await playwrightRequest.newContext({ baseURL: BASE_URL, extraHTTPHeaders: { origin } });
@@ -437,63 +438,126 @@ test.describe("Real auth: a second account on the same device", () => {
 
   test.beforeAll(async () => {
     first = await sessionFor(`e2e_ann_${run}`);
-    second = await sessionFor(`e2e_bob_${run}`);
+    for (const n of [0, 1]) seconds.push(await sessionFor(`e2e_bob${n}_${run}`));
   });
 
-  for (const [door, landing] of [
-    ["the page a GitHub or Google sign-in returns to", "/auth/callback-complete"],
-    ["the home page, where a username sign-in lands", "/"],
+  const annsCard = {
+    id: 1, name: "Bulbasaur", spriteUrl: "/sprites/pokemon/1.png", cardType: "name",
+    subjectKey: "1", locale: "en",
+    state: {
+      stability: 10, difficulty: 5, elapsedDays: 1, scheduledDays: 21, reps: 7, lapses: 0,
+      fsrsState: "review", dueDate: "2026-01-02", lastReview: "2026-01-01", firstSeen: "2025-12-01",
+      learningStep: null, stepStartedAt: null, hiddenSince: null, seenInPasture: false,
+    },
+  };
+  const theirs = (cards: { reps: number }[]) => cards.filter((c) => c.reps >= 7);
+
+  /** Signs the first person in and puts their card on the device. */
+  async function firstPersonsDevice(page: Page): Promise<string | null> {
+    await addOnboardingPreDismiss(page);
+    await page.context().addCookies(first);
+    await page.goto("/");
+    await expect.poll(() => owner(page), { timeout: 20_000 }).not.toBeNull();
+    const firstOwner = await owner(page);
+    await page.goto("/privacy");
+    expect(await deviceCards(page, [annsCard])).toEqual([{ subject_key: "1", reps: 7 }]);
+    return firstOwner;
+  }
+
+  const becomeSecond = async (page: Page, n: number) => {
+    await page.context().clearCookies();
+    await page.context().addCookies(seconds[n]);
+  };
+
+  /** Grades cards until one has graduated: only then is it sent to the cloud. */
+  async function gradeUntilSent(page: Page) {
+    // The second account is new here, so it gets the welcome guide.
+    const guide = page.getByRole("button", { name: "Get started" });
+    await page.addLocatorHandler(guide, () => guide.click());
+    const before = (await cloudCards(page)).length;
+    await expect(async () => {
+      await expect(practiceReadyLocator(page).first()).toBeVisible();
+      // The card varies by day and device: one to reveal, or one to pick.
+      const reveal = page.getByRole("button", { name: /^reveal$/i });
+      if (await reveal.isVisible()) {
+        await reveal.click();
+        await page.getByRole("button", { name: /^easy/i }).first().click({ timeout: 2_000 });
+      } else {
+        await page.getByRole("group", { name: /Which Pok[eé]mon is .+\?/ }).getByRole("button").first().click({ timeout: 2_000 });
+      }
+      // Let the grade be saved; leaving Practice then ends the undo window, which
+      // sends it. A card still in its learning steps is not sent: grade another.
+      await page.waitForTimeout(1_000);
+      await page.goto("/privacy");
+      await page.waitForTimeout(2_000);
+      const sent = (await cloudCards(page)).length;
+      if (sent === before) await page.goto("/");
+      expect(sent).toBeGreaterThan(before);
+    }).toPass({ timeout: 60_000 });
+  }
+
+  for (const [n, door, landing] of [
+    [0, "the page a GitHub or Google sign-in returns to", "/auth/callback-complete"],
+    [1, "the home page, where a username sign-in lands", "/"],
   ] as const) {
     test(`leaves no cards behind through ${door}`, async ({ page }) => {
-      await addOnboardingPreDismiss(page);
-      await page.context().addCookies(first);
-      await page.goto("/");
-      await expect.poll(() => owner(page), { timeout: 20_000 }).not.toBeNull();
-      const firstOwner = await owner(page);
-
-      await page.goto("/privacy");
-      const state = {
-        stability: 10, difficulty: 5, elapsedDays: 1, scheduledDays: 21, reps: 7, lapses: 0,
-        fsrsState: "review", dueDate: "2026-01-02", lastReview: "2026-01-01", firstSeen: "2025-12-01",
-        learningStep: null, stepStartedAt: null, hiddenSince: null, seenInPasture: false,
-      };
-      const card = {
-        id: 1, name: "Bulbasaur", spriteUrl: "/sprites/pokemon/1.png", cardType: "name",
-        subjectKey: "1", locale: "en", state,
-      };
-      expect(await deviceCards(page, [card])).toEqual([{ subject_key: "1", reps: 7 }]);
+      const firstOwner = await firstPersonsDevice(page);
 
       // Off the app first: an open page's own session check could answer late and
       // clear the second account's cookie.
       await page.goto("about:blank");
-      await page.context().clearCookies();
-      await page.context().addCookies(second);
+      await becomeSecond(page, n);
+      expect(await cloudCards(page), "the second account starts empty").toEqual([]);
       await page.goto(landing);
 
-      // The second account is new here, so it gets the welcome guide.
-      const guide = page.getByRole("button", { name: "Get started" });
-      await page.addLocatorHandler(guide, () => guide.click());
       // The page reloads after the switch, and only then shows who is signed in.
       await expect(page.getByRole("button", { name: "Sign out" }).first()).toBeVisible({ timeout: 30_000 });
       await expect(page).toHaveURL(new URL("/", BASE_URL).href);
       await expect.poll(() => owner(page)).not.toBe(firstOwner);
 
-      // Grade whatever Practice offers: a page still holding the first person's
-      // session would save it all again and push the graded card.
-      // The first card varies by day and device: one to reveal, or one to pick.
-      await expect(practiceReadyLocator(page).first()).toBeVisible();
-      const reveal = page.getByRole("button", { name: /^reveal$/i });
-      if (await reveal.isVisible()) {
-        await reveal.click();
-        await page.getByRole("button", { name: /^good/i }).first().click();
-      } else {
-        await page.getByRole("group", { name: /Which Pok[eé]mon is .+\?/ }).getByRole("button").first().click();
-      }
-      await page.waitForTimeout(3_000);
-
-      const theirs = (cards: { reps: number }[]) => cards.filter((c) => c.reps >= 7);
+      // A page still holding the first person's session would save it all again and
+      // push the graded card. The second person's own grade must arrive.
+      await gradeUntilSent(page);
       expect(theirs(await cloudCards(page)), "in the second account's cloud").toEqual([]);
-      expect(theirs(await deviceCards(page)), "on the device").toEqual([]);
+      const device = await deviceCards(page);
+      expect(device.length, "the second person's own grade on the device").toBeGreaterThan(0);
+      expect(theirs(device), "on the device").toEqual([]);
     });
   }
+
+  test("a tab left open on Practice does not send the first person's queued grades", async ({ page }) => {
+    const firstOwner = await firstPersonsDevice(page);
+    // A grade that never reached the cloud waits in the queue; the open Practice
+    // page takes it into memory and cannot send it either.
+    await page.evaluate(
+      (card) => localStorage.setItem("poke-memory:pending-grade-queue:v1", JSON.stringify([card])),
+      annsCard,
+    );
+    let refused = 0;
+    await page.route("**/api/db", async (route) => {
+      if (!(route.request().postData() ?? "").includes('"kind":"upsert"')) return route.fallback();
+      refused += 1;
+      return route.abort();
+    });
+    await page.goto("/");
+    await expect(practiceReadyLocator(page).first()).toBeVisible();
+    await expect.poll(() => refused, { timeout: 20_000 }).toBeGreaterThan(0);
+
+    // Their session has ended, and the second person signs in in another tab.
+    await becomeSecond(page, 1);
+    const other = await page.context().newPage();
+    await addOnboardingPreDismiss(other);
+    const reloaded = page.waitForEvent("load", { timeout: 30_000 });
+    await other.goto("/");
+    await expect(other.getByRole("button", { name: "Sign out" }).first()).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => owner(other)).not.toBe(firstOwner);
+    await reloaded;
+    await page.unroute("**/api/db");
+
+    // Whatever either tab still holds has gone out by the time both reload.
+    await page.reload();
+    await gradeUntilSent(other);
+    expect(theirs(await cloudCards(other)), "in the second account's cloud").toEqual([]);
+    expect(theirs(await deviceCards(other)), "on the device").toEqual([]);
+  });
 });

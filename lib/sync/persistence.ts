@@ -1,3 +1,4 @@
+import { pageIsStale } from "@/lib/sync/deviceOwner";
 import type { ReviewableCard } from "@/lib/review/session";
 import { KEY_SYNC_STATUS, KEY_PENDING_GRADE_QUEUE } from "@/lib/storage/keys";
 import { readLocalStorage } from "@/lib/storage/readLocalStorage";
@@ -52,20 +53,22 @@ export type SyncStatus = {
   structuralSyncError: string | null;
   /**
    * The account user id of the user whose data currently occupies local
-   * storage on this device. null = guest/never-signed-in. Written once on
-   * first sign-in (guest claim path) and updated on each account switch.
+   * storage on this device. null = guest/never-signed-in. Written by
+   * guardAccountSwitch before the app sees a signed-in user, kept by a progress
+   * reset, and removed with the account.
    *
    * Used by guardAccountSwitch (#1712) to detect when a different user signs
    * in and trigger the archive/restore cycle before pullAndMerge runs.
    *
-   * Lifecycle: guardAccountSwitch runs BEFORE clearLocalProgress, archives the
-   * outgoing user, and writes a fresh SyncStatus stamped with the incoming
-   * userId. pullAndMerge then receives the authenticated userId as a parameter
-   * and re-stamps ownerUserId in its final saveSyncStatus call, so the value
-   * survives the reset path (where clearLocalProgress wipes KEY_SYNC_STATUS and
-   * reloads it as ZERO with ownerUserId=null).
+   * A page checks it before every save and send: lib/sync/deviceOwner.ts.
    */
   ownerUserId: string | null;
+  /**
+   * True while the owner is recorded but a guest's progress on this device is not
+   * yet known to be theirs: `ownerUserId` is written as soon as someone signs in,
+   * and this goes once the sign-in page or a whole pull has dealt with the cards.
+   */
+  claimPending?: boolean;
 };
 
 const ZERO: SyncStatus = {
@@ -98,6 +101,7 @@ function parseSyncStatus(raw: string): SyncStatus {
     lastSeenResetAt: typeof obj.lastSeenResetAt === "string" ? obj.lastSeenResetAt : null,
     structuralSyncError: typeof obj.structuralSyncError === "string" ? obj.structuralSyncError : null,
     ownerUserId: typeof obj.ownerUserId === "string" ? obj.ownerUserId : null,
+    ...(obj.claimPending === true && { claimPending: true }),
   };
 }
 
@@ -246,7 +250,9 @@ export function savePendingQueue(queue: ReviewableCard[]): void {
   // the rows to /api/sync directly without any further transformation (#1072 B1).
   // Fire-and-forget: IDB writes are async; we don't await here to avoid
   // blocking the synchronous enqueue path.
-  void idbSet(PENDING_QUEUE_KEY, JSON.stringify(toCloudRows(queue)));
+  // Each row names its owner, so the server refuses it under another's cookie.
+  const user_id = loadSyncStatus().ownerUserId ?? undefined;
+  void idbSet(PENDING_QUEUE_KEY, JSON.stringify(toCloudRows(queue).map((row) => ({ ...row, user_id }))));
 }
 
 /**
@@ -255,7 +261,7 @@ export function savePendingQueue(queue: ReviewableCard[]): void {
  * accumulate. Both deletions are best-effort.
  */
 export function clearPendingQueue(): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || pageIsStale()) return;
   try {
     localStorage.removeItem(PENDING_QUEUE_KEY);
   } catch {

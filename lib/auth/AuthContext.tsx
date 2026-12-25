@@ -4,8 +4,9 @@ import { createDataClient, type DataClient } from "@/lib/db/client";
 import { isMockAuthEnabled, createMockClient, MOCK_USER } from "@/lib/auth/mockAuth";
 import { authClient } from "@/lib/auth/client";
 import { toAppUser, type AppUser } from "@/lib/auth/types";
-import { guardAccountSwitch } from "@/lib/sync/guardAccountSwitch";
-import { loadSyncStatus } from "@/lib/sync/persistence";
+import { guardAccountSwitch, whenNoSwitch } from "@/lib/sync/guardAccountSwitch";
+import { getPageOwner, pageIsStale, setPageOwner, storedOwner } from "@/lib/sync/deviceOwner";
+import { KEY_SYNC_STATUS } from "@/lib/storage/keys";
 
 type AuthContextValue = {
   user: AppUser | null;
@@ -62,9 +63,21 @@ function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void 
     latest.current = sessionUser;
   });
   const userId = sessionUser?.id ?? null;
-  // Whose data this page was built from; null for a guest's.
-  const [ownerAtLoad] = useState(() => loadSyncStatus().ownerUserId);
-  const pageOwner = useRef(ownerAtLoad);
+  // Before any child reads or saves: whose data this page is built from.
+  useState(() => {
+    if (typeof window !== "undefined") setPageOwner(storedOwner());
+  });
+
+  // Another tab has switched the device to someone else: start again from their data.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== KEY_SYNC_STATUS || !pageIsStale()) return;
+      // Not before the switch has finished restoring what this page would load.
+      void whenNoSwitch(async () => window.location.reload());
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   useEffect(() => {
     if (isPending) return;
@@ -86,11 +99,12 @@ function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void 
           onSession(null);
           return;
         }
-        if (pageOwner.current !== null && pageOwner.current !== current.id) {
+        const pageOwner = getPageOwner();
+        if (pageOwner !== null && pageOwner !== current.id) {
           window.location.reload();
           return;
         }
-        pageOwner.current = current.id;
+        setPageOwner(current.id);
         onSession(toAppUser(current, accounts));
       });
     return () => {

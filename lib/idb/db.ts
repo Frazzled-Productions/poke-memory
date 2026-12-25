@@ -1,5 +1,6 @@
 import { openDB, type IDBPDatabase } from "idb";
 import { KEY_REVIEW_SESSION, KEY_GRADE_LOG } from "@/lib/storage/keys";
+import { pageIsStale } from "@/lib/sync/deviceOwner";
 
 // Module-level availability flag. Set to false on the first open() failure
 // so subsequent calls fall back to localStorage gracefully.
@@ -121,9 +122,12 @@ export async function idbTryGet(
   }
 }
 
-/** Puts a string value into the kv store. No-ops on failure. */
+/**
+ * Puts a string value into the kv store. No-ops on failure, and in a page whose
+ * device has passed to another account (deviceOwner.ts).
+ */
 export async function idbSet(key: string, value: string): Promise<void> {
-  if (typeof window === "undefined" || !idbAvailable) return;
+  if (typeof window === "undefined" || !idbAvailable || pageIsStale()) return;
   try {
     const db = await openAppDb();
     await db.put(STORE_NAME, value, key);
@@ -133,9 +137,28 @@ export async function idbSet(key: string, value: string): Promise<void> {
   }
 }
 
-/** Deletes a key from the kv store. No-ops on failure. */
+/**
+ * Puts a string value into the kv store and returns whether it is there. For the
+ * account switch: it tries twice, even when an earlier failure turned IndexedDB
+ * off, and turns nothing off.
+ */
+export async function idbTryPut(key: string, value: string): Promise<boolean> {
+  const wasAvailable = idbAvailable;
+  const put = async () => (await openAppDb()).put(STORE_NAME, value, key);
+  try {
+    await put().catch(put);
+    return true;
+  } catch (err) {
+    console.warn("[poke-memory] idbTryPut failed:", err);
+    return false;
+  } finally {
+    idbAvailable = wasAvailable;
+  }
+}
+
+/** Deletes a key from the kv store. No-ops on failure, and in a stale page as `idbSet`. */
 export async function idbDelete(key: string): Promise<void> {
-  if (typeof window === "undefined" || !idbAvailable) return;
+  if (typeof window === "undefined" || !idbAvailable || pageIsStale()) return;
   try {
     const db = await openAppDb();
     await db.delete(STORE_NAME, key);
@@ -151,7 +174,7 @@ export async function idbDelete(key: string): Promise<void> {
  * and tries twice: it clears one account's data before another's session starts.
  * True when the database cannot be opened, as in a browser with no IndexedDB.
  */
-export async function idbTryDelete(keys: readonly string[]): Promise<boolean> {
+export async function idbTryDelete(keys: readonly (string | IDBKeyRange)[]): Promise<boolean> {
   const wasAvailable = idbAvailable;
   let db: IDBPDatabase;
   const open = async () => openAppDb();

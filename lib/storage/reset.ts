@@ -4,6 +4,8 @@ import {
   KEY_GRADE_LOG,
   KEY_PENDING_GRADE_QUEUE,
 } from "@/lib/storage/keys";
+import { pageIsStale, storedOwner } from "@/lib/sync/deviceOwner";
+import { loadSyncStatus, saveSyncStatus } from "@/lib/sync/persistence";
 
 // Local aliases so the idbDelete calls below read like named store handles
 // rather than raw key strings. Both constants are sourced from the shared
@@ -18,8 +20,14 @@ const GRADE_LOG_IDB_KEY = KEY_GRADE_LOG;
  * directly when authenticated leaves cloud populated and the next background
  * push from local will re-introduce stale rows (the #293 + #576
  * delete-resurrection class).
+ *
+ * `keepOwner` is for a reset by someone who stays signed in: what they do next is
+ * still theirs, not a guest's for the next account to claim. Does nothing in a page
+ * whose device has passed to another account.
  */
-export async function clearLocalProgress(): Promise<void> {
+export async function clearLocalProgress({ keepOwner = false } = {}): Promise<void> {
+  if (typeof window !== "undefined" && pageIsStale()) return;
+  const ownerUserId = keepOwner ? storedOwner() : null;
   // localStorage and IDB are independent subsystems. Wrap localStorage
   // in its own try/catch so that a thrown error (e.g. Safari ITP) does
   // not prevent the IDB deletes from running. idbDelete has its own
@@ -44,6 +52,7 @@ export async function clearLocalProgress(): Promise<void> {
   } catch {
     // localStorage inaccessible (e.g. Safari ITP in a third-party context).
   }
+  if (ownerUserId !== null) saveSyncStatus({ ...loadSyncStatus(), ownerUserId });
 
   // When IDB is unavailable, idbDelete is a no-op - that's fine because the
   // persistence layers fall back to localStorage, so the sweep above already

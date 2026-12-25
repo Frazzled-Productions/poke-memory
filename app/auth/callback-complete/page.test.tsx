@@ -447,8 +447,11 @@ describe("CallbackCompletePage - returning player on their own device", () => {
     expect(mockPushSession).not.toHaveBeenCalled();
   });
 
-  it("still shows the picker when the device's data belongs to nobody yet (guest progress)", async () => {
-    vi.mocked(loadSyncStatus).mockReturnValue({ ownerUserId: null } as ReturnType<typeof loadSyncStatus>);
+  it.each([
+    ["belongs to nobody yet", { ownerUserId: null }],
+    ["was still being claimed when the page was last closed", { ownerUserId: FAKE_USER.id, claimPending: true }],
+  ])("still shows the picker when the device's guest progress %s", async (_name, status) => {
+    vi.mocked(loadSyncStatus).mockReturnValue(status as ReturnType<typeof loadSyncStatus>);
 
     renderWithIntl(<CallbackCompletePage />);
 

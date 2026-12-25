@@ -5,6 +5,7 @@ import type { UnsyncedSnapshot } from "@/lib/sync/usePerGradeSync";
 import { buildBeaconPayload } from "@/lib/sync/cloud";
 import { loadSyncStatus, saveSyncStatus, savePendingQueue, clearPendingQueue } from "@/lib/sync/persistence";
 import { markStructuralSyncError } from "@/lib/sync/structuralError";
+import { pageIsStale } from "@/lib/sync/deviceOwner";
 import { useLatestRef } from "@/lib/hooks/useLatestRef";
 import { registerBackgroundSync } from "@/lib/sync/backgroundSync";
 
@@ -61,6 +62,9 @@ export function useSyncOnUnload(
       // (null) value rather than the stale closed-over prop.
       const uid = userIdRef.current;
       if (!uid) return;
+      // Another tab has switched the device: the queue is in this account's archive,
+      // and the cookie and storage are someone else's.
+      if (pageIsStale()) return;
       // pagehide is final and must never be skipped by the in-flight guard: a
       // visibilitychange fetch may still be pending when the page goes away, and
       // skipping would leave the held (undoable) grade uncommitted and Undo
@@ -95,7 +99,7 @@ export function useSyncOnUnload(
       // from live state (#2052).
       if (unsynced.length > 0) savePendingQueue(unsynced);
 
-      const payload = buildBeaconPayload(unsynced, gradeLog);
+      const payload = buildBeaconPayload(unsynced, gradeLog, uid);
 
       if (event.type === "pagehide") {
         // Final shutdown: only sendBeacon survives. We can't observe the
