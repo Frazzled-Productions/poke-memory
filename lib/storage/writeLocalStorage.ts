@@ -1,3 +1,5 @@
+import { pageIsStale } from "@/lib/sync/deviceOwner";
+
 /**
  * Shared localStorage write-with-guard utility.
  *
@@ -35,14 +37,15 @@ export type WriteLocalStorageOptions = {
 /**
  * Serialise `value` with `JSON.stringify` and store it at `key`.
  *
- * No-op on the server (SSR). Swallows all write errors.
+ * No-op on the server (SSR), and in a page whose device has passed to another
+ * account (deviceOwner.ts). Swallows all write errors.
  */
 export function writeLocalStorage<T>(
   key: string,
   value: T,
   options: WriteLocalStorageOptions = {},
 ): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || pageIsStale()) return;
   let serialised: string;
   try {
     serialised = JSON.stringify(value);
@@ -76,14 +79,15 @@ export function writeLocalStorage<T>(
  * Use this for values that are already plain strings (e.g. a UUID or a
  * version string) and must NOT be double-encoded as JSON.
  *
- * No-op on the server (SSR). Swallows all write errors.
+ * No-op on the server (SSR) and in a stale page, as `writeLocalStorage`.
+ * Swallows all write errors.
  */
 export function writeLocalStorageRaw(
   key: string,
   value: string,
   options: WriteLocalStorageOptions = {},
 ): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || pageIsStale()) return;
   try {
     window.localStorage.setItem(key, value);
   } catch {

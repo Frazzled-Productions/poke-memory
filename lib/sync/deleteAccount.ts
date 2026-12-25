@@ -1,5 +1,6 @@
 import type { DataClient } from "@/lib/db/client";
 import { clearLocalProgress } from "@/lib/storage/reset";
+import { clearIdbArchives } from "@/lib/storage/userArchive";
 
 /**
  * Calls the `delete_account` SECURITY DEFINER RPC, which deletes the caller's
@@ -84,5 +85,6 @@ export async function deleteAccountEverywhere(
   // keys, so sweep those separately for a full erasure.
   await clearLocalProgress();
   clearAllLocalData();
+  await clearIdbArchives();
   return { ok: true };
 }

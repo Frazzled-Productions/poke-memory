@@ -4,6 +4,9 @@ import { createDataClient, type DataClient } from "@/lib/db/client";
 import { isMockAuthEnabled, createMockClient, MOCK_USER } from "@/lib/auth/mockAuth";
 import { authClient } from "@/lib/auth/client";
 import { toAppUser, type AppUser } from "@/lib/auth/types";
+import { guardAccountSwitch, whenNoSwitch } from "@/lib/sync/guardAccountSwitch";
+import { getPageOwner, pageIsStale, setPageOwner, storedOwner } from "@/lib/sync/deviceOwner";
+import { KEY_SYNC_STATUS } from "@/lib/storage/keys";
 
 type AuthContextValue = {
   user: AppUser | null;
@@ -46,6 +49,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
  * Follows Better Auth's session (useSession) and reports the signed-in user,
  * with their linked accounts, as an AppUser; null when signed out. Reports
  * again only when the signed-in user changes, not on every session refetch.
+ *
+ * A user is reported only once this device is ready for them. If it holds another
+ * account's data, that is archived and cleared first, and the page then reloads:
+ * what is on screen, and in memory, was built from the other account's cards. If
+ * it cannot be cleared, nobody is signed in here, and the next load tries again.
  */
 function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void }) {
   const { data, isPending } = authClient.useSession();
@@ -55,6 +63,21 @@ function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void 
     latest.current = sessionUser;
   });
   const userId = sessionUser?.id ?? null;
+  // Before any child reads or saves: whose data this page is built from.
+  useState(() => {
+    if (typeof window !== "undefined") setPageOwner(storedOwner());
+  });
+
+  // Another tab has switched the device to someone else: start again from their data.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== KEY_SYNC_STATUS || !pageIsStale()) return;
+      // Not before the switch has finished restoring what this page would load.
+      void whenNoSwitch(async () => window.location.reload());
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   useEffect(() => {
     if (isPending) return;
@@ -68,8 +91,21 @@ function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void 
       .listAccounts()
       .then(({ data: accounts }) => accounts ?? [])
       .catch(() => [])
-      .then((accounts) => {
-        if (!cancelled) onSession(toAppUser(current, accounts));
+      .then(async (accounts) => {
+        if (cancelled) return;
+        const ready = await guardAccountSwitch(current.id);
+        if (cancelled) return;
+        if (!ready) {
+          onSession(null);
+          return;
+        }
+        const pageOwner = getPageOwner();
+        if (pageOwner !== null && pageOwner !== current.id) {
+          window.location.reload();
+          return;
+        }
+        setPageOwner(current.id);
+        onSession(toAppUser(current, accounts));
       });
     return () => {
       cancelled = true;

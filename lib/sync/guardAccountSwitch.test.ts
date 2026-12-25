@@ -10,10 +10,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // ─── Mock userArchive ─────────────────────────────────────────────────────────
 
-const mockArchive = vi.fn((_userId: string): Promise<void> => Promise.resolve());
+const mockArchive = vi.fn((_userId: string): Promise<boolean> => Promise.resolve(true));
 const mockRestore = vi.fn((_userId: string): Promise<void> => Promise.resolve());
-const mockClearIdb = vi.fn((): Promise<void> => Promise.resolve());
-const mockClearIdbUserData = vi.fn((): Promise<void> => Promise.resolve());
+const mockClearIdb = vi.fn((): Promise<boolean> => Promise.resolve(true));
+const mockClearIdbUserData = vi.fn((): Promise<boolean> => Promise.resolve(true));
 
 vi.mock("@/lib/storage/userArchive", () => ({
   archiveUserData: (...args: [string]) => mockArchive(...args),
@@ -91,7 +91,12 @@ describe("guest path (ownerUserId === null)", () => {
     expect(mockClearIdbUserData).not.toHaveBeenCalled();
   });
 
-  it("leaves local storage untouched", async () => {
+  it("records the owner at once, with the guest's progress still to be claimed", async () => {
+    await guardAccountSwitch("user-A");
+    expect(loadSyncStatus()).toMatchObject({ ownerUserId: "user-A", claimPending: true });
+  });
+
+  it("leaves the guest's data untouched", async () => {
     saveSyncStatus({ ...ZERO_STATUS, ownerUserId: null });
     storage.setItem(KEY_STREAK, JSON.stringify(["2026-06-01"]));
     storage.setItem(KEY_SETTINGS, JSON.stringify({ timezone: "Europe/London" }));
@@ -134,9 +139,9 @@ describe("same-user path (ownerUserId === incomingUserId)", () => {
 describe("switch path (ownerUserId !== incomingUserId)", () => {
   it("calls archive(outgoing), clearIdb, clearIdbUserData, restore(incoming) in order", async () => {
     const callOrder: string[] = [];
-    mockArchive.mockImplementation(async () => { callOrder.push("archive"); });
-    mockClearIdb.mockImplementation(async () => { callOrder.push("clearIdb"); });
-    mockClearIdbUserData.mockImplementation(async () => { callOrder.push("clearIdbUserData"); });
+    mockArchive.mockImplementation(async () => { callOrder.push("archive"); return true; });
+    mockClearIdb.mockImplementation(async () => { callOrder.push("clearIdb"); return true; });
+    mockClearIdbUserData.mockImplementation(async () => { callOrder.push("clearIdbUserData"); return true; });
     mockRestore.mockImplementation(async () => { callOrder.push("restore"); });
 
     saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
@@ -144,8 +149,10 @@ describe("switch path (ownerUserId !== incomingUserId)", () => {
     await guardAccountSwitch("user-B");
 
     // clearIdbUserData must run AFTER archive (snapshot already taken) and
-    // BEFORE restore (a restored archive must not be wiped) - #1850.
-    expect(callOrder).toEqual(["archive", "clearIdb", "clearIdbUserData", "restore"]);
+    // BEFORE restore (a restored archive must not be wiped) - #1850. Twice: another
+    // tab may save until the new owner is recorded.
+    const clear = ["clearIdb", "clearIdbUserData"];
+    expect(callOrder).toEqual(["archive", ...clear, ...clear, "restore"]);
   });
 
   it("deletes the IDB review session and grade log on a switch (#1850)", async () => {
@@ -153,7 +160,7 @@ describe("switch path (ownerUserId !== incomingUserId)", () => {
 
     await guardAccountSwitch("user-B");
 
-    expect(mockClearIdbUserData).toHaveBeenCalledTimes(1);
+    expect(mockClearIdbUserData).toHaveBeenCalled();
   });
 
   it("archives the outgoing user (user-A) and restores the incoming user (user-B)", async () => {
@@ -235,30 +242,6 @@ describe("switch path (ownerUserId !== incomingUserId)", () => {
     expect(after.lastSettingsPullAt).toBe("2026-04-15T07:00:00.000Z");
   });
 
-  it("continues gracefully if archiveUserData throws (cloud is intact)", async () => {
-    mockArchive.mockRejectedValueOnce(new Error("quota exceeded"));
-
-    saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
-
-    // Must not throw even if archive fails.
-    await expect(guardAccountSwitch("user-B")).resolves.toBeUndefined();
-
-    // Clear and restore still ran.
-    expect(mockRestore).toHaveBeenCalledWith("user-B");
-    expect(mockClearIdb).toHaveBeenCalled();
-    expect(mockClearIdbUserData).toHaveBeenCalled();
-  });
-
-  it("writes SyncStatus.ownerUserId = incomingUserId even after archive failure", async () => {
-    mockArchive.mockRejectedValueOnce(new Error("quota exceeded"));
-    saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
-
-    await guardAccountSwitch("user-B");
-
-    const after = loadSyncStatus();
-    expect(after.ownerUserId).toBe("user-B");
-  });
-
   it("preserves device-level keys (superuser) across a switch", async () => {
     saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
     storage.setItem("poke-memory:superuser", "true");
@@ -287,5 +270,22 @@ describe("switch path (ownerUserId !== incomingUserId)", () => {
     const after = loadSyncStatus();
     expect(after.ownerUserId).toBe("user-B");
     expect(after.lastPullAt).toBeNull();
+  });
+});
+
+describe("when the outgoing user's cards cannot be archived or deleted", () => {
+  it.each([
+    ["the archive", () => mockArchive.mockResolvedValueOnce(false)],
+    ["an archive that throws", () => mockArchive.mockRejectedValueOnce(new Error("no"))],
+    ["the pending queue", () => mockClearIdb.mockResolvedValueOnce(false)],
+    ["the session and grade log", () => mockClearIdbUserData.mockResolvedValueOnce(false)],
+  ])("refuses the switch at %s: nothing wiped, nothing restored, same owner", async (_name, refuse) => {
+    saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
+    storage.setItem(KEY_STREAK, "[]");
+    refuse();
+    expect(await guardAccountSwitch("user-B")).toBe(false);
+    expect(mockRestore).not.toHaveBeenCalled();
+    expect(storage.getItem(KEY_STREAK)).toBe("[]");
+    expect(loadSyncStatus().ownerUserId).toBe("user-A");
   });
 });

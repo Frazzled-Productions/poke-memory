@@ -412,6 +412,8 @@ describe("cloud-push hold (#2052)", () => {
     expect(heldAtDispatch[GRADE_LOG_APPENDED_EVENT]).toBe(true);
     // Local readers (sidebar, stats) still see it.
     expect(await loadGradeLog()).toHaveLength(1);
+    // Holds are keyed by the millisecond, and the next test can start in the same one.
+    releaseCloudPushHold(entry!.occurredAt);
   });
 
   it("does not hold by default (KnownPokemonQuiz, guests keep the immediate push)", async () => {

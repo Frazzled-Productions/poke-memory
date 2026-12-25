@@ -412,13 +412,14 @@ export function maxCloudUpdatedAt(rows: CloudRow[]): string {
  * Serialises cards to a Blob suitable for navigator.sendBeacon('/api/sync', blob).
  * Content-Type is set to application/json via the Blob constructor - sendBeacon
  * does not accept a headers option, so this is the only way to set it.
+ * `userId` lets the server refuse it if the session is someone else's by then.
  */
-export function buildBeaconPayload(cards: ReviewableCard[], gradeLog: GradeLogEntry[] = []): Blob {
+export function buildBeaconPayload(cards: ReviewableCard[], gradeLog: GradeLogEntry[] = [], userId?: string): Blob {
   const safeRows = cards.filter(isSyncSafe).map(toCloudRow);
   // `gradeLog` carries the grade-log entry of a just-committed held grade
   // (#2052); omitted when empty so the payload stays byte-compatible with
   // older servers and the service-worker replay path.
-  const body = gradeLog.length > 0 ? { cards: safeRows, gradeLog } : { cards: safeRows };
+  const body = { userId, cards: safeRows, ...(gradeLog.length > 0 && { gradeLog }) };
   return new Blob([JSON.stringify(body)], { type: "application/json" });
 }
 

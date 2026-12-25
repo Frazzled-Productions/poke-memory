@@ -555,3 +555,69 @@ describe("migrateFromLocalStorage - short-circuits when idbAvailable is false", 
     await expect(migrateFromLocalStorage()).resolves.toBeUndefined();
   });
 });
+
+describe("idbTryGet and idbTryDelete", () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    await deleteIdbDatabase();
+    stubWindow();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    const { __resetForTests } = await import("./db");
+    await __resetForTests();
+    vi.unstubAllGlobals();
+  });
+
+  const fail = () => {
+    throw new DOMException("failed", "UnknownError");
+  };
+
+  it("reads past one failure, and reports two in a row as failed, not missing", async () => {
+    const { idbSet, idbTryGet, isIdbAvailable } = await import("./db");
+    await idbSet("k", "v");
+    const get = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementationOnce(fail);
+    expect(await idbTryGet("k")).toEqual({ status: "ok", value: "v" });
+    get.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    expect(await idbTryGet("k")).toEqual({ status: "failed" });
+    expect(await idbTryGet("missing")).toEqual({ status: "ok", value: null });
+    expect(isIdbAvailable()).toBe(true);
+  });
+
+  it("deletes with IndexedDB off and past one failure, all keys or none", async () => {
+    const { idbSet, idbGet, idbTryDelete, idbTryGet, isIdbAvailable } = await import("./db");
+    await idbSet("a", "1");
+    await idbSet("b", "2");
+    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementationOnce(fail);
+    await idbGet("a");
+    expect(isIdbAvailable()).toBe(false);
+
+    const real = IDBObjectStore.prototype.delete;
+    const remove = vi.spyOn(IDBObjectStore.prototype, "delete");
+    remove.mockImplementation(function (this: IDBObjectStore, k) {
+      if (k === "b") fail();
+      return real.call(this, k);
+    });
+    expect(await idbTryDelete(["a", "b"])).toBe(false);
+    expect(await idbTryGet("a")).toEqual({ status: "ok", value: "1" });
+
+    remove.mockRestore();
+    vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementationOnce(fail);
+    expect(await idbTryDelete(["a", "b"])).toBe(true);
+    expect(await idbTryGet("a")).toEqual({ status: "ok", value: null });
+    expect(await idbTryGet("b")).toEqual({ status: "ok", value: null });
+  });
+
+  it("has nothing to read or delete when the database cannot be opened twice running", async () => {
+    const { idbTryDelete, idbTryGet } = await import("./db");
+    const open = vi.spyOn(globalThis.indexedDB, "open");
+    open.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    expect(await idbTryGet("k")).toEqual({ status: "unavailable" });
+    open.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    expect(await idbTryDelete(["k"])).toBe(true);
+    open.mockImplementationOnce(fail);
+    expect((await idbTryGet("k")).status).toBe("ok");
+  });
+});

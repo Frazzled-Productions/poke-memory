@@ -3,6 +3,7 @@ import { DEFAULT_LIMITS } from "@/lib/review/session";
 import { Subject } from "@/lib/cards/subjectKey";
 import { idbGet, idbSet, isIdbAvailable } from "@/lib/idb/db";
 import { KEY_REVIEW_SESSION } from "@/lib/storage/keys";
+import { pageIsStale } from "@/lib/sync/deviceOwner";
 import { isBaseCardShaped, isNonNullObject } from "@/lib/review/card-shape";
 import { readLocalStorage } from "@/lib/storage/readLocalStorage";
 
@@ -435,6 +436,8 @@ function dispatchStorageEvent(): void {
 
 export async function saveSession(session: SavedSession): Promise<SaveResult> {
   if (typeof window === "undefined") return { ok: true };
+  // The device is another account's by now: these cards must not become theirs.
+  if (pageIsStale()) return { ok: false, reason: "unknown" };
 
   const payload = { cards: session.cards.map(serializeCard), limits: session.limits };
   const json = JSON.stringify(payload);
