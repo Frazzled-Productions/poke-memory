@@ -202,9 +202,16 @@ describe("Privacy Notice page", () => {
       ).toBeTruthy();
     });
 
-    it("shows the last updated date as 20 November 2026", async () => {
+    it("discloses that push subscriptions are deleted when you sign out on that device (#2477)", async () => {
       await renderPage();
-      expect(screen.getByText(/20 november 2026/i)).toBeTruthy();
+      expect(
+        screen.getByText(/when you sign out on that device/i),
+      ).toBeInTheDocument();
+    });
+
+    it("shows the last updated date as 25 December 2026", async () => {
+      await renderPage();
+      expect(screen.getByText(/25 december 2026/i)).toBeTruthy();
     });
 
     it("names Cloudflare, not Supabase or Vercel, for hosting, data, backups and analytics (move-to-cloudflare)", async () => {

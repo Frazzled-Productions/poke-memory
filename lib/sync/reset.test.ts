@@ -27,25 +27,25 @@ describe("resetAllProgress", () => {
 
   it("calls the reset_all_progress RPC", async () => {
     const client = makeRpcClient();
-    await resetAllProgress(client);
-    expect(client.rpc).toHaveBeenCalledWith("reset_all_progress");
+    await resetAllProgress(client, "ann");
+    expect(client.rpc).toHaveBeenCalledWith("reset_all_progress", { p_user_id: "ann" });
   });
 
   it("returns true when the RPC succeeds", async () => {
     const client = makeRpcClient();
-    const result = await resetAllProgress(client);
+    const result = await resetAllProgress(client, "ann");
     expect(result).toBe(true);
   });
 
   it("returns false when the RPC returns an error", async () => {
     const client = makeRpcClient({ message: "insufficient_privilege" });
-    const result = await resetAllProgress(client);
+    const result = await resetAllProgress(client, "ann");
     expect(result).toBe(false);
   });
 
   it("logs an error when the RPC returns an error", async () => {
     const client = makeRpcClient({ message: "insufficient_privilege" });
-    await resetAllProgress(client);
+    await resetAllProgress(client, "ann");
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining("reset_all_progress"),
       expect.any(Object),
@@ -58,7 +58,7 @@ describe("resetAllProgress", () => {
     } as unknown as import("@/lib/db/client").DataClient & {
       rpc: ReturnType<typeof vi.fn>;
     };
-    const result = await resetAllProgress(client);
+    const result = await resetAllProgress(client, "ann");
     expect(result).toBe(false);
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining("reset_all_progress"),
@@ -87,7 +87,7 @@ describe("resetAllProgress - cooldown error path", () => {
       hint: null,
     };
     const client = makeRpcClient(cooldownError);
-    const result = await resetAllProgress(client);
+    const result = await resetAllProgress(client, "ann");
     expect(result).toBe(false);
   });
 
@@ -99,7 +99,7 @@ describe("resetAllProgress - cooldown error path", () => {
       hint: null,
     };
     const client = makeRpcClient(cooldownError);
-    await resetAllProgress(client);
+    await resetAllProgress(client, "ann");
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining("reset_all_progress"),
       expect.objectContaining({ code: "P0001" }),
@@ -117,7 +117,7 @@ describe("resetAllProgress - cooldown error path", () => {
       hint: null,
     };
     const client = makeRpcClient(cooldownError);
-    const result = await resetAllProgressEverywhere(client);
+    const result = await resetAllProgressEverywhere(client, "ann");
     expect(result).toEqual({ ok: false, reason: "cloud-reset-failed" });
     expect(clearLocalProgress).not.toHaveBeenCalled();
   });
@@ -145,7 +145,7 @@ describe("resetAllProgressEverywhere", () => {
       }),
     } as unknown as import("@/lib/db/client").DataClient;
 
-    const result = await resetAllProgressEverywhere(client);
+    const result = await resetAllProgressEverywhere(client, "ann");
 
     expect(result).toEqual({ ok: true });
     expect(calls).toEqual(["cloud", "local"]);
@@ -153,7 +153,7 @@ describe("resetAllProgressEverywhere", () => {
 
   it("does not clear local when the cloud reset fails", async () => {
     const client = makeRpcClient({ message: "boom" });
-    const result = await resetAllProgressEverywhere(client);
+    const result = await resetAllProgressEverywhere(client, "ann");
     expect(result).toEqual({ ok: false, reason: "cloud-reset-failed" });
     expect(clearLocalProgress).not.toHaveBeenCalled();
   });

@@ -564,6 +564,19 @@ describe("mergeCloudIntoLocalSilent", () => {
     expect(merged).toBe(local);
   });
 
+  // #2459: the tie-break on the day of the pull. The cloud row is newer than the
+  // pull here, so only the same-day rule can keep the local grade.
+  it.each([
+    ["on the pull date, keeps the local grade", "2026-05-13", 7],
+    ["the day before, takes the newer cloud row", "2026-05-12", 3],
+  ])("a conflicting newer cloud row and a local grade %s", (_name, lastReview, reps) => {
+    const local = makeCard(1, "2026-05-01", lastReview);
+    local.state.reps = 7;
+    const row = { ...makeCloudRow(1, "2026-05-01", "2026-05-13", "2026-05-13T10:00:00.000Z"), reps: 3 };
+    const [merged] = mergeCloudIntoLocalSilent([local], [row], "2026-05-13T08:00:00.000Z");
+    expect(merged.state.reps).toBe(reps);
+  });
+
   it("takes cloud when cloud.updated_at is newer than lastPullAt and local has no review since pull", () => {
     const local = makeCard(1, null, null);
     const freshRow = makeCloudRow(1, "2026-05-12", "2026-05-12", "2026-05-13T10:00:00.000Z");

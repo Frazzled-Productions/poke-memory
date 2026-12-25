@@ -26,11 +26,15 @@ vi.mock("@/lib/sync/persistence", () => ({
   loadSyncStatus: vi.fn(() => ({ lastPullAt: null, lastSettingsPullAt: null, lastSeenResetAt: null })),
   saveSyncStatus: vi.fn(),
 }));
-vi.mock("@/lib/review/persistence", () => ({
-  loadSession: vi.fn(async () => null),
-  saveSession: vi.fn(async () => ({ ok: true })),
-  bumpSessionStorageKey: vi.fn(),
-}));
+vi.mock("@/lib/review/persistence", () => {
+  const loadSession = vi.fn(async () => null);
+  return {
+    loadSession,
+    readSession: async () => ({ ok: true, session: await loadSession() }),
+    saveSession: vi.fn(async () => ({ ok: true })),
+    bumpSessionStorageKey: vi.fn(),
+  };
+});
 vi.mock("@/lib/review/session", () => ({
   buildSession: vi.fn(() => []),
   DEFAULT_LIMITS: {

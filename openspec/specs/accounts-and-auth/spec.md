@@ -241,21 +241,20 @@ Source: `components/auth/SignInSheet.tsx:53`, `components/auth/SignInSheet.tsx:6
 
 ### Requirement: Auth state in the browser (baseline, current behaviour)
 
-`AuthProvider`, mounted in the root layout, SHALL follow the session with Better Auth's React client
-(`useSession`) and expose `{ user, loading, db }`, with `user` null when there is no session. It SHALL
-expose a user only after `guardAccountSwitch` has succeeded for them, and SHALL reload the page first if
-the page was built from another account's data. `useAuth` SHALL throw outside the provider. A change of
-session SHALL be followed by a full navigation.
+`AuthProvider` in the root layout SHALL track the Better Auth session (`useSession`) and expose
+`{ user, loading, db, accountSwitchFailed }`, with `user` null when signed out and `accountSwitchFailed`
+false unless a switch fails. It SHALL expose a user only after `guardAccountSwitch` succeeds, reloading
+first if the page holds another account's data. `useAuth` SHALL throw outside the provider.
 
 #### Scenario: No credentials in the build
 
 - **WHEN** the app is built without auth secrets, as in CI, and the session request fails
-- **THEN** the app renders as a guest with `loading` false
+- **THEN** the app renders as a guest with `loading` false and `accountSwitchFailed` false
 
 #### Scenario: Auth event
 
 - **WHEN** the session ends and the client refetches it
-- **THEN** `user` becomes null
+- **THEN** `user` becomes null and `accountSwitchFailed` becomes false
 
 #### Scenario: A second account signs in on the same device
 
@@ -269,16 +268,16 @@ session SHALL be followed by a full navigation.
 
 #### Scenario: The previous account's cards cannot be cleared
 
-- **WHEN** deleting A's cards from IndexedDB fails twice
-- **THEN** `user` stays null, A's data and ownership stay, nothing is pushed, and the next load tries again
+- **WHEN** deleting A's cards from IndexedDB fails during a switch
+- **THEN** `user` stays null, `accountSwitchFailed` becomes true, A's data and ownership stay, nothing is pushed, and the next load tries again
 
 #### Scenario: Offline on load
 
 - **WHEN** the session request fails because the device is offline
-- **THEN** `user` is null and `loading` becomes false, and local data is not touched
+- **THEN** `user` is null, `loading` becomes false, `accountSwitchFailed` is false, and local data is not touched
 
-Source (planned): `lib/auth/AuthContext.tsx`, `lib/auth/client.ts`, `app/layout.tsx`; tests
-`components/auth/AuthProvider.test.tsx`.
+Source: `lib/auth/AuthContext.tsx`, `lib/auth/client.ts`, `app/layout.tsx`; tests
+`components/auth/AuthProvider.test.tsx`, `components/auth/accountSwitch.test.tsx`.
 
 ### Requirement: The server client uses the request's cookies (baseline, current behaviour)
 
@@ -429,7 +428,7 @@ With local reviewed cards and at least one cloud row, reviewed or not, the page 
 with the reviewed card, streak and grade counts and the latest review date for each side, whoever
 owns the device's data and however close the two sides are. "Keep local" SHALL push cards and,
 best-effort, settings, regional prefs, streak and grade log. "Keep cloud" SHALL apply the cloud
-state. Both SHALL stamp `ownerUserId`.
+state. Both SHALL stamp `ownerUserId`, but a "Keep cloud" that cannot save SHALL change nothing.
 
 #### Scenario: Cloud rows but no cloud reviews
 
@@ -448,8 +447,13 @@ state. Both SHALL stamp `ownerUserId`.
 
 #### Scenario: Keep cloud fails
 
-- **WHEN** applying the cloud state throws
-- **THEN** the error screen shows
+- **WHEN** applying the cloud state throws, or the cards or settings cannot be saved
+- **THEN** the error screen shows, this device keeps what it had, and Retry offers the choice again, without a reload
+
+#### Scenario: This device's cards were hidden by an earlier failed read
+
+- **WHEN** a guest with reviews signs in on a page where an earlier read of them failed
+- **THEN** the error screen shows before the cloud is applied or `ownerUserId` is stamped, and Retry offers the choice with the guest's cards
 
 #### Scenario: Keep local fails
 
@@ -499,10 +503,10 @@ Source: `components/sync/SignInPull.tsx:12-19`, `app/layout.tsx:202`, `lib/sync/
 ### Requirement: The account guard isolates local data between accounts (baseline, current behaviour)
 
 `guardAccountSwitch` SHALL do nothing when the incoming user is the owner. With no owner it SHALL record
-them with `claimPending` and clear nothing. An unreadable owner counts as another user, for whom it SHALL:
-archive them; clear the IndexedDB queue, session and grade log; wipe per-user localStorage keys; record the
-new owner; clear IndexedDB again; and restore the new owner's archive. It SHALL stop if archiving or the
-first clear fails, and only one switch SHALL run at a time.
+them with `claimPending`. For anyone else, or an unreadable owner, it SHALL: archive the outgoing data;
+clear the IndexedDB queue, session and grade log and the per-user localStorage keys; record the new owner;
+restore their archive; and only then delete it. It SHALL stop if archiving or the first clear fails. One
+switch SHALL run at a time.
 
 #### Scenario: Two accounts on one device, second has no archive
 
@@ -516,7 +520,7 @@ first clear fails, and only one switch SHALL run at a time.
 
 #### Scenario: Archive write fails
 
-- **WHEN** the outgoing user's data cannot be read, or fits in neither localStorage nor IndexedDB
+- **WHEN** the outgoing user's data cannot be read, IndexedDB does not open, or it fits in neither localStorage nor IndexedDB
 - **THEN** nothing is cleared, the owner stays, and nobody is signed in on this device
 
 #### Scenario: The owner signs in, resets their progress and plays on
@@ -528,6 +532,11 @@ first clear fails, and only one switch SHALL run at a time.
 
 - **WHEN** two tabs run the guard for B at once
 - **THEN** the second waits for the first, finds B the owner, and A's archive stays whole
+
+#### Scenario: An ordinary load beside a hung tab
+
+- **WHEN** the owner loads the app while another tab holds the switch lock and no switch is under way
+- **THEN** they are signed in without waiting for it
 
 #### Scenario: Device settings
 
@@ -765,10 +774,10 @@ Source (planned): `lib/auth/actions.ts`; tests `lib/auth/actions.test.ts`.
 
 ### Requirement: Sign-out ends every session and keeps local data
 
-The `signOut` server action SHALL revoke every Better Auth session of the user, clear the session
-cookie and redirect to `/` whatever that call returns. It SHALL NOT clear local progress, settings or
-`ownerUserId`. It is reachable from `AuthButton` and from Settings. When `userId` next becomes null,
-`useSignInPull` SHALL reset so that a later sign-in, even as the same user, pulls again.
+`signOut` SHALL first stop this browser's reminders, then revoke every Better Auth session of the user,
+clear the session cookie and go to `/` whatever those calls return. It SHALL NOT clear local progress,
+settings or `ownerUserId`. It is reachable from `AuthButton` and from Settings. When `userId` next becomes
+null, `useSignInPull` SHALL reset so that a later sign-in, even as the same user, pulls again.
 
 #### Scenario: Sign out
 
@@ -826,3 +835,75 @@ claim was pending. Every way it settles a guest's progress SHALL end the claim.
 - **THEN** the picker shows again
 
 Source (planned): `app/auth/callback-complete/page.tsx`; tests `app/auth/callback-complete/page.test.tsx`.
+
+### Requirement: A switch that is cut off is finished by the next load
+
+The guard SHALL mark a switch before it starts and again once the archive is whole, and remove the mark
+last. While a mark is there, no page SHALL save or send. A load that finds one SHALL finish the switch for
+whoever is signed in, or for the marked user when nobody is, without archiving again, and then reload. A
+mark from before the archive was whole SHALL count as no switch.
+
+#### Scenario: Cut after the cards were deleted
+
+- **WHEN** the page goes away after A's cards are deleted and before B is recorded as owner
+- **THEN** the next load finishes the switch, and A's archive still holds every card and queued grade
+
+#### Scenario: Cut before B's archive is back
+
+- **WHEN** the page goes away after B is recorded as owner and before B's archive is restored
+- **THEN** the next load restores it
+
+#### Scenario: The first account comes back instead
+
+- **WHEN** a switch from A to B was cut off and A signs in next
+- **THEN** A's cards and queued grades are restored, and B's archive stays
+
+#### Scenario: The clear fails while finishing
+
+- **WHEN** a resumed switch cannot delete from IndexedDB
+- **THEN** nobody is signed in, nothing is saved, and the next load tries again
+
+Source (planned): `lib/sync/guardAccountSwitch.ts`, `lib/sync/deviceOwner.ts`, `lib/auth/AuthContext.tsx`;
+tests `components/auth/accountSwitch.test.tsx`.
+
+### Requirement: Failed account switch shows the approved notice
+
+When `guardAccountSwitch` or `finishAccountSwitch` fails to archive or clear local storage,
+`AccountSwitchErrorBanner` in the root layout SHALL render a `role="alert"` banner with the localised
+`auth.accountSwitchFailed` message (English: `"Could not switch accounts on this browser because local
+storage could not be cleared. Try again, or clear site data in your browser settings."`). It SHALL render
+nothing otherwise.
+
+#### Scenario: Clearing IndexedDB fails during a switch
+
+- **WHEN** user B signs in over user A's local data and deleting A's cards from IndexedDB fails
+- **THEN** `AccountSwitchErrorBanner` renders the approved notice in a `role="alert"` region
+
+#### Scenario: Archiving fails during a switch
+
+- **WHEN** archiving A's data fails because IndexedDB does not open, cannot be read, or storage is full
+- **THEN** `AccountSwitchErrorBanner` renders the approved notice in a `role="alert"` region
+
+#### Scenario: Cut-off switch fails to clear on reload
+
+- **WHEN** a page loads with a marked archived switch and `finishAccountSwitch` cannot clear IndexedDB
+- **THEN** `AccountSwitchErrorBanner` renders the approved notice in a `role="alert"` region
+
+#### Scenario: Switch succeeds or no switch is needed
+
+- **WHEN** a switch succeeds, the same account or a guest signs in, or nobody is signed in normally
+- **THEN** `AccountSwitchErrorBanner` renders nothing
+
+#### Scenario: Non-English locale on failed switch
+
+- **WHEN** the locale is `ja`, `zh-Hans` or `zh-Hant` and an account switch fails
+- **THEN** `AccountSwitchErrorBanner` renders the translated `auth.accountSwitchFailed` message with no untranslated English leak
+
+#### Scenario: Superuser flag on during failed switch
+
+- **WHEN** any superuser flag is on and an account switch fails
+- **THEN** `AccountSwitchErrorBanner` still renders the approved notice
+
+Source: `components/auth/AccountSwitchErrorBanner.tsx`, `app/layout.tsx`, `lib/auth/AuthContext.tsx`,
+`messages/{en,ja,zh-Hans,zh-Hant}.json`; tests `components/auth/AccountSwitchErrorBanner.test.tsx`,
+`components/auth/AccountSwitchErrorBanner.i18n-leak.test.tsx`, `components/auth/accountSwitch.test.tsx`.

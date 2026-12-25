@@ -147,6 +147,18 @@ describe("writes", () => {
     expect(await run({ kind: "rpc", name: "delete_account" })).toEqual({ status: 200, body: { data: null, error: null } });
   });
 
+  // A tab left open under one account can hold another's cookie (#2475).
+  it.each(["reset_all_progress", "delete_account"])("%s is refused for anyone but the session user", async (name) => {
+    d1.sqlite.prepare(`INSERT INTO streak_days (user_id, review_date) VALUES (?, '2026-12-01')`).run(alice);
+    const days = () => d1.sqlite.prepare("SELECT count(*) AS n FROM streak_days WHERE user_id = ?").get(alice);
+
+    expectBad(await run({ kind: "rpc", name, args: { p_user_id: "someone-else" } }), "42501", 403);
+    expect(days()).toEqual({ n: 1 });
+
+    expect((await run({ kind: "rpc", name, args: { p_user_id: alice } })).body.error).toBeNull();
+    expect(days()).toEqual({ n: 0 });
+  });
+
   it("the reset cooldown is 200 with error P0001", async () => {
     expect((await run({ kind: "rpc", name: "reset_all_progress" })).body.error).toBeNull();
     const again = await run({ kind: "rpc", name: "reset_all_progress", args: {} });

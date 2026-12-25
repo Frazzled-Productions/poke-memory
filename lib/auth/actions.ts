@@ -6,6 +6,9 @@
  *
  * IMPORTANT: passwords are never logged. Do not add logging that captures them.
  */
+import { createDataClient } from "@/lib/db/client";
+import { stopRemindersHere } from "@/lib/push/subscribe";
+import { getPageOwner, pageIsStale } from "@/lib/sync/deviceOwner";
 import { authClient } from "./client";
 import type { AuthProvider } from "./types";
 import { normaliseUsername, validateUsername, syntheticEmail, MIN_PASSWORD_LENGTH } from "./username";
@@ -34,8 +37,13 @@ export async function signIn(provider: AuthProvider): Promise<void> {
 /**
  * Signs out on every device, as Supabase's signOut did: revokes all of the
  * user's sessions, clears this browser's cookie, then reloads the home page.
+ * This browser's reminders stop first, while the session can still remove them:
+ * they show how many cards are due to whoever uses the browser next.
  */
 export async function signOut(): Promise<void> {
+  const userId = getPageOwner();
+  // In a stale tab the browser, and any reminders, are another account's.
+  if (userId !== null && !pageIsStale()) await stopRemindersHere(createDataClient(), userId);
   await authClient.revokeSessions().catch(() => undefined);
   await authClient.signOut().catch(() => undefined);
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full reload clears signed-in state everywhere, as the old server redirect did

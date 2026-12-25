@@ -33,7 +33,8 @@ vi.mock("@/lib/sync/cloud", () => ({
   maxCloudUpdatedAt: vi.fn(() => "2026-05-14T12:00:00.000Z"),
 }));
 
-vi.mock("@/lib/sync/settings", () => ({
+vi.mock("@/lib/sync/settings", async (original) => ({
+  ...(await original<typeof import("@/lib/sync/settings")>()),
   pullSettingsWithTimestamp: vi.fn(),
   pullRegionalPrefs: vi.fn(),
 }));
@@ -83,7 +84,8 @@ vi.mock("@/lib/review/seedOpts", () => ({
   })),
 }));
 
-vi.mock("@/lib/settings/persistence", () => ({
+vi.mock("@/lib/settings/persistence", async (original) => ({
+  ...(await original<typeof import("@/lib/settings/persistence")>()),
   DEFAULT_SETTINGS: {
     masteryRepetitions: 3,
     mobileNav: "bottom",
@@ -255,6 +257,54 @@ describe("SuperuserProvider.exitCleanup - signed-in branch", () => {
     });
 
     expect(vi.mocked(saveSettings).mock.calls[0][0]).toMatchObject({ ...local, masteryRepetitions: 5 });
+  });
+
+  it("keeps the device's own visit count and active language, and takes the cloud's languages (#2353)", async () => {
+    const { pullSession, applyCloudAuthoritative } = await import("@/lib/sync/cloud");
+    const { pullSettingsWithTimestamp, pullRegionalPrefs } = await import("@/lib/sync/settings");
+    const { pullStreak } = await import("@/lib/sync/streak");
+    const { pullGradeLog } = await import("@/lib/sync/gradeLog");
+    const { loadSettings, saveSettings } = await import("@/lib/settings/persistence");
+    vi.mocked(loadSettings).mockReturnValueOnce({
+      masteryRepetitions: 3,
+      appVisitCount: 3,
+      activePokemonNameLocale: "ja",
+      learningLocales: ["en", "ja", "zh-Hant"],
+      removedLocales: [],
+      favouritePokemonId: null,
+    } as never);
+    vi.mocked(pullRegionalPrefs).mockResolvedValueOnce(null);
+    vi.mocked(pullStreak).mockResolvedValueOnce(null);
+    vi.mocked(pullGradeLog).mockResolvedValueOnce(null);
+    vi.mocked(pullSession).mockResolvedValueOnce([]);
+    vi.mocked(applyCloudAuthoritative).mockReturnValue([]);
+    vi.mocked(pullSettingsWithTimestamp).mockResolvedValueOnce({
+      settings: {
+        appVisitCount: 41,
+        activePokemonNameLocale: "en",
+        pokemonNameLocale: "en",
+        learningLocales: ["en", "ja"],
+      } as never,
+      updatedAt: "2026-05-14T10:00:00.000Z",
+    });
+
+    let api!: ReturnType<typeof useSuperuser>;
+    render(
+      <SuperuserProvider>
+        <Harness onReady={(a) => (api = a)} />
+      </SuperuserProvider>,
+    );
+    document.querySelectorAll("button")[0].click();
+    await act(async () => {
+      await api.setFlag("pretendAllMastered", false);
+    });
+
+    expect(vi.mocked(saveSettings).mock.calls[0][0]).toMatchObject({
+      appVisitCount: 3,
+      activePokemonNameLocale: "ja",
+      pokemonNameLocale: "ja",
+      learningLocales: ["en", "ja"],
+    });
   });
 
   it("does not run cleanup when pullSession returns null", async () => {

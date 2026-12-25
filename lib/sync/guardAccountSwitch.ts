@@ -37,6 +37,7 @@ import {
 } from "@/lib/sync/persistence";
 import {
   archiveUserData,
+  dropArchive,
   restoreUserData,
   clearIdbPendingQueue,
   clearIdbUserData,
@@ -44,10 +45,11 @@ import {
 import {
   KEY_SETTINGS,
   KEY_SETTINGS_LAST_PUSHED,
+  KEY_ACCOUNT_SWITCH,
   KEY_SYNC_STATUS,
 } from "@/lib/storage/keys";
-import { writeLocalStorage } from "@/lib/storage/writeLocalStorage";
-import { storedOwner } from "@/lib/sync/deviceOwner";
+import { stopRemindersHere } from "@/lib/push/subscribe";
+import { storedOwner, switchUnderWay, type SwitchUnderWay } from "@/lib/sync/deviceOwner";
 
 /** Zero SyncStatus cursors for a freshly-switched user. */
 function freshSyncStatus(ownerUserId: string): SyncStatus {
@@ -81,7 +83,7 @@ function wipeUserLocalStorage(): void {
       // We keep: superuser, superuser:flags:v1, last-seen-version:v1,
       //   storage-persist-requested:v1, session-active, offline-downloaded-at,
       //   offline-manifest:v1, pokedex-sort:v1, client-salt:v1, card-revealed,
-      //   qa-seed-active, user-archive:*.
+      //   qa-seed-active, user-archive:*, account-switch:v1.
       if (
         k !== null &&
         k.startsWith("poke-memory:") &&
@@ -95,7 +97,8 @@ function wipeUserLocalStorage(): void {
         !k.startsWith("poke-memory:client-salt") &&
         !k.startsWith("poke-memory:card-revealed") &&
         !k.startsWith("poke-memory:qa-seed-active") &&
-        !k.startsWith("poke-memory:user-archive")
+        !k.startsWith("poke-memory:user-archive") &&
+        k !== KEY_ACCOUNT_SWITCH
       ) {
         keys.push(k);
       }
@@ -121,6 +124,12 @@ export function whenNoSwitch<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
+function mark(state: SwitchUnderWay | null): void {
+  const ls = window.localStorage;
+  if (state === null) ls.removeItem(KEY_ACCOUNT_SWITCH);
+  else ls.setItem(KEY_ACCOUNT_SWITCH, JSON.stringify(state));
+}
+
 /**
  * Returns true once local storage is in the correct state for `incomingUserId`
  * to merge from cloud. Returns false, with nothing cleared from localStorage and
@@ -129,8 +138,28 @@ export function whenNoSwitch<T>(task: () => Promise<T>): Promise<T> {
  * of them, and grades not yet pushed exist nowhere else.
  */
 export async function guardAccountSwitch(incomingUserId: string): Promise<boolean> {
+  // Already theirs: never wait for another tab.
+  if (switchUnderWay() === null && storedOwner() === incomingUserId) return true;
+  return guarded(() => switchTo(incomingUserId));
+}
+
+/**
+ * Finishes a switch that was cut off, when nobody is signed in to do it. Returns
+ * whether the device is whole.
+ */
+export async function finishAccountSwitch(): Promise<boolean> {
+  return guarded(async () => {
+    const cut = switchUnderWay();
+    if (cut?.archived) return switchTo(cut.to);
+    // Nothing had been cleared yet: the device is still the previous account's.
+    mark(null);
+    return true;
+  });
+}
+
+async function guarded(task: () => Promise<boolean>): Promise<boolean> {
   try {
-    return await whenNoSwitch(() => switchTo(incomingUserId));
+    return await whenNoSwitch(task);
   } catch (e) {
     console.warn("[guardAccountSwitch] the switch failed:", e);
     return false;
@@ -138,35 +167,47 @@ export async function guardAccountSwitch(incomingUserId: string): Promise<boolea
 }
 
 async function switchTo(incomingUserId: string): Promise<boolean> {
-  const ownerUserId = storedOwner();
+  const resuming = switchUnderWay()?.archived === true;
 
-  // Guest path: no archive/clear needed. Recorded now, not when the first pull ends:
-  // if that fails, the next account must not take this one's cards for a guest's.
-  if (ownerUserId === null) {
-    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: incomingUserId, claimPending: true });
-    return true;
+  if (!resuming) {
+    const ownerUserId = storedOwner();
+    // Guest path: no archive/clear needed. Recorded now, not when the first pull ends:
+    // if that fails, the next account must not take this one's cards for a guest's.
+    if (ownerUserId === null || ownerUserId === incomingUserId) {
+      mark(null);
+      if (ownerUserId === null) {
+        saveSyncStatus({ ...loadSyncStatus(), ownerUserId: incomingUserId, claimPending: true });
+      }
+      return true;
+    }
+
+    // Different user: archive → clear → fresh SyncStatus → restore. From here on no
+    // other page saves (deviceOwner.ts), so nothing lands after the archive is made.
+    mark({ to: incomingUserId, archived: false });
+    if (!(await archiveUserData(ownerUserId).catch(() => false))) {
+      mark(null);
+      return false;
+    }
   }
+  mark({ to: incomingUserId, archived: true });
 
-  // Same user: no-op.
-  if (ownerUserId === incomingUserId) return true;
-
-  // Different user: archive → clear → fresh SyncStatus → restore.
-  if (!(await archiveUserData(ownerUserId))) return false;
-
-  // Clear the IDB pending-grade queue BEFORE wiping localStorage. A Background
-  // Sync event fired in the await gap between wipeUserLocalStorage (which removes
-  // the LS queue) and clearIdbPendingQueue could read the IDB copy and POST A's
-  // grades under B's session cookie. Clearing IDB first closes that window. (#1712)
-  if (!(await clearIdbPendingQueue())) return false;
-
-  // Delete the IDB-primary review session and grade log. Without this the
+  // Delete the pending-grade queue's IndexedDB copy (the service worker reads it),
+  // and the IDB-primary review session and grade log. Without this the
   // incoming user inherits the outgoing user's session (loadSession is
   // IDB-first; the LS wipe below cannot reach IDB), and callback-complete
   // pushes it into their cloud account on an empty-cloud first sign-in -
   // the #1712 cross-account blending class. Runs after archiveUserData (the
   // snapshot is already taken) and before restoreUserData (so a restored
   // archive is not wiped). (#1850)
-  if (!(await clearIdbUserData())) return false;
+  if (!(await clearIdbPendingQueue()) || !(await clearIdbUserData())) {
+    // The first time, everything but the queue's copy is still in place. After a cut
+    // it may not be, so leave the mark: nothing is saved until a load finishes this.
+    if (!resuming) mark(null);
+    return false;
+  }
+
+  // The outgoing account's session may be long gone, so only this browser's half.
+  await stopRemindersHere();
 
   // Wipe per-user LS keys including settings:* (clearLocalProgress spares them).
   wipeUserLocalStorage();
@@ -182,20 +223,16 @@ async function switchTo(incomingUserId: string): Promise<boolean> {
     // Best-effort.
   }
 
-  // From here every other page knows the device is no longer theirs and stops
-  // saving (deviceOwner.ts). One may have saved after the first clear: clear again.
-  const fresh = freshSyncStatus(incomingUserId);
-  writeLocalStorage(KEY_SYNC_STATUS, fresh);
-  await clearIdbPendingQueue();
-  await clearIdbUserData();
-
   // Restore incoming user's archive (no-op if no archive exists), with its cursors,
   // so pullAndMerge starts from where this user left off on this device.
-  await restoreUserData(incomingUserId);
-  if (storedOwner() !== incomingUserId) {
-    // An archive that names no owner, or another: its cursors cannot be trusted.
-    window.localStorage.removeItem(KEY_SYNC_STATUS);
-    writeLocalStorage(KEY_SYNC_STATUS, fresh);
-  }
+  const fresh = JSON.stringify(freshSyncStatus(incomingUserId));
+  window.localStorage.setItem(KEY_SYNC_STATUS, fresh);
+  const restored = await restoreUserData(incomingUserId);
+  // An archive that names no owner, or another: its cursors cannot be trusted.
+  if (storedOwner() !== incomingUserId) window.localStorage.setItem(KEY_SYNC_STATUS, fresh);
+
+  // Done. Only now may the archive go: a load that resumed would need it again.
+  mark(null);
+  if (restored) await dropArchive(incomingUserId);
   return true;
 }

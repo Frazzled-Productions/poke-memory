@@ -24,6 +24,7 @@ import { FunnelTracker } from "@/components/analytics/FunnelTracker";
 import { IdbMigration } from "@/components/IdbMigration";
 import { PwaInstallNudge } from "@/components/onboarding/PwaInstallNudge";
 import { MachineTranslationBanner } from "@/components/i18n/MachineTranslationBanner";
+import { AccountSwitchErrorBanner } from "@/components/auth/AccountSwitchErrorBanner";
 import { ProfileStatusBar } from "@/components/profile/ProfileStatusBar";
 import { ServiceWorkerProvider } from "@/components/pwa/ServiceWorkerProvider";
 import { StoragePersistenceRequester } from "@/components/pwa/StoragePersistenceRequester";
@@ -198,6 +199,7 @@ export default function RootLayout({
                         Rendered below the nav so it appears above all page content.
                       */}
                       <MachineTranslationBanner />
+                      <AccountSwitchErrorBanner />
                       <Suspense fallback={null}>
                         <SyncOnVisible />
                       </Suspense>

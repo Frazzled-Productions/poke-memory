@@ -57,7 +57,7 @@ import { AuthProvider, useAuth } from "@/lib/auth/AuthContext";
 import { MOCK_USER } from "@/lib/auth/mockAuth";
 
 function AuthConsumer() {
-  const { user, loading, db } = useAuth();
+  const { user, loading, db, accountSwitchFailed } = useAuth();
   return (
     <div>
       <span data-testid="loading">{String(loading)}</span>
@@ -65,6 +65,7 @@ function AuthConsumer() {
       <span data-testid="providers">{user ? user.identities.map((i) => i.provider).join(",") : ""}</span>
       <span data-testid="username">{user?.user_metadata.username ?? ""}</span>
       <span data-testid="db">{db ? "present" : "null"}</span>
+      <span data-testid="switch-failed">{String(accountSwitchFailed)}</span>
     </div>
   );
 }
@@ -103,6 +104,7 @@ describe("AuthProvider", () => {
 
     await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
     expect(screen.getByTestId("user").textContent).toBe("null");
+    expect(screen.getByTestId("switch-failed").textContent).toBe("false");
     expect(mockListAccounts).not.toHaveBeenCalled();
   });
 
@@ -167,6 +169,7 @@ describe("AuthProvider", () => {
     renderWithProvider();
     expect(screen.getByTestId("user").textContent).toBe(MOCK_USER.id);
     expect(screen.getByTestId("loading").textContent).toBe("false");
+    expect(screen.getByTestId("switch-failed").textContent).toBe("false");
     expect(mockUseSessionCalls).not.toHaveBeenCalled();
   });
 });

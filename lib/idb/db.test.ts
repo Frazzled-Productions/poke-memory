@@ -610,14 +610,98 @@ describe("idbTryGet and idbTryDelete", () => {
     expect(await idbTryGet("b")).toEqual({ status: "ok", value: null });
   });
 
-  it("has nothing to read or delete when the database cannot be opened twice running", async () => {
+  it("neither reads nor claims to have deleted when the database cannot be opened twice running", async () => {
     const { idbTryDelete, idbTryGet } = await import("./db");
     const open = vi.spyOn(globalThis.indexedDB, "open");
     open.mockImplementationOnce(fail).mockImplementationOnce(fail);
     expect(await idbTryGet("k")).toEqual({ status: "unavailable" });
     open.mockImplementationOnce(fail).mockImplementationOnce(fail);
-    expect(await idbTryDelete(["k"])).toBe(true);
+    // The data may still be there. Only a browser with no IndexedDB has none.
+    expect(await idbTryDelete(["k"])).toBe(false);
     open.mockImplementationOnce(fail);
     expect((await idbTryGet("k")).status).toBe("ok");
+  });
+});
+
+describe("a failure on one key", () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    await deleteIdbDatabase();
+    stubWindow();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    const { __resetForTests } = await import("./db");
+    await __resetForTests();
+    vi.unstubAllGlobals();
+  });
+
+  it("turns off that key only, until it is reconnected", async () => {
+    const { idbSet, idbGet, idbReconnect, idbTurnOff, isIdbAvailable } = await import("./db");
+    await idbSet("log", "1");
+    await idbSet("session", "2");
+    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementationOnce(() => {
+      throw new DOMException("once", "UnknownError");
+    });
+    expect(await idbGet("log")).toBeNull();
+    expect([isIdbAvailable("log"), isIdbAvailable("session"), isIdbAvailable()]).toEqual([false, true, false]);
+    expect(await idbGet("log")).toBeNull();
+    expect(await idbGet("session")).toBe("2");
+
+    idbReconnect("log");
+    expect(await idbGet("log")).toBe("1");
+    idbTurnOff("session");
+    expect(await idbGet("session")).toBeNull();
+  });
+});
+
+describe("idbTrySet", () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    await deleteIdbDatabase();
+    stubWindow();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    const { __resetForTests } = await import("./db");
+    await __resetForTests();
+    vi.unstubAllGlobals();
+  });
+
+  const breakOpen = () =>
+    vi.spyOn(globalThis.indexedDB, "open").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+
+  it("leaves IndexedDB on and the old value in place when the write is refused", async () => {
+    const { idbTrySet, idbGet, isIdbAvailable } = await import("./db");
+    expect(await idbTrySet("k", "old")).toBe("ok");
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    expect(await idbTrySet("k", "new")).toBe("failed");
+    expect(isIdbAvailable()).toBe(true);
+    expect(await idbGet("k")).toBe("old");
+  });
+
+  it("leaves IndexedDB on when a database that was working cannot be reopened once", async () => {
+    const { idbTrySet, isIdbAvailable } = await import("./db");
+    const spy = breakOpen();
+    expect(await idbTrySet("k", "new")).toBe("failed");
+    expect(isIdbAvailable()).toBe(true);
+    spy.mockRestore();
+    expect(await idbTrySet("k", "new")).toBe("ok");
+  });
+
+  it("says unavailable when IndexedDB was off and still cannot be opened", async () => {
+    const { idbTrySet, idbGet, isIdbAvailable } = await import("./db");
+    breakOpen();
+    await idbGet("k");
+    expect(isIdbAvailable()).toBe(false);
+    expect(await idbTrySet("k", "new")).toBe("unavailable");
   });
 });

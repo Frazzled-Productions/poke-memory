@@ -4,9 +4,9 @@ import { createDataClient, type DataClient } from "@/lib/db/client";
 import { isMockAuthEnabled, createMockClient, MOCK_USER } from "@/lib/auth/mockAuth";
 import { authClient } from "@/lib/auth/client";
 import { toAppUser, type AppUser } from "@/lib/auth/types";
-import { guardAccountSwitch, whenNoSwitch } from "@/lib/sync/guardAccountSwitch";
-import { getPageOwner, pageIsStale, setPageOwner, storedOwner } from "@/lib/sync/deviceOwner";
-import { KEY_SYNC_STATUS } from "@/lib/storage/keys";
+import { finishAccountSwitch, guardAccountSwitch, whenNoSwitch } from "@/lib/sync/guardAccountSwitch";
+import { getPageOwner, pageIsStale, setPageOwner, storedOwner, switchUnderWay } from "@/lib/sync/deviceOwner";
+import { KEY_ACCOUNT_SWITCH, KEY_SYNC_STATUS } from "@/lib/storage/keys";
 
 type AuthContextValue = {
   user: AppUser | null;
@@ -16,6 +16,11 @@ type AuthContextValue = {
    * through it to POST /api/db, scoped to the session user on the server.
    */
   db: DataClient | null;
+  /**
+   * True when an account switch could not archive or clear the previous
+   * account's local storage on this browser (#2477).
+   */
+  accountSwitchFailed: boolean;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -30,14 +35,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // no loading flicker - there is no session round-trip to wait on.
   const [user, setUser] = useState<AppUser | null>(mockEnabled ? MOCK_USER : null);
   const [loading, setLoading] = useState(!mockEnabled);
+  const [accountSwitchFailed, setAccountSwitchFailed] = useState(false);
 
-  const onSession = useCallback((next: AppUser | null) => {
+  const onSession = useCallback((next: AppUser | null, switchFailed = false) => {
     setUser(next);
+    setAccountSwitchFailed(switchFailed);
     setLoading(false);
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, db }}>
+    <AuthContext.Provider value={{ user, loading, db, accountSwitchFailed }}>
       {/* The mock seam is fully synchronous: the fake user is already in state. */}
       {!mockEnabled && <SessionSync onSession={onSession} />}
       {children}
@@ -55,7 +62,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
  * what is on screen, and in memory, was built from the other account's cards. If
  * it cannot be cleared, nobody is signed in here, and the next load tries again.
  */
-function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void }) {
+function SessionSync({
+  onSession,
+}: {
+  onSession: (user: AppUser | null, switchFailed?: boolean) => void;
+}) {
   const { data, isPending } = authClient.useSession();
   const sessionUser = data?.user ?? null;
   const latest = useRef(sessionUser);
@@ -63,17 +74,23 @@ function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void 
     latest.current = sessionUser;
   });
   const userId = sessionUser?.id ?? null;
-  // Before any child reads or saves: whose data this page is built from.
-  useState(() => {
-    if (typeof window !== "undefined") setPageOwner(storedOwner());
+  // Before any child reads or saves: whose data this page is built from, and
+  // whether from a device that a switch, perhaps one cut off, has left half empty.
+  const [builtHalfway] = useState(() => {
+    if (typeof window === "undefined") return false;
+    setPageOwner(storedOwner());
+    return switchUnderWay() !== null;
   });
 
   // Another tab has switched the device to someone else: start again from their data.
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key !== KEY_SYNC_STATUS || !pageIsStale()) return;
-      // Not before the switch has finished restoring what this page would load.
-      void whenNoSwitch(async () => window.location.reload());
+      if ((e.key !== KEY_SYNC_STATUS && e.key !== KEY_ACCOUNT_SWITCH) || !pageIsStale()) return;
+      // Not before the switch has finished restoring what this page would load, and
+      // not at all if it could not be made.
+      void whenNoSwitch(async () => {
+        if (pageIsStale()) window.location.reload();
+      });
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
@@ -82,11 +99,21 @@ function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void 
   useEffect(() => {
     if (isPending) return;
     const current = latest.current;
-    if (!current) {
-      onSession(null);
-      return;
-    }
     let cancelled = false;
+    if (!current) {
+      if (!builtHalfway) {
+        onSession(null);
+        return;
+      }
+      void finishAccountSwitch().then((whole) => {
+        if (cancelled) return;
+        if (whole) window.location.reload();
+        else onSession(null, true);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     authClient
       .listAccounts()
       .then(({ data: accounts }) => accounts ?? [])
@@ -96,11 +123,11 @@ function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void 
         const ready = await guardAccountSwitch(current.id);
         if (cancelled) return;
         if (!ready) {
-          onSession(null);
+          onSession(null, true);
           return;
         }
         const pageOwner = getPageOwner();
-        if (pageOwner !== null && pageOwner !== current.id) {
+        if (builtHalfway || (pageOwner !== null && pageOwner !== current.id)) {
           window.location.reload();
           return;
         }
@@ -110,7 +137,7 @@ function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void 
     return () => {
       cancelled = true;
     };
-  }, [isPending, userId, onSession]);
+  }, [isPending, userId, onSession, builtHalfway]);
 
   return null;
 }
