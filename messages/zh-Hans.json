@@ -43,6 +43,7 @@
     "connectedProvidersAriaLabel": "已连接的登录方式",
     "providerConnectedAriaLabel": "{provider} 已连接",
     "checkingSyncStatusAriaLabel": "正在检查同步状态",
+    "accountSwitchFailed": "无法清除本地存储，因此无法在此浏览器上切换账号。请重试，或在浏览器设置中清除网站数据。",
     "signInSheet": {
       "heading": "保护你的学习进度",
       "body": "登录一次，即可在所有设备上备份数据。免费，无垃圾邮件。",

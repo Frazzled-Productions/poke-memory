@@ -43,6 +43,7 @@
     "connectedProvidersAriaLabel": "連携済みプロバイダー",
     "providerConnectedAriaLabel": "{provider} 連携済み",
     "checkingSyncStatusAriaLabel": "同期状態を確認中",
+    "accountSwitchFailed": "ローカルストレージを消去できなかったため、このブラウザでアカウントを切り替えられませんでした。もう一度お試しいただくか、ブラウザの設定からサイトデータを消去してください。",
     "signInSheet": {
       "heading": "進捗データを安全に保存しよう",
       "body": "一度サインインするだけで、すべてのデバイスにデータをバックアップできます。無料・スパムなし。",

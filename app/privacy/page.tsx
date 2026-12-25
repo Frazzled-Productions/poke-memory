@@ -35,7 +35,7 @@ export default async function PrivacyPage() {
       <header className="mb-8">
         <h1 className="text-2xl font-bold tracking-tight">Privacy Notice</h1>
         <p className={`mt-2 ${mutedText}`}>
-          Last updated: 20 November 2026
+          Last updated: 25 December 2026
         </p>
       </header>
 
@@ -217,7 +217,8 @@ export default async function PrivacyPage() {
             streak reminder toggle, an additional late-day reminder if you
             have not yet reviewed that day. You will never receive more than
             two notifications in a day. The subscription is deleted as soon as
-            you turn the daily reminder toggle off, when you delete your
+            you turn the daily reminder toggle off, when you sign out on that
+            device, when you delete your
             account, when your browser or operating system invalidates the
             endpoint, or when your account has 10 subscribed devices and you
             subscribe another one, which replaces the least recently

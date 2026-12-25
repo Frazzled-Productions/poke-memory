@@ -16,6 +16,11 @@ type AuthContextValue = {
    * through it to POST /api/db, scoped to the session user on the server.
    */
   db: DataClient | null;
+  /**
+   * True when an account switch could not archive or clear the previous
+   * account's local storage on this browser (#2477).
+   */
+  accountSwitchFailed: boolean;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -30,14 +35,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // no loading flicker - there is no session round-trip to wait on.
   const [user, setUser] = useState<AppUser | null>(mockEnabled ? MOCK_USER : null);
   const [loading, setLoading] = useState(!mockEnabled);
+  const [accountSwitchFailed, setAccountSwitchFailed] = useState(false);
 
-  const onSession = useCallback((next: AppUser | null) => {
+  const onSession = useCallback((next: AppUser | null, switchFailed = false) => {
     setUser(next);
+    setAccountSwitchFailed(switchFailed);
     setLoading(false);
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, db }}>
+    <AuthContext.Provider value={{ user, loading, db, accountSwitchFailed }}>
       {/* The mock seam is fully synchronous: the fake user is already in state. */}
       {!mockEnabled && <SessionSync onSession={onSession} />}
       {children}
@@ -55,7 +62,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
  * what is on screen, and in memory, was built from the other account's cards. If
  * it cannot be cleared, nobody is signed in here, and the next load tries again.
  */
-function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void }) {
+function SessionSync({
+  onSession,
+}: {
+  onSession: (user: AppUser | null, switchFailed?: boolean) => void;
+}) {
   const { data, isPending } = authClient.useSession();
   const sessionUser = data?.user ?? null;
   const latest = useRef(sessionUser);
@@ -97,7 +108,7 @@ function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void 
       void finishAccountSwitch().then((whole) => {
         if (cancelled) return;
         if (whole) window.location.reload();
-        else onSession(null);
+        else onSession(null, true);
       });
       return () => {
         cancelled = true;
@@ -112,7 +123,7 @@ function SessionSync({ onSession }: { onSession: (user: AppUser | null) => void 
         const ready = await guardAccountSwitch(current.id);
         if (cancelled) return;
         if (!ready) {
-          onSession(null);
+          onSession(null, true);
           return;
         }
         const pageOwner = getPageOwner();

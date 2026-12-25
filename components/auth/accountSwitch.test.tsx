@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { useEffect, useSyncExternalStore } from "react";
 import { AuthProvider, useAuth } from "@/lib/auth/AuthContext";
+import { AccountSwitchErrorBanner } from "@/components/auth/AccountSwitchErrorBanner";
+import { renderWithIntl, screen } from "@/components/test-utils/renderWithIntl";
 import { __resetForTests, idbDelete, idbGet, idbSet } from "@/lib/idb/db";
 import { clearLocalProgress } from "@/lib/storage/reset";
 import { SEED_POKEMON } from "@/lib/pokemon/seed";
@@ -604,5 +606,103 @@ describe("no switch", () => {
     await waitFor(() => expect(seen).toEqual([{ user: "ann", reps: [7], queue: "[1]" }]));
     expect(reload).not.toHaveBeenCalled();
     expect(await idbGet(KEY_GRADE_LOG)).toBeNull();
+  });
+});
+
+describe("failed account-switch notice (#2477)", () => {
+  const APPROVED_NOTICE =
+    "Could not switch accounts on this browser because local storage could not be cleared. Try again, or clear site data in your browser settings.";
+
+  const loadWithBanner = () =>
+    renderWithIntl(
+      <AuthProvider>
+        <AccountSwitchErrorBanner />
+        <App />
+      </AuthProvider>,
+      { locale: "en" },
+    );
+
+  it("shows the approved notice when the previous account's cards cannot be cleared", async () => {
+    vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementation(() => {
+      throw new DOMException("no", "UnknownError");
+    });
+    session.signIn("bob");
+    loadWithBanner();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(APPROVED_NOTICE);
+    expect(seen).toEqual([]);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("shows the approved notice when the previous account's data cannot be archived", async () => {
+    await __resetForTests();
+    vi.spyOn(indexedDB, "open").mockImplementation(() => {
+      throw new DOMException("no", "UnknownError");
+    });
+    session.signIn("bob");
+    loadWithBanner();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(APPROVED_NOTICE);
+    expect(seen).toEqual([]);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("shows the approved notice when a cut-off archived switch fails to clear on reload", async () => {
+    localStorage.setItem("poke-memory:account-switch:v1", '{"to":"bob","archived":true}');
+    vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementation(() => {
+      throw new DOMException("no", "UnknownError");
+    });
+    session.signOut();
+    loadWithBanner();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(APPROVED_NOTICE);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("stays hidden when the switch succeeds, or for the same account, a guest, or signed out", async () => {
+    session.signIn("ann");
+    loadWithBanner();
+    await waitFor(() => expect(seen).toHaveLength(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    cleanup();
+    await __resetForTests();
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: null });
+    session.signIn("bob");
+    loadWithBanner();
+    await waitFor(() => expect(seen).toHaveLength(2));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    cleanup();
+    await __resetForTests();
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: "ann" });
+    session.signOut();
+    loadWithBanner();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    cleanup();
+    await __resetForTests();
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: "ann" });
+    session.signIn("bob");
+    loadWithBanner();
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("clears the notice if the session later returns to the device owner or signs out", async () => {
+    const refuse = vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementation(() => {
+      throw new DOMException("no", "UnknownError");
+    });
+    session.signIn("bob");
+    loadWithBanner();
+    await screen.findByRole("alert");
+
+    refuse.mockRestore();
+    act(() => session.signOut());
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 });
