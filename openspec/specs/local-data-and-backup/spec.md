@@ -187,14 +187,19 @@ Evidence: `app/layout.tsx:256`; `components/pwa/StoragePersistenceRequester.tsx:
 
 `clearLocalProgress` SHALL remove every localStorage key starting `poke-memory:` except those starting
 `poke-memory:settings:` or `poke-memory:user-archive:`, and SHALL delete the IndexedDB review session,
-grade log, migration flag and pending-grade queue. A localStorage error SHALL NOT stop the IndexedDB
-deletes. It SHALL then dispatch same-tab `storage` events for the session and grade-log keys. It does
-not touch the cloud or the `offline-pack` store.
+grade log, migration flag and pending-grade queue. A localStorage error SHALL NOT stop those deletes. It
+SHALL then dispatch same-tab `storage` events. When someone signed in resets, it SHALL keep the recorded
+owner. It does not touch the cloud or `offline-pack`.
 
 #### Scenario: Shared device
 
 - **WHEN** a reset runs and another account's archive is on the device
 - **THEN** that archive remains
+
+#### Scenario: Who owns what comes next
+
+- **WHEN** a signed-in user resets, or a pull applies their reset from another device
+- **THEN** the device is still theirs; after a guest's reset it is nobody's
 
 #### Scenario: Device-level keys go too
 
@@ -311,11 +316,10 @@ Evidence: planned `lib/auth/actions.ts`; `components/auth/AuthButton.tsx:61`;
 
 ### Requirement: A confirmed account switch archives, clears and restores (baseline)
 
-`guardAccountSwitch` SHALL do nothing when no owner is recorded or the incoming user is the owner, so a
-guest who signs in keeps local data. For a different user it SHALL, in order: archive the outgoing user;
-delete the IndexedDB pending queue, session and grade log; wipe per-user localStorage keys, including
-settings; restore any archive of the incoming user; and write a fresh sync status when the restored one
-does not belong to them. Device-level keys listed in the wipe SHALL stay.
+`guardAccountSwitch` SHALL clear nothing when no owner is recorded or the incoming user is the owner. For a
+different user it SHALL, in order: archive the outgoing user; delete the IndexedDB pending queue, session
+and grade log; wipe per-user localStorage keys, including settings; write a fresh sync status; and restore
+any archive of the incoming user. Reads and deletes get two tries. Device-level keys SHALL stay.
 
 #### Scenario: Guest then sign-in
 
@@ -327,49 +331,55 @@ does not belong to them. Device-level keys listed in the wipe SHALL stay.
 - **WHEN** user B signs in over user A's local data
 - **THEN** A's data is in A's archive and the IndexedDB session and grade log are gone before B's archive is restored
 
+#### Scenario: One read or delete fails
+
+- **WHEN** a single IndexedDB read or delete fails during the switch
+- **THEN** A's cards are still archived and still deleted
+
 Evidence: `lib/sync/guardAccountSwitch.ts:66-102`, `:109-174`; `lib/storage/userArchive.ts:199-201`,
 `:225-238`; `lib/storage/userArchive.test.ts:265`, `:274-292`.
 
 ### Requirement: The archive is one localStorage value per user (baseline)
 
-`archiveUserData` SHALL write one JSON blob (`v: 1`, `ls`, `idb`) under
-`poke-memory:user-archive:<userId>`, holding the listed per-user localStorage keys, MT-banner and
-held-grade keys found by prefix, and the IndexedDB session, grade log and pending queue, omitting absent
-keys. Derived cache keys (`has-mastered:v2` and the per-locale counts) are archived and restored, though
-the file header says they are cleared. A failure SHALL be logged and SHALL NOT stop the switch.
+`archiveUserData` SHALL write one JSON blob (`v: 1`, `ls`, `idb`) under `poke-memory:user-archive:<userId>`,
+holding the per-user localStorage keys, MT-banner and held-grade keys, and the IndexedDB session, grade log
+and pending queue. When localStorage refuses it, it SHALL go to IndexedDB under the same key. It SHALL
+report failure when a value cannot be read or the blob fits nowhere. Erasing an account SHALL delete it.
 
 #### Scenario: Quota error
 
 - **WHEN** the archive does not fit in localStorage
-- **THEN** a warning is logged and the switch carries on with no archive written
+- **THEN** it is written to IndexedDB and any older one in localStorage is removed
 
 #### Scenario: Two devices
 
 - **WHEN** a user archived on one device signs in on another
 - **THEN** that archive is not available there, because it exists only on the first device
 
-Known limits: #2208 (a failed archive) and #2214 (size).
-
 Evidence: `lib/storage/keys.ts:263-268`; `lib/storage/userArchive.ts:19-22`, `:52-72`, `:90-132`;
 `lib/storage/userArchive.test.ts:92-167`.
 
 ### Requirement: Restoring an archive consumes it (baseline)
 
-`restoreUserData` SHALL do nothing when the user has no archive, and SHALL log and ignore a blob that is
-not an object or has the wrong `v`. Otherwise it SHALL write each `ls` key, skipping any that fails,
-write the `idb` keys, remove the archive, and dispatch `storage` events for the session and grade log.
+`restoreUserData` SHALL look in localStorage, then IndexedDB, do nothing with no archive, and log and ignore
+a blob that is not an object or has the wrong `v`. Otherwise it SHALL write each key, putting a session or
+grade log IndexedDB refuses in localStorage, dispatch `storage` events for the session and grade log, and
+remove the archive only when every key was written.
 
 #### Scenario: Returning user
 
 - **WHEN** a user with an archive signs back in
 - **THEN** their keys are restored, the archive is gone and subscribers are told
 
+#### Scenario: A key does not fit
+
+- **WHEN** one key cannot be written
+- **THEN** the others are restored and the archive stays
+
 #### Scenario: Wrong version tag
 
 - **WHEN** the blob's `v` is not 1
 - **THEN** a warning is logged and the blob stays where it is
-
-Known limit: #2208 (the archive is removed even when a key was skipped).
 
 Evidence: `lib/storage/userArchive.ts:145-192`; `lib/storage/userArchive.test.ts:183-253`.
 

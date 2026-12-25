@@ -520,15 +520,20 @@ Source: `lib/sync/useSyncOnUnload.ts:59`, `lib/sync/useSyncOnUnload.ts:69`, `lib
 ### Requirement: Sync route (baseline)
 
 `POST /api/sync` SHALL check the body before auth: invalid JSON or non-array `cards` answers 400. No
-session answers 401. An empty `cards` array answers 200 with no card write. Rows SHALL go through the
+session answers 401. A payload or row naming another user answers 403. An empty `cards` array answers 200 with no card write. Rows SHALL go through the
 scope helper with `user_id` from the session, `locale` defaulting to `"en"`, no `updated_at`, and no
 `seen_in_pasture` when absent or null. Cards SHALL go in batches of 200, each one D1 batch tried up to 3
-times 100 ms apart. Per-row reporting after the fallback is wrong today (#2206).
+times 100 ms apart. (#2206)
 
 #### Scenario: Not signed in
 
 - **WHEN** a valid body arrives with no session
 - **THEN** the route answers 401 and writes nothing
+
+#### Scenario: The first account's queue under the second account's cookie
+
+- **WHEN** a beacon or the service worker's stored queue names user A and the session is B's
+- **THEN** the route answers 403 `wrong_user` and writes nothing
 
 #### Scenario: One transient failure
 
@@ -757,7 +762,7 @@ Source (planned): `db/d1/migrations/0001_schema.sql`, `lib/db/errors.ts`, `lib/s
 repeat within 5 seconds, delete the user's `card_reviews`, `grade_log` and `streak_days` rows, and
 stamp `last_reset_at` and `updated_at`, keeping the settings. `resetAllProgressEverywhere` SHALL clear
 local only after it succeeds. A pull seeing a newer `last_reset_at` (or a null cursor) SHALL clear
-local before merging. Two scenarios look like bugs (#2231, #2334).
+local before merging. Either way the owner stays. Two scenarios look like bugs (#2231, #2334).
 
 #### Scenario: Cloud reset fails
 
@@ -829,25 +834,31 @@ Source (planned): `lib/sync/deleteAccount.ts:41`, `lib/sync/deleteAccount.ts:77`
 
 ### Requirement: Switching account on a device (baseline)
 
-Before the sign-in pull, `guardAccountSwitch` SHALL compare `ownerUserId` with the incoming user. Null
-or equal does nothing. On a different user it SHALL archive the outgoing state, clear its local data
-(settings included, device-level keys and archives kept), restore the incoming user's archive, and stamp
-fresh cursors unless the archive restored that owner. Open item held in ops #417.
+Before the app is given the new user, `guardAccountSwitch` SHALL compare `ownerUserId` with them. Equal does
+nothing; null records them as owner. On a different user it SHALL archive the outgoing state, clear its
+local data (settings included, device-level keys and archives kept), stamp fresh cursors, and restore the
+incoming user's archive with its cursors. If archiving or clearing fails, no pull or push SHALL run.
+Open item held in ops #417.
 
 #### Scenario: Guest signs in
 
 - **WHEN** `ownerUserId` is null
-- **THEN** the guard does nothing and the sign-in callback stamps the owner
+- **THEN** the guard clears nothing and records them as owner, with the claim pending
 
 #### Scenario: Returning user on a shared device
 
 - **WHEN** user A signs in after user B, and A has an archive
 - **THEN** B is archived, A's data and cursors are restored, and the pull continues from them
 
+#### Scenario: Grades of the previous user still queued
+
+- **WHEN** user B signs in while user A's grades wait in the pending queue
+- **THEN** they are archived with A and never pushed as B
+
 #### Scenario: Archive fails
 
 - **WHEN** `archiveUserData` fails
-- **THEN** a warning is logged and the switch continues (#2208)
+- **THEN** a warning is logged, nothing is cleared, and nothing is pulled or pushed for the new user
 
 Source: `lib/sync/guardAccountSwitch.ts:66`, `lib/sync/guardAccountSwitch.ts:109`, `lib/sync/guardAccountSwitch.ts:114`, `lib/sync/guardAccountSwitch.ts:120`, `lib/sync/guardAccountSwitch.ts:130`, `lib/sync/guardAccountSwitch.ts:139`, `lib/sync/guardAccountSwitch.ts:171`, `lib/storage/userArchive.ts:90`, `lib/storage/userArchive.ts:145`, `lib/sync/guardAccountSwitch.test.ts:135`, `lib/sync/guardAccountSwitch.test.ts:214`, `lib/sync/integration/account-switch.test.ts`.
 
@@ -930,3 +941,27 @@ the move hold PostgREST text, and D1 returns ISO 8601 with milliseconds and `Z`.
 
 Source (planned): `lib/sync/pullAndMerge.ts:174`, `lib/sync/pullAndMerge.ts:624`,
 `lib/sync/pullAndMerge.test.ts:741`.
+
+### Requirement: A page stops saving and sending once the device is another account's
+
+A page SHALL remember whose data it was built from. Once the recorded owner is a different account, its
+saves and deletes through the storage helpers and its cloud requests SHALL do nothing, and it SHALL reload.
+Queued grades SHALL name their owner when sent, so the server can refuse them.
+
+#### Scenario: Practice left open in another tab
+
+- **WHEN** user A has unsent grades in an open Practice tab and user B signs in in a second tab
+- **THEN** A's tab reloads without sending or storing them, and they stay in A's archive
+
+#### Scenario: A pull under way
+
+- **WHEN** A's pull is waiting for the cloud while another tab switches to B
+- **THEN** it saves nothing and leaves B as owner
+
+#### Scenario: Before the switch is recorded
+
+- **WHEN** A's tab sends its queue after B's session has begun but before the owner has changed
+- **THEN** the server refuses it
+
+Source (planned): `lib/sync/deviceOwner.ts`, `lib/sync/useSyncOnUnload.ts`, `app/api/sync/route.ts`; tests
+`components/auth/accountSwitch.test.tsx`, `e2e/auth-real.spec.ts`.
