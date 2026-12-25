@@ -6,6 +6,19 @@ All notable user-facing changes to poke-memory. Format loosely based on [Keep a 
 
 <!-- Add changelog entries to changelog.d/unreleased/ - see changelog.d/README.md -->
 
+## [0.12.3] - 2026-12-25
+
+### Fixed
+
+- Choosing which progress to keep at sign-in, or restoring from the cloud or a backup, no longer changes this device's active language or visit count.
+- A restore that runs out of storage space now leaves everything as it was and tells you, instead of changing only your settings.
+- Keeping or restoring your cloud progress brings back every learning language straight away.
+- A backup file with two copies of the same card is refused.
+- Show a clear notice when switching accounts on a browser fails because local storage could not be cleared.
+- Update the privacy notice to mention that Web Push reminder subscriptions are also deleted when you sign out on that device.
+- Signing out now stops review reminders on that browser. Turn them on again in Settings after signing back in.
+- Switching accounts on a shared device no longer risks unsent reviews if the page closes partway.
+
 ## [0.12.2] - 2026-12-25
 
 ### Fixed
@@ -1958,7 +1971,8 @@ All notable user-facing changes to poke-memory. Format loosely based on [Keep a 
 - **Planner scope warning + `/split`** - when a plan touches too many files or surfaces, the planner appends a scope warning and a suggested split. Commenting `/split` creates the proposed child issues as native GitHub sub-issues of the parent, inheriting its priority label.
 - **Standalone `auto-review.yml`** - code-review now runs as its own workflow on `pull_request` open instead of as a final step inside `auto-issue.yml`'s implement job. Bot-opened PRs still get exactly one review on creation; manually-opened PRs (e.g. when an App-permissions block forces a manual push) can opt in by adding an `auto-review` label, restoring the `/fix` loop. Closes [#33](https://github.com/fraserbrookhouse/poke-memory/issues/33).
 
-[Unreleased]: https://github.com/fraserbrookhouse/poke-memory/compare/v0.12.2...HEAD
+[Unreleased]: https://github.com/fraserbrookhouse/poke-memory/compare/v0.12.3...HEAD
+[0.12.3]: https://github.com/fraserbrookhouse/poke-memory/releases/tag/v0.12.3
 [0.12.2]: https://github.com/fraserbrookhouse/poke-memory/releases/tag/v0.12.2
 [0.12.1]: https://github.com/fraserbrookhouse/poke-memory/releases/tag/v0.12.1
 [0.12.0]: https://github.com/fraserbrookhouse/poke-memory/releases/tag/v0.12.0
