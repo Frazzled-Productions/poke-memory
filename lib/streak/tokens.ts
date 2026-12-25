@@ -37,6 +37,12 @@ export const MAX_BALANCE = 3;
 export const MAX_PROTECTION_EVENTS = 10;
 
 /**
+ * Furthest a timezone change can move the calendar date back: UTC+14 to UTC-12
+ * is 26 hours, which can span two dates.
+ */
+const MAX_TIMEZONE_DAYS_BACK = 2;
+
+/**
  * A single protection event recorded in the history list.
  * - `"earned"` - a token was earned on this date (no spend that day).
  * - `"spent"` - a token was spent on this date (no earn that day).
@@ -216,9 +222,9 @@ export type ProtectionStepResult = {
  *
  * Phase 2 - Earn: if today is a qualifying review day (present in
  *     `streakDates`), `daysSinceLastEarn` increments by one (guarded by
- *     `lastEarnCheckDate` so multiple grade events in the same day count
- *     once). When the counter reaches `EARN_INTERVAL_DAYS`, balance is
- *     incremented (clamped to `MAX_BALANCE`) and the counter resets to 0. If
+ *     `lastEarnCheckDate` so multiple grade events in the same day, or a
+ *     timezone change back to a counted day, count once). When the counter
+ *     reaches `EARN_INTERVAL_DAYS`, balance is incremented (clamped to `MAX_BALANCE`) and the counter resets to 0. If
  *     any day strictly between `lastEarnCheckDate` and `today` is neither a
  *     review day nor a spend day, the consecutive-review chain was broken - 
  *     the counter resets to 0 before incrementing for today, so the 30-day
@@ -316,9 +322,16 @@ export function applyProtectionStep(
   // Phase 2 - Earn leg.
   //
   // Only counts when today is a qualifying review day and we have not already
-  // counted today. The check fires daily - at most one increment per calendar
-  // day, regardless of how many grade events fire.
-  if (dateSet.has(today) && next.lastEarnCheckDate !== today) {
+  // counted today or a later date. The check fires daily - at most one increment
+  // per calendar day, regardless of how many grade events fire or how often the
+  // timezone moves the date back and forth (#2460). A date further back than any
+  // timezone change can reach means a wrong clock was corrected, so counting
+  // carries on from today instead of stopping until that date comes round.
+  const alreadyCounted =
+    next.lastEarnCheckDate !== null &&
+    today <= next.lastEarnCheckDate &&
+    next.lastEarnCheckDate <= offsetDate(today, MAX_TIMEZONE_DAYS_BACK);
+  if (dateSet.has(today) && !alreadyCounted) {
     // Reset the consecutive-review counter if the chain between
     // `lastEarnCheckDate` and `today` is broken - any interstitial day that
     // is neither a review day nor bridged by a spend means the user did not

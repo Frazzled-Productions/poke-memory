@@ -72,8 +72,8 @@ import { ReviewCardLayout } from "@/components/review/ReviewCardLayout";
 import { ShareTodayButton } from "@/components/review/ShareTodayButton";
 import { previewIntervals } from "@/lib/srs/intervalPreview";
 import { isMastered } from "@/lib/stats/derive";
-import { BADGE_CATALOG, type BadgeDefinition } from "@/lib/badges/catalog";
-import { checkBadges } from "@/lib/badges/check";
+import type { BadgeDefinition } from "@/lib/badges/catalog";
+import { awardNewBadges } from "@/lib/badges/award";
 import { masteredSpeciesIds } from "@/lib/badges/derive";
 import { BadgeToast } from "@/components/badges/BadgeToast";
 import { triggerHaptic } from "@/lib/review/haptic";
@@ -3038,7 +3038,6 @@ export function ReviewSession() {
       // earn badges - previously the implicit "en" default made badges
       // permanently unearnable outside English.
       const masteredCheckCards = newCards;
-      const masteredCheckSettings = settings;
       const masteredCheckLocale = effectiveCard.locale ?? "en";
       setTimeout(() => {
         if (!isMountedRef.current) return;
@@ -3047,18 +3046,8 @@ export function ReviewSession() {
           false,
           masteredCheckLocale,
         );
-        const earnedIds = new Set(masteredCheckSettings.earnedBadges.map((b) => b.id));
-        const newlyEarned = checkBadges(masteredIds, BADGE_CATALOG, earnedIds);
+        const newlyEarned = awardNewBadges(masteredIds, now);
         if (newlyEarned.length > 0) {
-          const nowIso = now.toISOString();
-          const nextSettings: UserSettings = {
-            ...masteredCheckSettings,
-            earnedBadges: [
-              ...masteredCheckSettings.earnedBadges,
-              ...newlyEarned.map((b) => ({ id: b.id, earnedAt: nowIso })),
-            ],
-          };
-          saveSettings(nextSettings);
           setPendingBadgeToasts((prev) => [...prev, ...newlyEarned]);
         }
       }, 0);

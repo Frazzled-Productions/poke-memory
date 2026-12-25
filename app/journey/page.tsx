@@ -11,7 +11,7 @@ import { useDashboardSnapshot, useProvideDashboardSnapshotInput } from "@/compon
 import { EMPTY_SCOPE, type EligibilitySettings } from "@/lib/review/scope";
 import { loadSettings } from "@/lib/settings/persistence";
 import { BADGE_CATALOG, type BadgeDefinition } from "@/lib/badges/catalog";
-import { checkBadges } from "@/lib/badges/check";
+import { awardNewBadges } from "@/lib/badges/award";
 import { masteredSpeciesIds } from "@/lib/badges/derive";
 import { computeStreak, effectiveStreakDates, loadStreakData } from "@/lib/streak";
 import { loadGradeLog } from "@/lib/gradelog/persistence";
@@ -476,23 +476,9 @@ export default function JourneyPage() {
           false,
           settings.pokemonNameLocale,
         );
-        const earnedIdSet = new Set(settings.earnedBadges.map((b) => b.id));
-        const newlyEarned = checkBadges(masteredIds, BADGE_CATALOG, earnedIdSet);
-        if (newlyEarned.length > 0) {
-          const nowIso = new Date().toISOString();
-          const nextEntries = [
-            ...settings.earnedBadges,
-            ...newlyEarned.map((b) => ({ id: b.id, earnedAt: nowIso })),
-          ];
-          const { saveSettings } = await import("@/lib/settings/persistence");
-          saveSettings({ ...settings, earnedBadges: nextEntries });
-          setEarnedBadgeIds(nextEntries.map((e) => e.id));
-        } else {
-          setEarnedBadgeIds(settings.earnedBadges.map((e) => e.id));
-        }
-      } else {
-        setEarnedBadgeIds(settings.earnedBadges.map((e) => e.id));
+        awardNewBadges(masteredIds, new Date());
       }
+      setEarnedBadgeIds(loadSettings().earnedBadges.map((e) => e.id));
 
       // Use local cards by default; may be replaced by cloud cards below.
       let finalCards = sessionCards;

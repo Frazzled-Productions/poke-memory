@@ -19,6 +19,7 @@
  *   subscribe(listener) - registers a DownloadState listener; returns an
  *                         unsubscribe function. Immediately calls the listener
  *                         with the current state.
+ *   isDownloading() - whether a run is in progress in this tab.
  *   getState() - returns the current DownloadState synchronously,
  *                         seeding from localStorage on first call so that
  *                         useState(getState) reflects a prior download on the
@@ -207,6 +208,14 @@ export async function checkStorageHeadroom(): Promise<StorageHeadroomResult> {
 export function getState(): DownloadState {
   seedFromStorage();
   return currentState;
+}
+
+/**
+ * True while this tab is downloading the offline pack. The run lives in this
+ * module, so a reload ends it: `ServiceWorkerProvider` holds updates back (#2356).
+ */
+export function isDownloading(): boolean {
+  return currentState.phase === "downloading";
 }
 
 /**

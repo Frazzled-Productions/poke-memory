@@ -2,7 +2,7 @@
  * Unit tests for lib/storage/userArchive.ts (#1712).
  *
  * Exercises archiveUserData, restoreUserData, and clearIdbPendingQueue with
- * mocked IDB (idbGet/idbSet/idbDelete) and a fake localStorage.
+ * mocked IDB (idbTryGet/idbSet/idbTryDelete) and a fake localStorage.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -10,13 +10,13 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // ─── Mock IDB (async, called inside archiveUserData / restoreUserData) ────────
 
 const mockIdbGet = vi.fn((_key: string): Promise<string | null> => Promise.resolve(null));
-const mockIdbSet = vi.fn((_key: string, _val: string): Promise<void> => Promise.resolve());
-const mockIdbDelete = vi.fn((_key: string): Promise<void> => Promise.resolve());
+const mockIdbSet = vi.fn((_key: string, _val: string): Promise<boolean> => Promise.resolve(true));
+const mockIdbDelete = vi.fn((_keys: readonly string[]): Promise<boolean> => Promise.resolve(true));
 
 vi.mock("@/lib/idb/db", () => ({
-  idbGet: (key: string) => mockIdbGet(key),
-  idbSet: (key: string, val: string) => mockIdbSet(key, val),
-  idbDelete: (key: string) => mockIdbDelete(key),
+  idbTryGet: async (key: string) => ({ status: "ok", value: await mockIdbGet(key) }),
+  idbTryPut: (key: string, val: string) => mockIdbSet(key, val),
+  idbTryDelete: (keys: readonly string[]) => mockIdbDelete(keys),
 }));
 
 // ─── Fake localStorage ────────────────────────────────────────────────────────
@@ -77,8 +77,8 @@ beforeEach(() => {
   mockIdbDelete.mockClear();
   // Default: IDB has no data.
   mockIdbGet.mockResolvedValue(null);
-  mockIdbSet.mockResolvedValue(undefined);
-  mockIdbDelete.mockResolvedValue(undefined);
+  mockIdbSet.mockResolvedValue(true);
+  mockIdbDelete.mockResolvedValue(true);
 });
 
 // ─── archiveUserData ──────────────────────────────────────────────────────────
@@ -86,7 +86,7 @@ beforeEach(() => {
 describe("archiveUserData", () => {
   it("is a no-op when window is undefined (SSR)", async () => {
     vi.unstubAllGlobals();
-    await expect(archiveUserData(USER_A)).resolves.toBeUndefined();
+    await expect(archiveUserData(USER_A)).resolves.toBe(false);
   });
 
   it("writes a blob under the user-archive key when LS has data", async () => {
@@ -164,11 +164,14 @@ describe("archiveUserData", () => {
     expect(Object.keys(blob.idb)).toHaveLength(0);
   });
 
-  it("swallows quota errors (non-fatal)", async () => {
-    // Simulate setItem throwing a QuotaExceededError.
+  it("goes to IndexedDB on a quota error, and says so when that fails too (#2208, #2214)", async () => {
+    storage.setItem(KEY_STREAK, "[]");
     storage.setItem = (_key: string, _val: string) => { throw new Error("QuotaExceededError"); };
 
-    await expect(archiveUserData(USER_A)).resolves.toBeUndefined();
+    await expect(archiveUserData(USER_A)).resolves.toBe(true);
+    expect(mockIdbSet).toHaveBeenCalledWith(userArchiveKey(USER_A), expect.stringContaining(KEY_STREAK));
+    mockIdbSet.mockResolvedValueOnce(false);
+    await expect(archiveUserData(USER_A)).resolves.toBe(false);
   });
 });
 
@@ -231,6 +234,21 @@ describe("restoreUserData", () => {
     expect(storage.getItem(userArchiveKey(USER_B))).toBeNull();
   });
 
+  it("keeps the archive when a key does not fit (#2208)", async () => {
+    const blob = { v: 1, ls: { [KEY_STREAK]: "[]", [KEY_SETTINGS]: "{}" }, idb: {} };
+    storage.setItem(userArchiveKey(USER_B), JSON.stringify(blob));
+    const set = storage.setItem;
+    storage.setItem = (key, value) => {
+      if (key === KEY_STREAK) throw new Error("QuotaExceededError");
+      set(key, value);
+    };
+
+    await restoreUserData(USER_B);
+
+    expect(storage.getItem(KEY_SETTINGS)).toBe("{}");
+    expect(storage.getItem(userArchiveKey(USER_B))).not.toBeNull();
+  });
+
   it("dispatches StorageEvents for KEY_REVIEW_SESSION and KEY_GRADE_LOG after restore", async () => {
     const dispatchEvent = vi.fn();
     vi.stubGlobal("window", { localStorage: storage, dispatchEvent });
@@ -262,9 +280,9 @@ describe("restoreUserData", () => {
 // ─── clearIdbPendingQueue ─────────────────────────────────────────────────────
 
 describe("clearIdbPendingQueue", () => {
-  it("calls idbDelete on the pending-grade-queue key", async () => {
+  it("deletes the pending-grade-queue key", async () => {
     await clearIdbPendingQueue();
-    expect(mockIdbDelete).toHaveBeenCalledWith(KEY_PENDING_GRADE_QUEUE);
+    expect(mockIdbDelete).toHaveBeenCalledWith([KEY_PENDING_GRADE_QUEUE]);
   });
 });
 
@@ -274,15 +292,13 @@ describe("clearIdbUserData", () => {
   it("deletes exactly the IDB review-session and grade-log keys", async () => {
     await clearIdbUserData();
 
-    expect(mockIdbDelete).toHaveBeenCalledWith(KEY_REVIEW_SESSION);
-    expect(mockIdbDelete).toHaveBeenCalledWith(KEY_GRADE_LOG);
-    expect(mockIdbDelete).toHaveBeenCalledTimes(2);
+    expect(mockIdbDelete).toHaveBeenCalledExactlyOnceWith([KEY_REVIEW_SESSION, KEY_GRADE_LOG]);
   });
 
   it("does not touch the pending-grade queue or the migration flag", async () => {
     await clearIdbUserData();
 
-    const deletedKeys = mockIdbDelete.mock.calls.map((c) => c[0]);
+    const deletedKeys = mockIdbDelete.mock.calls.flatMap((c) => c[0]);
     expect(deletedKeys).not.toContain(KEY_PENDING_GRADE_QUEUE);
     // The migration flag is device-level and must survive a user switch
     // (see the clearIdbUserData doc comment).

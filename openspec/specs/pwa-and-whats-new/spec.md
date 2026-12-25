@@ -117,21 +117,18 @@ Source: `components/pwa/ServiceWorkerProvider.tsx:66`, `components/pwa/ServiceWo
 
 `scripts/build-sw.mjs` SHALL run after `next build` and write `public/sw/sw.js` as a static file, baking
 in the precache manifest, the `package.json` version and the public VAPID key. It SHALL fail the build
-when the manifest is empty or the emitted worker has no `/_next/` URL. `next.config.ts` SHALL serve
-`/sw/sw.js` with `Cache-Control: no-cache` and `Service-Worker-Allowed: /`. Neither check catches a
-missing `.next` (#2357).
+when the manifest has no `/_next/static/` URL or the emitted worker lacks that URL. `next.config.ts` SHALL serve
+`/sw/sw.js` with `Cache-Control: no-cache` and `Service-Worker-Allowed: /`.
 
 #### Scenario: Manifest with no files at all
 
 - **WHEN** no file matches any glob
-- **THEN** the script throws and the process exits 1
+- **THEN** the script throws, the process exits 1 and no worker is written
 
 #### Scenario: Run without a Next build
 
 - **WHEN** `.next` is absent and the script is run directly
-- **THEN** the manifest still holds the `public` files, the bundled `/_next/` literals from
-  `lib/pwa/cacheStrategy.ts` satisfy the second check, and the script is expected to exit 0; from code,
-  not run (#2357)
+- **THEN** it exits 1, says there are no `/_next/static/` files and writes no worker, although `public` files matched
 
 Source: `scripts/build-sw.mjs:25`, `scripts/build-sw.mjs:147`, `scripts/build-sw.mjs:162`, `scripts/build-sw.mjs:181`, `scripts/build-sw.mjs:186`, `scripts/build-sw.mjs:206`, `scripts/build-sw.mjs:230`, `scripts/build-sw.mjs:240`, `scripts/build-sw.mjs:65`, `scripts/build-sw.mjs:85`, `lib/pwa/cacheStrategy.ts:145`, `lib/pwa/cacheStrategy.ts:216`, `next.config.ts:63`.
 
@@ -139,7 +136,7 @@ Source: `scripts/build-sw.mjs:25`, `scripts/build-sw.mjs:147`, `scripts/build-sw
 
 A new worker SHALL wait (`skipWaiting: false`) and `clientsClaim` SHALL be on. There is no refresh banner.
 When a worker is waiting, seen by the `waiting` event or by probing the registration on mount, and the
-tab goes hidden with no review session active, the client SHALL post `REQUEST_SKIP_WAITING` to it. The
+tab goes hidden with no review session active and no offline download running in it, the client SHALL post `REQUEST_SKIP_WAITING` to it. The
 worker SHALL activate only when at most one window client exists, counting uncontrolled clients.
 
 #### Scenario: Review session running
@@ -150,8 +147,7 @@ worker SHALL activate only when at most one window client exists, counting uncon
 #### Scenario: Offline download running
 
 - **WHEN** the only tab hides during an offline pack download with a worker waiting
-- **THEN** the message is posted as usual, as only a review session holds it back, and the reload that
-  follows ends the run; from code, not reproduced (#2356)
+- **THEN** nothing is posted and the download carries on; the first hide after it finishes, fails or is stopped posts the message
 
 #### Scenario: Two tabs open
 
@@ -735,8 +731,8 @@ Source: `lib/changelog/parse.ts:33`, `lib/changelog/parse.ts:36`, `lib/changelog
 
 `BulletText` SHALL render backtick spans as code, `http(s)` Markdown links as links opening a new tab, a link
 with any other scheme as its plain label, and `(#N)` as a link to
-`github.com/fraserbrookhouse/poke-memory/issues/N`. That address answers 404, as the repo is now under
-Frazzled-Productions (#2321). Everything else SHALL be plain text.
+`github.com/Frazzled-Productions/poke-memory/issues/N`.
+Everything else SHALL be plain text.
 
 #### Scenario: Unsafe link
 
@@ -746,7 +742,7 @@ Frazzled-Productions (#2321). Everything else SHALL be plain text.
 #### Scenario: Issue reference
 
 - **WHEN** a bullet ends `(#2000)`
-- **THEN** it links to the old owner's path, which is a 404 (#2321)
+- **THEN** it links to `https://github.com/Frazzled-Productions/poke-memory/issues/2000`
 
 Source: `components/whats-new/BulletText.tsx:14`, `components/whats-new/BulletText.tsx:24`, `components/whats-new/BulletText.tsx:37`, `components/whats-new/BulletText.tsx:58`, `components/whats-new/BulletText.test.tsx:1`.
 

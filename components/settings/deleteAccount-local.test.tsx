@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { deleteAccountEverywhere } from "@/lib/sync/deleteAccount";
 import { clearLocalProgress } from "@/lib/storage/reset";
+import { idbGet, idbTryPut } from "@/lib/idb/db";
 
 // deleteAccountEverywhere sweeps localStorage - including the
 // poke-memory:settings:* keys that clearLocalProgress deliberately spares.
@@ -72,6 +73,14 @@ describe("deleteAccountEverywhere - localStorage sweep", () => {
     expect(localStorage.getItem("poke-memory:superuser:flags")).toBeNull();
     // Keys outside the poke-memory namespace are untouched.
     expect(localStorage.getItem("unrelated-key")).toBe("keep-me");
+  });
+
+  it("erases an archive that was too big for localStorage (#2214)", async () => {
+    await idbTryPut("poke-memory:user-archive:ann", "{}");
+    await idbTryPut("poke-memory:other", "{}");
+    await deleteAccountEverywhere(makeRpcClient());
+    expect(await idbGet("poke-memory:user-archive:ann")).toBeNull();
+    expect(await idbGet("poke-memory:other")).toBe("{}");
   });
 
   it("does not clear localStorage when the cloud delete fails", async () => {

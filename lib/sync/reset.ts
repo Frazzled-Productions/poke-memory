@@ -52,6 +52,6 @@ export async function resetAllProgressEverywhere(
 ): Promise<ResetEverywhereResult> {
   const cloudOk = await resetAllProgress(client);
   if (!cloudOk) return { ok: false, reason: "cloud-reset-failed" };
-  await clearLocalProgress();
+  await clearLocalProgress({ keepOwner: true });
   return { ok: true };
 }

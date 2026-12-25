@@ -13,7 +13,10 @@ import {
 } from "@/lib/sync/gradeLog";
 
 type BeaconPayload = {
-  cards: CloudRow[];
+  /** Whose these are. Absent from older clients. */
+  userId?: string;
+  /** The service worker sends the stored queue as it is: each row names its owner. */
+  cards: (CloudRow & { user_id?: string })[];
   /**
    * Grade-log entries of a just-committed held grade (#2052). Optional and
    * untrusted: validated entry by entry, best-effort.
@@ -53,6 +56,11 @@ export async function POST(request: Request) {
 
   const auth = await requireAuth(request, { withOkField: true });
   if (auth instanceof NextResponse) return auth;
+  // One tab can still hold the first account's grades after another has signed in
+  // as someone else. Refuse them, as the data gateway refuses another user's row.
+  if ([payload, ...payload.cards].some((p) => names(p) && names(p) !== auth.user.id)) {
+    return NextResponse.json({ ok: false, error: "wrong_user" }, { status: 403 });
+  }
   const db = forUser(await getDb(), auth.user.id);
 
   // Grade-log leg (#2052). The pagehide beacon is the only place a committed
@@ -68,6 +76,11 @@ export async function POST(request: Request) {
   } finally {
     await gradeLogDone;
   }
+}
+
+/** The user a payload or a row says it belongs to, if it says. */
+function names(part: { userId?: string; user_id?: string } | null): string | undefined {
+  return part?.userId ?? part?.user_id;
 }
 
 /** Upserts the beacon's grade-log entries. Best-effort: never throws. */

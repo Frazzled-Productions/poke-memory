@@ -585,7 +585,7 @@ describe("useSyncOnUnload - undo hold (#2052)", () => {
     act(() => firePagehide());
 
     expect(getUnsynced).toHaveBeenCalledWith(true);
-    expect(buildBeaconPayload).toHaveBeenCalledWith(expect.any(Array), [entry]);
+    expect(buildBeaconPayload).toHaveBeenCalledWith(expect.any(Array), [entry], expect.any(String));
     expect(beacon).toHaveBeenCalledOnce();
   });
 
@@ -597,7 +597,7 @@ describe("useSyncOnUnload - undo hold (#2052)", () => {
     act(() => firePagehide());
 
     expect(beacon).toHaveBeenCalledOnce();
-    expect(buildBeaconPayload).toHaveBeenCalledWith([], [entry]);
+    expect(buildBeaconPayload).toHaveBeenCalledWith([], [entry], expect.any(String));
   });
 
   it("pagehide after an undo (nothing held, nothing queued) sends nothing", () => {
@@ -644,7 +644,7 @@ describe("useSyncOnUnload - undo hold (#2052)", () => {
 
     expect(getUnsynced).toHaveBeenLastCalledWith(true);
     expect(beacon).toHaveBeenCalledOnce();
-    expect(buildBeaconPayload).toHaveBeenLastCalledWith(expect.any(Array), [entry]);
+    expect(buildBeaconPayload).toHaveBeenLastCalledWith(expect.any(Array), [entry], expect.any(String));
   });
 
   it("a second visibilitychange while a fetch is in flight is still skipped", async () => {
