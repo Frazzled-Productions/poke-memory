@@ -262,10 +262,14 @@ test.describe("Real auth: username door against a local Worker and D1 (#1710)", 
     });
 
     // The first pull brings cards in, and Practice then reloads itself, which can
-    // abort this navigation: go again.
-    await expect(() => page.goto("/settings")).toPass({ timeout: 20_000 });
-    await expect(page.getByLabel("Loading settings")).toBeHidden();
-    await page.getByRole("button", { name: /data & backup/i, exact: true }).click();
+    // abort or undo this navigation: let it finish, and make sure.
+    await page.waitForLoadState("networkidle");
+    const backupSection = page.getByRole("button", { name: /data & backup/i, exact: true });
+    await expect(async () => {
+      await page.goto("/settings");
+      await expect(backupSection).toBeVisible({ timeout: 5_000 });
+    }).toPass({ timeout: 30_000 });
+    await backupSection.click();
 
     const restored = (id: number, reps: number, lastReview: string) => ({
       id,
@@ -465,7 +469,7 @@ test.describe("Real auth: a second account on the same device", () => {
     await page.goto("/");
     await expect.poll(() => owner(page), { timeout: 20_000 }).not.toBeNull();
     const firstOwner = await owner(page);
-    await page.goto("/privacy");
+    await leaveApp(page);
     expect(await deviceCards(page, [annsCard])).toEqual([{ subject_key: "1", reps: 7 }]);
     return firstOwner;
   }
@@ -475,11 +479,20 @@ test.describe("Real auth: a second account on the same device", () => {
     await page.context().addCookies(seconds[n]);
   };
 
-  /** Grades whatever Practice offers, in the page as it is. */
+  /**
+   * Leaves the app for a static file on the same origin, where the device's storage
+   * can be read and written with no pull under way to overwrite it (#2481). Practice
+   * may be reloading itself after its first pull, which aborts this: go again.
+   */
+  const leaveApp = (page: Page) => expect(() => page.goto("/file.svg")).toPass({ timeout: 20_000 });
+
+  /** Grades whatever Practice offers, in the page as it is, and leaves the app. */
   async function gradeOne(page: Page) {
     // The second account is new here, so it gets the welcome guide.
     const guide = page.getByRole("button", { name: "Get started" });
     await page.addLocatorHandler(guide, () => guide.click());
+    // The first pull may reload Practice, or overwrite a grade made before it ends.
+    await page.waitForLoadState("networkidle");
     await expect(practiceReadyLocator(page).first()).toBeVisible();
     // The card varies by day and device: one to reveal, or one to pick.
     const reveal = page.getByRole("button", { name: /^reveal$/i });
@@ -492,7 +505,7 @@ test.describe("Real auth: a second account on the same device", () => {
     // Let the grade be saved; leaving Practice then ends the undo window, which
     // sends it if the card has left its learning steps.
     await page.waitForTimeout(1_000);
-    await page.goto("/privacy");
+    await leaveApp(page);
   }
 
   /** Nothing of the first person's is here, and the second person's own grade arrives. */
@@ -510,12 +523,7 @@ test.describe("Real auth: a second account on the same device", () => {
       .poll(() => cloudCards(page), { message: "the second person's own grade in their cloud", timeout: 20_000 })
       .toContainEqual({ subject_key: "4", reps: 3 });
     expect(theirs(await cloudCards(page)), "in the second account's cloud").toEqual([]);
-    // A pull under way during the grade can put the older card back on the device
-    // until the next pull (#2481): load again until it settles.
-    await expect(async () => {
-      await page.reload();
-      expect(await deviceCards(page), "their own grade on the device").toContainEqual({ subject_key: "4", reps: 3 });
-    }).toPass({ timeout: 20_000 });
+    expect(await deviceCards(page), "their own grade on the device").toContainEqual({ subject_key: "4", reps: 3 });
     expect(theirs(await deviceCards(page)), "on the device").toEqual([]);
   }
 
