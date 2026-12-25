@@ -153,7 +153,7 @@ export async function archiveUserData(userId: string): Promise<boolean> {
  * be clean (just cleared by the switch guard) and `pullAndMerge` will populate
  * it from cloud.
  *
- * Returns whether every key is back. The archive stays: the caller drops it with
+ * Returns whether an archive was found and every key is back. The archive stays: the caller drops it with
  * `dropArchive` once the switch can no longer be cut off and need it again. A session or grade log IndexedDB
  * refuses goes to localStorage, where a page without IndexedDB reads it.
  *
@@ -172,7 +172,9 @@ export async function restoreUserData(userId: string): Promise<boolean> {
       const read = await idbTryGet(archiveKey);
       raw = read.status === "ok" ? read.value : null;
     }
-    if (raw === null) return true; // No archive - fresh start for this user on this device.
+    // No archive, a fresh start for this user here, or one that could not be read just
+    // now. Either way there is nothing to drop.
+    if (raw === null) return false;
 
     const parsed: unknown = JSON.parse(raw);
     if (

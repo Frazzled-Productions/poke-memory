@@ -245,6 +245,14 @@ describe("switch path (ownerUserId !== incomingUserId)", () => {
     expect(after.lastSettingsPullAt).toBe("2026-04-15T07:00:00.000Z");
   });
 
+  it("keeps the incoming user's archive when it was not restored", async () => {
+    saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
+    mockDrop.mockClear();
+    mockRestore.mockResolvedValueOnce(false);
+    expect(await guardAccountSwitch("user-B")).toBe(true);
+    expect(mockDrop).not.toHaveBeenCalled();
+  });
+
   it("preserves device-level keys (superuser) across a switch", async () => {
     saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
     storage.setItem("poke-memory:superuser", "true");

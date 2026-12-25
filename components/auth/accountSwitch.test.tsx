@@ -372,6 +372,19 @@ describe("the archive", () => {
     expect(localStorage.getItem(KEY_REVIEW_SESSION)).toContain('"reps":7');
   });
 
+  it("kept in IndexedDB is not deleted when it could not be read", async () => {
+    await idbSet(userArchiveKey("bob"), "bob's unsent work");
+    const { guardAccountSwitch } = await import("@/lib/sync/guardAccountSwitch");
+    const get = IDBObjectStore.prototype.get;
+    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, key) {
+      if (key === userArchiveKey("bob")) throw new DOMException("no", "UnknownError");
+      return get.call(this, key);
+    });
+    expect(await guardAccountSwitch("bob")).toBe(true);
+    vi.restoreAllMocks();
+    expect(await idbGet(userArchiveKey("bob"))).toBe("bob's unsent work");
+  });
+
   it("is not overwritten by a second tab switching at the same moment", async () => {
     let tail: Promise<unknown> = Promise.resolve();
     const request = vi.fn((_name: string, run: () => Promise<unknown>) => (tail = tail.then(run)));

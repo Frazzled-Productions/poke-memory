@@ -13,8 +13,10 @@ const mockIdbGet = vi.fn((_key: string): Promise<string | null> => Promise.resol
 const mockIdbSet = vi.fn((_key: string, _val: string): Promise<boolean> => Promise.resolve(true));
 const mockIdbDelete = vi.fn((_keys: readonly string[]): Promise<boolean> => Promise.resolve(true));
 
+const mockIdbStatus = vi.fn((): { status: "failed" | "unavailable" } | undefined => undefined);
+
 vi.mock("@/lib/idb/db", () => ({
-  idbTryGet: async (key: string) => ({ status: "ok", value: await mockIdbGet(key) }),
+  idbTryGet: async (key: string) => mockIdbStatus() ?? { status: "ok", value: await mockIdbGet(key) },
   idbTryPut: (key: string, val: string) => mockIdbSet(key, val),
   idbTryDelete: (keys: readonly string[]) => mockIdbDelete(keys),
 }));
@@ -186,8 +188,13 @@ describe("restoreUserData", () => {
 
   it("is a no-op when no archive exists for the user", async () => {
     const before = storage.length;
-    await restoreUserData(USER_B);
+    expect(await restoreUserData(USER_B)).toBe(false);
     expect(storage.length).toBe(before);
+  });
+
+  it.each(["failed", "unavailable"] as const)("does not report an archive restored when its read is %s", async (status) => {
+    mockIdbStatus.mockReturnValueOnce({ status });
+    expect(await restoreUserData(USER_B)).toBe(false);
   });
 
   it("restores LS keys from the archive blob", async () => {

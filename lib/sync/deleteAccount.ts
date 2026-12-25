@@ -10,7 +10,8 @@ import { clearIdbArchives } from "@/lib/storage/userArchive";
  * Unlike `reset_all_progress`, this also removes the identity row itself, so
  * re-signing-in with the same provider starts genuinely fresh.
  *
- * The RPC reads `auth.uid()` server-side - no `user_id` parameter is needed.
+ * The server deletes the session user, and refuses if that is not `userId`: this tab
+ * may have been left open under another account.
  * Returns `true` on success, `false` on any error (logs to console).
  *
  * Most callers should use `deleteAccountEverywhere` instead - calling this
