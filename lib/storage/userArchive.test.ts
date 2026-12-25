@@ -10,12 +10,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // ─── Mock IDB (async, called inside archiveUserData / restoreUserData) ────────
 
 const mockIdbGet = vi.fn((_key: string): Promise<string | null> => Promise.resolve(null));
-const mockIdbSet = vi.fn((_key: string, _val: string): Promise<void> => Promise.resolve());
+const mockIdbSet = vi.fn((_key: string, _val: string): Promise<boolean> => Promise.resolve(true));
 const mockIdbDelete = vi.fn((_keys: readonly string[]): Promise<boolean> => Promise.resolve(true));
 
 vi.mock("@/lib/idb/db", () => ({
   idbTryGet: async (key: string) => ({ status: "ok", value: await mockIdbGet(key) }),
-  idbSet: (key: string, val: string) => mockIdbSet(key, val),
+  idbTryPut: (key: string, val: string) => mockIdbSet(key, val),
   idbTryDelete: (keys: readonly string[]) => mockIdbDelete(keys),
 }));
 
@@ -77,7 +77,7 @@ beforeEach(() => {
   mockIdbDelete.mockClear();
   // Default: IDB has no data.
   mockIdbGet.mockResolvedValue(null);
-  mockIdbSet.mockResolvedValue(undefined);
+  mockIdbSet.mockResolvedValue(true);
   mockIdbDelete.mockResolvedValue(true);
 });
 
@@ -86,7 +86,7 @@ beforeEach(() => {
 describe("archiveUserData", () => {
   it("is a no-op when window is undefined (SSR)", async () => {
     vi.unstubAllGlobals();
-    await expect(archiveUserData(USER_A)).resolves.toBeUndefined();
+    await expect(archiveUserData(USER_A)).resolves.toBe(false);
   });
 
   it("writes a blob under the user-archive key when LS has data", async () => {
@@ -164,11 +164,14 @@ describe("archiveUserData", () => {
     expect(Object.keys(blob.idb)).toHaveLength(0);
   });
 
-  it("swallows quota errors (non-fatal)", async () => {
-    // Simulate setItem throwing a QuotaExceededError.
+  it("goes to IndexedDB on a quota error, and says so when that fails too (#2208, #2214)", async () => {
+    storage.setItem(KEY_STREAK, "[]");
     storage.setItem = (_key: string, _val: string) => { throw new Error("QuotaExceededError"); };
 
-    await expect(archiveUserData(USER_A)).resolves.toBeUndefined();
+    await expect(archiveUserData(USER_A)).resolves.toBe(true);
+    expect(mockIdbSet).toHaveBeenCalledWith(userArchiveKey(USER_A), expect.stringContaining(KEY_STREAK));
+    mockIdbSet.mockResolvedValueOnce(false);
+    await expect(archiveUserData(USER_A)).resolves.toBe(false);
   });
 });
 
@@ -229,6 +232,21 @@ describe("restoreUserData", () => {
     await restoreUserData(USER_B);
 
     expect(storage.getItem(userArchiveKey(USER_B))).toBeNull();
+  });
+
+  it("keeps the archive when a key does not fit (#2208)", async () => {
+    const blob = { v: 1, ls: { [KEY_STREAK]: "[]", [KEY_SETTINGS]: "{}" }, idb: {} };
+    storage.setItem(userArchiveKey(USER_B), JSON.stringify(blob));
+    const set = storage.setItem;
+    storage.setItem = (key, value) => {
+      if (key === KEY_STREAK) throw new Error("QuotaExceededError");
+      set(key, value);
+    };
+
+    await restoreUserData(USER_B);
+
+    expect(storage.getItem(KEY_SETTINGS)).toBe("{}");
+    expect(storage.getItem(userArchiveKey(USER_B))).not.toBeNull();
   });
 
   it("dispatches StorageEvents for KEY_REVIEW_SESSION and KEY_GRADE_LOG after restore", async () => {

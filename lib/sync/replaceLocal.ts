@@ -41,6 +41,7 @@ import {
   mergeCloudIntoLocalSilent,
   type CloudRow,
 } from "@/lib/sync/cloud";
+import { pageIsStale } from "@/lib/sync/deviceOwner";
 import { loadSyncStatus, saveSyncStatus } from "@/lib/sync/persistence";
 import { mergeLearnedLocales, mergeRemovedLocales, type RegionalPrefs } from "@/lib/sync/settings";
 
@@ -133,6 +134,8 @@ export async function saveSessionAndSettings(
 
   const saved = await replaceSession(session);
   if (!saved.ok) {
+    // The settings there now may be another account's.
+    if (pageIsStale()) return saved;
     if (previous === null) window.localStorage.removeItem(KEY_SETTINGS);
     else writeLocalStorageRaw(KEY_SETTINGS, previous);
     return saved;
@@ -199,6 +202,7 @@ export async function replaceLocalWithCloud(
     lastSettingsPullAt: cloud.settingsUpdatedAt ?? status.lastSettingsPullAt,
     lastSeenResetAt: cloud.lastResetAt ?? status.lastSeenResetAt,
     ownerUserId: ownerUserId ?? status.ownerUserId,
+    claimPending: false,
   });
   // Wake an open Stats mount (streak and grade log are read on the session key).
   bumpSessionStorageKey();

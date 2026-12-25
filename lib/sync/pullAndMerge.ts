@@ -31,6 +31,7 @@ import {
 } from "@/lib/settings/lastPushedSnapshot";
 import { mtBannerDismissedKey } from "@/lib/storage/keys";
 import { clearLocalProgress } from "@/lib/storage/reset";
+import { writeLocalStorageRaw } from "@/lib/storage/writeLocalStorage";
 import { seedOptsFromSettings } from "@/lib/review/seedOpts";
 import { loadSeed } from "@/lib/pokemon/seed-async";
 
@@ -182,7 +183,7 @@ export async function pullAndMerge(
       (syncStatus.lastSeenResetAt === null ||
         isLaterInstant(pulledRow.lastResetAt, syncStatus.lastSeenResetAt))
     ) {
-      await clearLocalProgress();
+      await clearLocalProgress({ keepOwner: true });
       // clearLocalProgress wiped sync-status:v1 under the poke-memory:*
       // sweep. Reload so the rest of this cycle sees ZERO cursors and
       // freshly applies cloud truth across the board.
@@ -281,7 +282,7 @@ export async function pullAndMerge(
           if (Array.isArray(cloudLocales)) {
             for (const locale of cloudLocales) {
               if (typeof locale === "string") {
-                localStorage.setItem(mtBannerDismissedKey(locale), "1");
+                writeLocalStorageRaw(mtBannerDismissedKey(locale), "1");
               }
             }
           }
@@ -615,20 +616,17 @@ export async function pullAndMerge(
     // overridden; all other fields (lastPushFailed, structuralSyncError, etc.)
     // are preserved from the freshly-loaded state.
     //
-    // Note: `userId` (the incoming authenticated user) is still used as the
-    // ownerUserId anchor. On the reset path, clearLocalProgress wipes
-    // KEY_SYNC_STATUS and syncStatus is reloaded as ZERO (ownerUserId=null).
-    // Without the explicit userId here, the spread would re-null ownerUserId -
-    // clobbering the value guardAccountSwitch just stamped - and every
-    // subsequent sign-in from a third user would find null, skip the guard,
-    // and blend data. (#1712)
+    // guardAccountSwitch has already recorded `userId` as the owner; a whole pull
+    // settles a guest's claim. If the device has passed to another account since,
+    // this save, like every one above, does nothing (deviceOwner.ts).
     const latestSyncStatus = loadSyncStatus();
     saveSyncStatus({
       ...latestSyncStatus,
       lastPullAt: maxCloudUpdatedAt(cloudRows),
       lastSettingsPullAt: nextLastSettingsPullAt,
       lastSeenResetAt: pulledRow?.lastResetAt ?? latestSyncStatus.lastSeenResetAt,
-      ownerUserId: userId ?? latestSyncStatus.ownerUserId,
+      ownerUserId: userId,
+      claimPending: false,
     });
 
     return "ok";

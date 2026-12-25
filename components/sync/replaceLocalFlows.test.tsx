@@ -18,7 +18,7 @@ import { loadSession, saveSession } from "@/lib/review/persistence";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings } from "@/lib/settings/persistence";
 import { loadStreakData, saveStreakData } from "@/lib/streak/persistence";
 import { loadSyncStatus, saveSyncStatus } from "@/lib/sync/persistence";
-import { __resetForTests } from "@/lib/idb/db";
+import { __resetForTests, idbGet } from "@/lib/idb/db";
 import { KEY_GRADE_LOG, KEY_REVIEW_SESSION, KEY_SETTINGS } from "@/lib/storage/keys";
 import { loadGradeLog } from "@/lib/gradelog/persistence";
 import { guardAccountSwitch } from "@/lib/sync/guardAccountSwitch";
@@ -508,12 +508,9 @@ describe("when the session record can never be read", () => {
 // #2475: AuthProvider runs the guard before the page sees a second account, so
 // Retry and the fallback can only ever find that account's own data.
 describe("a second account signs in after failed reads", () => {
-  it.each([
-    ["one read had failed on the page", 1],
-    ["the first account's record can never be read", Infinity],
-  ])("and is never offered the first account's cards when %s", async (_name, times) => {
+  it("and is not offered the first account's cards when one read had failed on the page", async () => {
     saveSyncStatus({ ...loadSyncStatus(), ownerUserId: "someone-else" });
-    const spy = failReads(KEY_REVIEW_SESSION, times);
+    const spy = failReads(KEY_REVIEW_SESSION, 1);
     await loadSession();
     expect(await guardAccountSwitch("user-1")).toBe(true);
     spy.mockRestore();
@@ -526,5 +523,20 @@ describe("a second account signs in after failed reads", () => {
     expect(await loadSession()).toBeNull();
     // Nothing was pushed: the device counts as empty.
     expect(loadSyncStatus().lastPushAt).toBeNull();
+  });
+
+  it("and is not signed in here while the first account's record cannot be read", async () => {
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: "someone-else" });
+    const before = await idbGet(KEY_REVIEW_SESSION);
+    const spy = failReads(KEY_REVIEW_SESSION, Infinity);
+    await loadSession();
+    // It cannot be archived, so it must not be cleared (#2476).
+    expect(await guardAccountSwitch("user-1")).toBe(false);
+    spy.mockRestore();
+    await reload();
+
+    expect(before).not.toBeNull();
+    expect(await idbGet(KEY_REVIEW_SESSION)).toBe(before);
+    expect(loadSyncStatus().ownerUserId).toBe("someone-else");
   });
 });

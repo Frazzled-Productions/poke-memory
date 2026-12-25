@@ -3,6 +3,7 @@ import { idbGet, idbSet, isIdbAvailable } from "@/lib/idb/db";
 import { KEY_GRADE_LOG } from "@/lib/storage/keys";
 import type { AppLocale } from "@/i18n/locales";
 import { readLocalStorage } from "@/lib/storage/readLocalStorage";
+import { pageIsStale } from "@/lib/sync/deviceOwner";
 
 export type GradeLogEntry = {
   date: string;
@@ -217,6 +218,7 @@ export function trimToQuota(log: GradeLog, quotaBytes: number): GradeLog {
 // ~5 MB origin limit. Returns false on write failure.
 function saveGradeLogLS(log: GradeLog): boolean {
   if (typeof window === "undefined") return true;
+  if (pageIsStale()) return false;
   try {
     const trimmed = trimToQuota(log, LS_QUOTA_BYTES);
     if (trimmed.length < log.length) {

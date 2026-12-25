@@ -18,6 +18,7 @@
  * transient (not 42xxx, not class 22 or 23). Requests go to the same origin
  * with the session cookie.
  */
+import { pageIsStale } from "@/lib/sync/deviceOwner";
 
 /** The error code for a request that never got an answer. */
 export const NETWORK_ERROR_CODE = "NETWORK_ERROR";
@@ -261,6 +262,8 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
   const url = `${options.baseUrl ?? ""}/api/db`;
 
   const transport: Transport = async (body) => {
+    // The cookie is another account's by now, and an RPC names no user.
+    if (pageIsStale()) return clientError(NETWORK_ERROR_CODE, "another account is signed in on this device");
     let response: Response;
     try {
       const doFetch = options.fetch ?? globalThis.fetch;

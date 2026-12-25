@@ -80,9 +80,12 @@ export default function CallbackCompletePage() {
   const [pending, setPending] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   // Whose data this device held on arrival, read before any effect runs:
-  // SignInPull's pull stamps ownerUserId when it finishes, which could
-  // otherwise make a guest's first sign-in look like a returning player's.
-  const [ownerAtArrival] = useState(() => loadSyncStatus().ownerUserId);
+  // the guard records the owner before `user` appears. A claim still pending from
+  // an earlier load means a guest's progress has yet to be dealt with here.
+  const [ownerAtArrival] = useState(() => {
+    const { ownerUserId, claimPending } = loadSyncStatus();
+    return claimPending ? null : ownerUserId;
+  });
 
   useEffect(() => {
     if (loading) return;
@@ -137,7 +140,7 @@ export default function CallbackCompletePage() {
         // guard treats every subsequent sign-in as a guest no-op, blending the
         // prior user's local cards into the new user's cloud on pullAndMerge. (#1712)
         const prev = loadSyncStatus();
-        saveSyncStatus({ ...prev, ownerUserId: user.id });
+        saveSyncStatus({ ...prev, ownerUserId: user.id, claimPending: false });
         router.replace("/");
         return;
       }
@@ -169,6 +172,7 @@ export default function CallbackCompletePage() {
           lastPushAttemptAt: new Date().toISOString(),
           failedCardCount: ok ? 0 : null,
           ownerUserId: user.id,
+          claimPending: false,
         });
         if (!ok && !cancelled) {
           setStatus({ kind: "push-warning", message: "Sync upload failed. Your progress is safe locally." });
@@ -298,6 +302,7 @@ export default function CallbackCompletePage() {
         lastPushAttemptAt: new Date().toISOString(),
         failedCardCount: cardsOk ? 0 : null,
         ownerUserId: user?.id ?? prev.ownerUserId,
+      claimPending: false,
       });
       if (!cardsOk) {
         setStatus({ kind: "push-warning", message: "Sync failed. Your progress is safe locally." });

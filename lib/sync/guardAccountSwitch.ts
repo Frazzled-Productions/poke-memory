@@ -3,13 +3,14 @@
  *
  * Called by AuthProvider BEFORE it shows a signed-in user to the rest of the app,
  * so nothing can read or push the previous account's data as the new user's: the
- * sign-in page, the pull and Practice all start from `user`.  It detects whether the incoming user is the same as (or
- * different from) whoever's data currently occupies local storage, and takes
- * the appropriate action:
+ * sign-in page, the pull and Practice all start from `user`.  It detects whether
+ * the incoming user is the same as (or different from) whoever's data currently
+ * occupies local storage, and takes the appropriate action:
  *
- *   ownerUserId === null (guest)      → pending-claim path.  Do nothing here;
- *                                       callback-complete stamps ownerUserId at
- *                                       the end of its resolution branches.
+ *   ownerUserId === null (guest)      → pending-claim path.  Clear nothing, record
+ *                                       the incoming user as owner, and mark the
+ *                                       guest's progress as still to be claimed
+ *                                       (callback-complete or a whole pull does).
  *
  *   ownerUserId === incomingUserId    → same user, multi-device or re-sign-in.
  *                                       No-op; merge proceeds as before.
@@ -18,11 +19,11 @@
  *                                       full local state, wipe all per-user LS
  *                                       keys (incl. settings:*) AND the
  *                                       IDB-primary review session + grade log,
- *                                       restore incoming user's archive if
- *                                       present (else fresh),
- *                                       then write a fresh SyncStatus stamped with
+ *                                       write a fresh SyncStatus stamped with
  *                                       incomingUserId and null cursors so
- *                                       pullAndMerge starts from a clean slate.
+ *                                       pullAndMerge starts from a clean slate,
+ *                                       then restore incoming user's archive, with
+ *                                       its cursors, if present.
  *
  * pullAndMerge reads SyncStatus.lastPullAt/lastSettingsPullAt at startup, so
  * this function MUST complete (and the new SyncStatus must be written) before
@@ -43,7 +44,10 @@ import {
 import {
   KEY_SETTINGS,
   KEY_SETTINGS_LAST_PUSHED,
+  KEY_SYNC_STATUS,
 } from "@/lib/storage/keys";
+import { writeLocalStorage } from "@/lib/storage/writeLocalStorage";
+import { storedOwner } from "@/lib/sync/deviceOwner";
 
 /** Zero SyncStatus cursors for a freshly-switched user. */
 function freshSyncStatus(ownerUserId: string): SyncStatus {
@@ -102,28 +106,52 @@ function wipeUserLocalStorage(): void {
   }
 }
 
+let inThisTab: Promise<unknown> = Promise.resolve();
+
+/**
+ * Runs `task` when no account switch is under way, one at a time: in every tab where
+ * the browser has Web Locks, otherwise in this one. Two switches at once would
+ * archive the half-cleared device over the first one's good archive.
+ */
+export function whenNoSwitch<T>(task: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  if (locks) return locks.request("poke-memory:account-switch", task) as Promise<T>;
+  const run = inThisTab.then(task);
+  inThisTab = run.catch(() => {});
+  return run;
+}
+
 /**
  * Returns true once local storage is in the correct state for `incomingUserId`
  * to merge from cloud. Returns false, with nothing cleared from localStorage and
- * the owner unchanged, when the outgoing user's cards could not be deleted: the
- * incoming user must not be signed in on top of them.
+ * the owner unchanged, when the outgoing user's data could not be archived or
+ * their cards could not be deleted: the incoming user must not be signed in on top
+ * of them, and grades not yet pushed exist nowhere else.
  */
 export async function guardAccountSwitch(incomingUserId: string): Promise<boolean> {
-  const syncStatus = loadSyncStatus();
-  const ownerUserId = syncStatus.ownerUserId;
+  try {
+    return await whenNoSwitch(() => switchTo(incomingUserId));
+  } catch (e) {
+    console.warn("[guardAccountSwitch] the switch failed:", e);
+    return false;
+  }
+}
 
-  // Guest path: no archive/clear needed.  callback-complete stamps ownerUserId.
-  if (ownerUserId === null) return true;
+async function switchTo(incomingUserId: string): Promise<boolean> {
+  const ownerUserId = storedOwner();
+
+  // Guest path: no archive/clear needed. Recorded now, not when the first pull ends:
+  // if that fails, the next account must not take this one's cards for a guest's.
+  if (ownerUserId === null) {
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: incomingUserId, claimPending: true });
+    return true;
+  }
 
   // Same user: no-op.
   if (ownerUserId === incomingUserId) return true;
 
-  // Different user: archive → clear → restore → fresh SyncStatus.
-  try {
-    await archiveUserData(ownerUserId);
-  } catch (e) {
-    console.warn("[guardAccountSwitch] archive failed (continuing with wipe):", e);
-  }
+  // Different user: archive → clear → fresh SyncStatus → restore.
+  if (!(await archiveUserData(ownerUserId))) return false;
 
   // Clear the IDB pending-grade queue BEFORE wiping localStorage. A Background
   // Sync event fired in the await gap between wipeUserLocalStorage (which removes
@@ -154,27 +182,20 @@ export async function guardAccountSwitch(incomingUserId: string): Promise<boolea
     // Best-effort.
   }
 
-  // Restore incoming user's archive (no-op if no archive exists).
-  await restoreUserData(incomingUserId);
+  // From here every other page knows the device is no longer theirs and stops
+  // saving (deviceOwner.ts). One may have saved after the first clear: clear again.
+  const fresh = freshSyncStatus(incomingUserId);
+  writeLocalStorage(KEY_SYNC_STATUS, fresh);
+  await clearIdbPendingQueue();
+  await clearIdbUserData();
 
-  // Write a fresh SyncStatus for the incoming user. If restoreUserData wrote a
-  // SyncStatus from the archive, it already contains the correct ownerUserId
-  // and cursors - but we overwrite with a fresh copy to guarantee null cursors
-  // (the restored cursors are correct for multi-device; the incoming user may
-  // also be signing in on this device for the first time from the archive).
-  //
-  // Actually, if an archive exists we SHOULD use the archived cursors so that
-  // pullAndMerge correctly starts from where this user left off.  Only reset
-  // when no archive was present (restoreUserData is a no-op in that case and
-  // ZERO_SYNC_STATUS is the correct starting point).
-  //
-  // Detect whether restore populated a SyncStatus by re-reading it.
-  const afterRestore = loadSyncStatus();
-  if (afterRestore.ownerUserId !== incomingUserId) {
-    // No archive was present (or it had a different ownerUserId) - write fresh.
-    saveSyncStatus(freshSyncStatus(incomingUserId));
+  // Restore incoming user's archive (no-op if no archive exists), with its cursors,
+  // so pullAndMerge starts from where this user left off on this device.
+  await restoreUserData(incomingUserId);
+  if (storedOwner() !== incomingUserId) {
+    // An archive that names no owner, or another: its cursors cannot be trusted.
+    window.localStorage.removeItem(KEY_SYNC_STATUS);
+    writeLocalStorage(KEY_SYNC_STATUS, fresh);
   }
-  // If ownerUserId is already incomingUserId, the archive was restored and cursors
-  // are correct - no additional write needed.
   return true;
 }

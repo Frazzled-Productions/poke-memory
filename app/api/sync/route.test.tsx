@@ -247,14 +247,25 @@ describe("POST /api/sync", () => {
   });
 
   describe("two users", () => {
-    it("user B's sync never writes or changes user A's cards, even naming A's id", async () => {
+    // A tab, or the service worker's stored queue, can still hold A's grades when
+    // the session is already B's (#2475).
+    it.each([
+      ["a row", () => ({ cards: [makeCard(), makeCard({ subject_key: "2", user_id: alice })] })],
+      ["the payload", () => ({ userId: alice, cards: [makeCard()] })],
+    ])("refuses the whole sync when %s names another user", async (_name, body) => {
       await POST(makeRequest({ cards: [makeCard({ reps: 3 })] }));
       sessionUser = bob;
-      const res = await POST(makeRequest({ cards: [makeCard({ reps: 1, user_id: alice })] }));
-      // user_id in the body is ignored: the session user is pinned.
-      expect(res.status).toBe(200);
+      const res = await POST(makeRequest(body()));
+      expect(res.status).toBe(403);
       expect((await cardsOf(alice)).map((r) => r.reps)).toEqual([3]);
-      expect((await cardsOf(bob)).map((r) => [r.user_id, r.reps])).toEqual([[bob, 1]]);
+      expect(await cardsOf(bob)).toEqual([]);
+    });
+
+    it("accepts a sync that names the session user", async () => {
+      sessionUser = bob;
+      const res = await POST(makeRequest({ userId: bob, cards: [makeCard({ user_id: bob })] }));
+      expect(res.status).toBe(200);
+      expect(await cardsOf(bob)).toHaveLength(1);
     });
 
     it("the same card key for two users is two rows", async () => {
