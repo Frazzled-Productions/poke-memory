@@ -210,6 +210,7 @@ function BottomTabBarInner() {
             <li key={href} className="flex-1">
               <Link
                 href={href}
+                prefetch={false}
                 aria-current={isActive ? "page" : undefined}
                 className={[
                   // py-3 top padding + safe-area-aware bottom padding so the

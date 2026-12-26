@@ -10,13 +10,14 @@ export async function Nav() {
   return (
     <header className="border-b border-theme-secondary bg-theme-primary pt-[env(safe-area-inset-top)]">
       <nav
-        className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3"
+        className="mx-auto flex min-h-[60px] max-w-5xl items-center justify-between px-4 py-3"
         aria-label={t("ariaLabel")}
       >
         {/* Brand - always visible */}
         <Link
           href="/"
-          className="flex items-center gap-2 text-sm font-bold tracking-tight text-theme-fg-on-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 rounded"
+          prefetch={false}
+          className="flex min-h-8 items-center gap-2 text-sm font-bold tracking-tight text-theme-fg-on-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 rounded"
           data-superuser-tap="true"
         >
           <span aria-hidden="true">

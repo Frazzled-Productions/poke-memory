@@ -1,5 +1,9 @@
+"use client";
+
+import { useEffect } from "react";
 import Image from "next/image";
 import { PRACTICE_SPRITE_SIZE } from "@/lib/sprites/sizes";
+import { warmDecodeSprites } from "@/lib/sprites/decode";
 
 /** A sprite URL paired with the CSS pixel size it will be rendered at. */
 export type SizedSpriteUrl = { src: string; width: number };
@@ -25,11 +29,13 @@ type Props = {
  *
  * Renders each URL as a hidden, eagerly-loaded `next/image` at the correct
  * size so the browser fetches the exact pre-generated WebP variant ahead of
- * time. The global custom loader redirects sprite paths to
+ * time, and proactively warms GPU bitmap decoding via {@link warmDecodeSprites}
+ * so card transitions paint in under a frame without pop-in.
+ *
+ * The global custom loader redirects sprite paths to
  * `/sprites/pokemon/webp/<id>/<width>.webp` automatically - no `/_next/image`
  * endpoint is involved. When the real card later mounts an `<Image>` with the
- * same `src` and `width`, it is served from cache and appears without the
- * pop-in delay.
+ * same `src` and `width`, it is served from cache and already decoded.
  *
  * Two entry-point props:
  * - `urls` - flip-card sprites rendered at {@link PRACTICE_SPRITE_SIZE}.
@@ -72,6 +78,16 @@ export function SpritePreloader({ urls = [], sizedUrls = [] }: Props) {
       entries.push({ src, width });
     }
   }
+
+  const decodeKey = entries.map((e) => `${e.width}:${e.src}`).join("|");
+
+  // Proactively decode lookahead sprites into GPU bitmaps while the user is
+  // reading the current card so grade/reveal swaps happen in <1 frame.
+  useEffect(() => {
+    if (entries.length === 0) return;
+    warmDecodeSprites(entries);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [decodeKey]);
 
   return (
     <div

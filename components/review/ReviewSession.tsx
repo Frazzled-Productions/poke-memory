@@ -14,7 +14,8 @@ import { EvolutionCard } from "@/components/review/EvolutionCard";
 import { SpritePicker } from "@/components/review/SpritePicker";
 import { SpritePreloader, type SizedSpriteUrl } from "@/components/sprites/SpritePreloader";
 import { preloadableSpriteUrls, PICKER_SPRITE_SIZE, PRACTICE_SPRITE_SIZE } from "@/lib/review/sprites";
-import { decodeSpriteUrls, DECODE_GRADE_TIMEOUT_MS } from "@/lib/sprites/decode";
+import { decodeSpriteUrls, DECODE_GRADE_TIMEOUT_MS, resolveSpriteDecodeUrl } from "@/lib/sprites/decode";
+import { writeBootSpriteHint } from "@/lib/sprites/bootSpriteHint";
 import { DirectionBadge } from "@/components/review/DirectionBadge";
 import { QueueStateBadge } from "@/components/review/QueueStateBadge";
 import { GradeButtons, KeyboardShortcutsOverlay } from "@/components/review/GradeButtons";
@@ -53,7 +54,7 @@ import { loadSettings, saveSettings, type UserSettings } from "@/lib/settings/pe
 import { LOCALE_ENDONYMS, type AppLocale } from "@/i18n/locales";
 import { nextReview, type ReviewState } from "@/lib/srs/scheduler";
 import { learningStepsFor, relearningStepsFor } from "@/lib/srs/constants";
-import { getPokemonFacts, selectFact, loadFlavorTexts, type PokemonFact } from "@/lib/pokemon/facts";
+import { getPokemonFacts, selectFact, loadFlavorTexts, isFlavorTextsReady, type PokemonFact } from "@/lib/pokemon/facts";
 import { playCry } from "@/lib/audio/cry";
 import { speakName, warmupTts } from "@/lib/audio/tts";
 import { waitForAudio } from "@/lib/audio/waitForAudio";
@@ -1086,11 +1087,44 @@ export function ReviewSession() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showGame]);
 
-  // Kick off flavor-text fetch in the background so it is warm by the time
-  // the user reveals their first card. Non-blocking: the critical render path
-  // does not wait for this.
+  // Defer flavor-text fetch (1.35 MB JSON) until well after initial paint and
+  // first-card sprite load so it never competes with core seed JSON or the
+  // initial visible sprite on cold load. Also warmed immediately on first
+  // card reveal in handleReveal() if not yet fetched.
+  const hasCardsLoaded = cards !== null;
   useEffect(() => {
-    void loadFlavorTexts();
+    if (!hasCardsLoaded || isFlavorTextsReady()) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | null = null;
+    const timerId = window.setTimeout(() => {
+      if (isFlavorTextsReady()) return;
+      if (typeof win.requestIdleCallback === "function") {
+        idleId = win.requestIdleCallback(
+          () => {
+            void loadFlavorTexts();
+          },
+          { timeout: 3000 },
+        );
+      } else {
+        void loadFlavorTexts();
+      }
+    }, 4500);
+    return () => {
+      window.clearTimeout(timerId);
+      if (idleId !== null) win.cancelIdleCallback?.(idleId);
+    };
+  }, [hasCardsLoaded]);
+
+  // Kick off IndexedDB session read on mount in parallel with the async seed
+  // fetch so session hydration does not wait serially on IDB after seed ready.
+  const initialSessionLoadRef = useRef<Promise<Awaited<ReturnType<typeof loadSession>>> | null>(null);
+  useEffect(() => {
+    if (initialSessionLoadRef.current === null) {
+      initialSessionLoadRef.current = loadSession();
+    }
   }, []);
 
   // Serialises background persistence work across rapid grades (#1191).
@@ -1263,7 +1297,9 @@ export function ReviewSession() {
     if (seedData === null) return;
     async function load() {
       const settings = loadSettings();
-      const saved = await loadSession();
+      const inFlightSession = initialSessionLoadRef.current;
+      initialSessionLoadRef.current = null;
+      const saved = await (inFlightSession ?? loadSession());
       const now = new Date();
       let sessionCards: ReviewableCard[];
       let sessionLimits: DailyLimits;
@@ -1785,6 +1821,34 @@ export function ReviewSession() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cards, learningQueue, eligibleCardIds, limits, extendedReview, priorityNewSpeciesIds]);
 
+  // Persist a tiny validated WebP sprite hint for the current card so the next
+  // load of `/` can preload the initial visible sprite(s) in `<head>` before
+  // JS hydrates.
+  useEffect(() => {
+    if (cards === null || displayedCardId === null) return;
+    const active = cardMap.get(displayedCardId);
+    if (!active) return;
+    if (active.cardType === "name") {
+      writeBootSpriteHint([resolveSpriteDecodeUrl(active.spriteUrl, PRACTICE_SPRITE_SIZE)]);
+    } else if (active.cardType === "evolution") {
+      writeBootSpriteHint([resolveSpriteDecodeUrl(active.preEvoSpriteUrl, PRACTICE_SPRITE_SIZE)]);
+    } else if (active.cardType === "reverse-evolution") {
+      writeBootSpriteHint([resolveSpriteDecodeUrl(active.postEvoSpriteUrl, PRACTICE_SPRITE_SIZE)]);
+    } else if (active.cardType === "reverse") {
+      const target = seedById.get(active.pokemonId);
+      if (target) {
+        const distractors = pickDistractors(active.pokemonId, seedPokemon, 3, String(active.id));
+        writeBootSpriteHint(
+          [target, ...distractors].map((p) =>
+            resolveSpriteDecodeUrl(p.spriteUrl, PICKER_SPRITE_SIZE),
+          ),
+        );
+      }
+    } else {
+      writeBootSpriteHint([]);
+    }
+  }, [cards, displayedCardId, cardMap, seedById, seedPokemon]);
+
   // --- Seed error state ---
   // If the async seed fetch failed, surface a retry prompt. This is distinct
   // from the loading skeleton: the skeleton is shown while the seed OR session
@@ -1813,16 +1877,37 @@ export function ReviewSession() {
   }
 
   // --- Loading skeleton (SSR + first client tick + waiting for async seed) ---
+  // Matches ReviewCardLayout ("flip") geometry and uses a distinct React key
+  // so React replaces the skeleton cleanly instead of shifting reused wrapper
+  // nodes when the real card (flip or 2x2 reverse picker) mounts.
   if (cards === null) {
     return (
       <div
-        className="flex flex-col items-center gap-6 animate-pulse"
+        key="review-loading-skeleton"
+        className="flex flex-col flex-1 min-h-0 w-full items-center gap-2 sm:gap-8 animate-pulse"
         aria-busy="true"
         aria-label={t("loadingAriaLabel")}
       >
-        <div className="rounded-xl bg-zinc-200 dark:bg-zinc-800" style={{ width: PRACTICE_SPRITE_SIZE, height: PRACTICE_SPRITE_SIZE }} />
-        <div className="h-10 w-40 rounded-md bg-zinc-200 dark:bg-zinc-800" />
-        <div className="h-11 w-32 rounded-lg bg-zinc-200 dark:bg-zinc-800" />
+        {/* ScopeControl slot */}
+        <div className="flex-none h-9 w-full rounded-lg bg-zinc-200 dark:bg-zinc-800" />
+        {/* QueueStateBadge slot */}
+        <div className="flex-none h-5 w-16 rounded-full bg-zinc-200 dark:bg-zinc-800" />
+        {/* Card region */}
+        <div className="flex flex-1 min-h-0 w-full items-center justify-center overflow-hidden">
+          <div className="flex flex-col items-center gap-1 sm:gap-4">
+            <div className="h-5 w-20 rounded-full bg-zinc-200 dark:bg-zinc-800" />
+            <div className="aspect-square h-36 w-36 rounded-xl bg-zinc-200 dark:bg-zinc-800 sm:h-80 sm:w-80" />
+            <div className="min-h-[7rem] flex flex-col items-center justify-center">
+              <div className="h-9 w-24 rounded-md bg-zinc-200 dark:bg-zinc-800" />
+            </div>
+          </div>
+        </div>
+        {/* Reveal button slot */}
+        <div className="flex-none flex flex-col items-center gap-2">
+          <div className="h-11 w-32 rounded-lg bg-zinc-200 dark:bg-zinc-800" />
+        </div>
+        {/* QueueCounterRow slot */}
+        <div className="flex-none h-5 w-44 rounded bg-zinc-200 dark:bg-zinc-800" />
       </div>
     );
   }
@@ -2421,6 +2506,11 @@ export function ReviewSession() {
     // session (before any card has been graded via handleGrade). Mirror of the
     // same call in handleGrade (#479).
     warmupTts();
+    // Warm flavour text in the background on first reveal if the idle timer
+    // has not already fetched it (non-blocking: core facts render immediately).
+    if (!isFlavorTextsReady()) {
+      void loadFlavorTexts();
+    }
 
     if (effectiveCard.cardType === "name") {
       const facts = getPokemonFacts(effectiveCard);
@@ -2756,6 +2846,7 @@ export function ReviewSession() {
               [target, ...distractors].map((p) => p.spriteUrl),
               DECODE_GRADE_TIMEOUT_MS,
               handleSlowSpriteLoad,
+              PICKER_SPRITE_SIZE,
             );
           }
         } else {
@@ -3125,6 +3216,7 @@ export function ReviewSession() {
   if (effectiveCard.cardType === "cry") {
     return (
       <ReviewCardLayout
+        key="review-card-layout"
         variant="flip"
         topChrome={
           <>
@@ -3257,6 +3349,7 @@ export function ReviewSession() {
     const speakNameOnAnswer = reverseSettings.speakNameOnReveal;
     return (
       <ReviewCardLayout
+        key="review-card-layout"
         variant="reverse"
         topChrome={
           <>
@@ -3372,6 +3465,7 @@ export function ReviewSession() {
 
   return (
     <ReviewCardLayout
+      key="review-card-layout"
       variant="flip"
       topChrome={
         <>

@@ -52,6 +52,7 @@ export function WhatsNewIndicator() {
   return (
     <Link
       href="/whats-new"
+      prefetch={false}
       aria-label={t("whatsNew")}
       className="inline-flex items-center gap-1.5 rounded-full bg-theme-fg-on-primary px-3 py-1 text-xs font-semibold text-theme-primary shadow-sm transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2"
     >

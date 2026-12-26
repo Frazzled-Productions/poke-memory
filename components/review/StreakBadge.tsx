@@ -177,7 +177,12 @@ export function StreakBadge() {
     }
   }, [flags.forceTokenToast, setFlag]);
 
-  if (streak === null) return null;
+  // Reserve the mobile status-chip bar height before mount so the card area
+  // below does not shift downward once localStorage is read (mirrors
+  // ProfileStatusBar's fixed-height skeleton on desktop).
+  if (streak === null) {
+    return <div aria-hidden="true" className="mb-1 h-6 md:hidden" />;
+  }
 
   return (
     <>
@@ -188,7 +193,7 @@ export function StreakBadge() {
       <div
         role="group"
         aria-label={tProfile("barAriaLabel")}
-        className="mb-1 flex items-center justify-center gap-2 md:hidden"
+        className="mb-1 flex h-6 items-center justify-center gap-2 md:hidden"
       >
         {/*
           Single-language users (languagesEnabled === false): original order

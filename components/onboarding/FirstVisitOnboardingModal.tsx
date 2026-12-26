@@ -69,13 +69,20 @@ export function FirstVisitOnboardingModal({ onDismiss }: Props) {
     return () => window.removeEventListener(SETTINGS_SAVED_EVENT, sync);
   }, []);
 
+  // Wait until DOM is mounted and auth has resolved before displaying the
+  // dialog so the optional guest-storage section is known on first paint.
+  // Rendering the dialog while authLoading is true and then inserting the
+  // guest-storage section once auth settles shifts the centred <dialog>
+  // vertically (CLS).
+  const isVisible = mounted && !authLoading && open === true;
+
   // When the modal opens:
   //   1. Capture the currently focused element so we can restore it on close.
   //   2. Focus the close button so keyboard users land on a meaningful target.
   //   3. Mark #app-root inert + aria-hidden so background content is hidden
   //      from screen-reader virtual cursor and pointer interaction.
   useEffect(() => {
-    if (!open) return;
+    if (!isVisible) return;
 
     // Capture previous focus before moving it.
     prevFocusRef.current = document.activeElement as HTMLElement | null;
@@ -94,11 +101,11 @@ export function FirstVisitOnboardingModal({ onDismiss }: Props) {
         appRoot.removeAttribute("aria-hidden");
       }
     };
-  }, [open]);
+  }, [isVisible]);
 
   // Lock background scroll while open and trap Escape to dismiss.
   useEffect(() => {
-    if (!open) return;
+    if (!isVisible) return;
 
     const previousOverflow = document.body.style.overflow;
     // Guard desktop scroll: on mobile the body's Tailwind overflow-hidden
@@ -141,9 +148,9 @@ export function FirstVisitOnboardingModal({ onDismiss }: Props) {
       window.removeEventListener("keydown", onKey);
     };
     // dismiss is defined below; listing it as a dep would cause a re-register
-    // on every render. The effect depends only on `open`.
+    // on every render. The effect depends only on `isVisible`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [isVisible]);
 
   function dismiss() {
     const settings = loadSettings();
@@ -163,11 +170,12 @@ export function FirstVisitOnboardingModal({ onDismiss }: Props) {
     onDismiss?.();
   }
 
-  // Do not render until we know the flag value (avoids a flash on first paint)
+  // Do not render until we know the flag value and auth state (avoids a flash
+  // on first paint and prevents the dialog shifting when guest-storage mounts)
   // or until the DOM is ready for createPortal.
-  if (!mounted || open === null || !open) return null;
+  if (!isVisible) return null;
 
-  const isGuest = !authLoading && user === null;
+  const isGuest = user === null;
 
   // Render into document.body so the dialog sits outside #app-root and is not
   // made inert along with the rest of the page content.
@@ -258,6 +266,7 @@ export function FirstVisitOnboardingModal({ onDismiss }: Props) {
             </p>
             <Link
               href="/settings#audio-heading"
+              prefetch={false}
               onClick={dismiss}
               className="mt-2 inline-flex min-h-[36px] items-center rounded-lg border border-zinc-300 px-4 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:border-zinc-700 dark:hover:bg-zinc-800"
             >

@@ -109,12 +109,30 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <head>
+        {/* Start discovering core Pokémon seed JSON immediately alongside HTML
+            parse instead of waiting for React hydration (#100x-perf).
+            crossOrigin="anonymous" matches same-origin fetch() credentials so
+            the browser reuses the preloaded response without duplicate fetches. */}
+        <link
+          rel="preload"
+          href="/pokemon-data/generated-core.json"
+          as="fetch"
+          crossOrigin="anonymous"
+          fetchPriority="high"
+        />
+        <link
+          rel="preload"
+          href="/pokemon-data/generated-chains.json"
+          as="fetch"
+          crossOrigin="anonymous"
+        />
         {/* Inline script applies saved theme before first paint to avoid flash of default palette.
             Also sets html background immediately so iOS WKWebView shows the correct colour
-            instead of black while the Tailwind stylesheet is being parsed. */}
+            instead of black while the Tailwind stylesheet is being parsed, and preloads
+            validated local sprite hints (returning Practice card + favourite mascot/watermark). */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `try{var r=document.documentElement;var d=window.matchMedia('(prefers-color-scheme: dark)').matches;var bg=d?'#111113':'#fafafa';r.style.background=bg;var s=JSON.parse(localStorage.getItem('poke-memory:settings:v1')||'null');if(s){var h=/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;var c=s.favouriteTheme&&s.favouriteTheme.colors;if(c&&h.test(c.primary))r.style.setProperty('--theme-primary',c.primary);if(c&&h.test(c.secondary))r.style.setProperty('--theme-secondary',c.secondary);if(c&&h.test(c.accent))r.style.setProperty('--theme-accent',c.accent);if(c&&h.test(c.fgOnPrimary))r.style.setProperty('--theme-fg-on-primary',c.fgOnPrimary);var i=s.themeIntensity;if(i==='tinted'||i==='full')r.setAttribute('data-intensity',i);}}catch(e){}`,
+            __html: `try{var r=document.documentElement;var d=window.matchMedia('(prefers-color-scheme: dark)').matches;var bg=d?'#111113':'#fafafa';r.style.background=bg;var hEl=document.head;var addPreload=function(u,hi){var l=document.createElement('link');l.rel='preload';l.as='image';l.href=u;if(hi)l.setAttribute('fetchpriority','high');hEl.appendChild(l);};var s=JSON.parse(localStorage.getItem('poke-memory:settings:v1')||'null');if(s){var h=/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;var c=s.favouriteTheme&&s.favouriteTheme.colors;if(c&&h.test(c.primary))r.style.setProperty('--theme-primary',c.primary);if(c&&h.test(c.secondary))r.style.setProperty('--theme-secondary',c.secondary);if(c&&h.test(c.accent))r.style.setProperty('--theme-accent',c.accent);if(c&&h.test(c.fgOnPrimary))r.style.setProperty('--theme-fg-on-primary',c.fgOnPrimary);var i=s.themeIntensity;if(i==='tinted'||i==='full')r.setAttribute('data-intensity',i);var fs=s.favouriteTheme&&typeof s.favouriteTheme.spriteUrl==='string'&&s.favouriteTheme.spriteUrl.match(/^\\/sprites\\/pokemon\\/(\\d+)\\.png$/);if(fs){addPreload('/sprites/pokemon/webp/'+fs[1]+'/32.webp',false);if(i==='tinted'||i==='full')addPreload('/sprites/pokemon/webp/'+fs[1]+'/180.webp',false);}}if(location.pathname==='/'){var bh=JSON.parse(localStorage.getItem('poke-memory:boot-sprite-hint:v1')||'null');if(bh&&typeof bh.updatedAt==='number'&&Date.now()-bh.updatedAt<=86400000&&Array.isArray(bh.urls)){var re=/^\\/sprites\\/pokemon\\/webp\\/\\d+\\/(?:150|320)\\.webp$/;for(var k=0;k<bh.urls.length&&k<4;k++){if(typeof bh.urls[k]==='string'&&re.test(bh.urls[k]))addPreload(bh.urls[k],true);}}}}catch(e){}`,
           }}
         />
         {/* Captures beforeinstallprompt synchronously - must run before React hydrates
