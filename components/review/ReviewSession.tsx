@@ -2122,7 +2122,7 @@ export function ReviewSession() {
   (() => {
     const ids = new Set<number>();
     for (const id of reviewQueue.slice(0, 2)) ids.add(id);
-    if (newQueue.length > 0) ids.add(newQueue[0]);
+    for (const id of newQueue.slice(0, 2)) ids.add(id);
     for (const e of dueLearning.slice(0, 2)) ids.add(e.cardId);
     if (effectiveCard !== null) ids.delete(effectiveCard.id);
 

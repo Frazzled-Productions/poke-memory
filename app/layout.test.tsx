@@ -232,3 +232,52 @@ describe("Root layout - analytics (move-to-cloudflare D9)", () => {
     expect(JSON.parse(props["data-cf-beacon"]!)).toEqual({ token: "0123456789abcdef" });
   });
 });
+
+describe("Root layout - early seed & sprite preloads (Option A perf)", () => {
+  it("preloads generated-core.json and generated-chains.json in <head> with matching anonymous CORS", async () => {
+    const tree = await RootLayout({ children: null });
+
+    const corePreload = findElement(
+      tree,
+      (el) =>
+        el.type === "link" &&
+        (el.props as { rel?: string; href?: string }).rel === "preload" &&
+        (el.props as { href?: string }).href === "/pokemon-data/generated-core.json",
+    );
+    expect(corePreload).not.toBeNull();
+    expect((corePreload!.props as { as?: string }).as).toBe("fetch");
+    expect((corePreload!.props as { crossOrigin?: string }).crossOrigin).toBe("anonymous");
+    expect((corePreload!.props as { fetchPriority?: string }).fetchPriority).toBe("high");
+
+    const chainsPreload = findElement(
+      tree,
+      (el) =>
+        el.type === "link" &&
+        (el.props as { rel?: string; href?: string }).rel === "preload" &&
+        (el.props as { href?: string }).href === "/pokemon-data/generated-chains.json",
+    );
+    expect(chainsPreload).not.toBeNull();
+    expect((chainsPreload!.props as { as?: string }).as).toBe("fetch");
+    expect((chainsPreload!.props as { crossOrigin?: string }).crossOrigin).toBe("anonymous");
+  });
+
+  it("preserves inline theme boot while adding validated boot sprite hint preloading", async () => {
+    const tree = await RootLayout({ children: null });
+
+    const bootScript = findElement(
+      tree,
+      (el) =>
+        el.type === "script" &&
+        typeof (el.props as { dangerouslySetInnerHTML?: { __html?: string } })
+          .dangerouslySetInnerHTML?.__html === "string" &&
+        (el.props as { dangerouslySetInnerHTML: { __html: string } })
+          .dangerouslySetInnerHTML.__html.includes("--theme-primary"),
+    );
+    expect(bootScript).not.toBeNull();
+    const html = (bootScript!.props as { dangerouslySetInnerHTML: { __html: string } })
+      .dangerouslySetInnerHTML.__html;
+    expect(html).toContain("data-intensity");
+    expect(html).toContain("poke-memory:boot-sprite-hint:v1");
+    expect(html).toContain("fetchpriority");
+  });
+});

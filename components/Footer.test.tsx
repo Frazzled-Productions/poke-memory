@@ -24,12 +24,14 @@ vi.mock("next/link", () => ({
     href,
     children,
     className,
+    prefetch,
   }: {
     href: string;
     children: React.ReactNode;
     className?: string;
+    prefetch?: boolean;
   }) => (
-    <a href={href} className={className}>
+    <a href={href} className={className} data-prefetch={String(prefetch)}>
       {children}
     </a>
   ),
@@ -214,6 +216,17 @@ describe("Footer - statutory trading disclosure (#1565 Part A)", () => {
 
     await waitFor(() => {
       expect(screen.queryByText(/17258540/)).toBeNull();
+    });
+  });
+
+  it("disables speculative route prefetch on footer links to avoid Practice boot RSC contention", async () => {
+    mockLoadSettings.mockReturnValue({ mobileNav: "hamburger", masteryRepetitions: 3 });
+    renderWithIntl(<Footer />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "What's new" })).toHaveAttribute("data-prefetch", "false");
+      expect(screen.getByRole("link", { name: "Privacy" })).toHaveAttribute("data-prefetch", "false");
+      expect(screen.getByRole("link", { name: "Terms" })).toHaveAttribute("data-prefetch", "false");
     });
   });
 });

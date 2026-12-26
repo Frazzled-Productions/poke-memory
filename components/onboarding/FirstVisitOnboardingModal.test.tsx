@@ -23,9 +23,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { FirstVisitOnboardingModal } from "@/components/onboarding/FirstVisitOnboardingModal";
 import { saveSettings, loadSettings, DEFAULT_ONBOARDING } from "@/lib/settings/persistence";
 
-// AuthContext is consumed by FirstVisitOnboardingModal. Provide a minimal stub.
+// AuthContext is consumed by FirstVisitOnboardingModal. Provide a controllable stub.
+const mockUseAuth = vi.fn(() => ({ user: null as unknown, loading: false }));
 vi.mock("@/lib/auth/AuthContext", () => ({
-  useAuth: () => ({ user: null, loading: false }),
+  useAuth: () => mockUseAuth(),
 }));
 
 // useAppLocale is consumed by MachineTranslationBanner inside the modal.
@@ -66,8 +67,9 @@ describe("FirstVisitOnboardingModal", () => {
         writable: true,
       });
     }
-    // Reset locale mock to English for each test.
+    // Reset locale and auth mocks to English guest for each test.
     vi.mocked(useAppLocale).mockReturnValue("en");
+    mockUseAuth.mockReturnValue({ user: null, loading: false });
   });
 
   afterEach(() => {
@@ -80,6 +82,24 @@ describe("FirstVisitOnboardingModal", () => {
     expect(
       await screen.findByRole("dialog", { name: /welcome to pok[eé] memory/i }),
     ).toBeInTheDocument();
+  });
+
+  it("waits until auth resolves before opening so the guest-storage section never shifts the dialog (zero CLS)", async () => {
+    mockUseAuth.mockReturnValue({ user: null, loading: true });
+    const { rerender } = renderWithIntl(<FirstVisitOnboardingModal />);
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    mockUseAuth.mockReturnValue({ user: null, loading: false });
+    rerender(<FirstVisitOnboardingModal />);
+
+    expect(
+      await screen.findByRole("dialog", { name: /welcome to pok[eé] memory/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/clear your browser data or switch devices/i)).toBeInTheDocument();
   });
 
   it("renders grading guidance content", async () => {
