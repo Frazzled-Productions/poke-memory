@@ -26,10 +26,10 @@ const seed = vi.hoisted(() => ({ value: null as unknown }));
 vi.mock("@/lib/pokemon/SeedContext", () => ({ useSeed: () => ({ seed: seed.value, error: null, retry: () => {} }) }));
 vi.mock("@/lib/auth/AuthContext", () => ({ useAuth: () => ({ user: null, db: null, loading: false }) }));
 vi.mock("@/components/favourite/usePartner", () => ({ usePartner: () => null }));
-vi.mock("@/lib/sprites/decode", () => ({
+vi.mock("@/lib/sprites/decode", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/sprites/decode")>()),
   decodeSpriteUrls: async () => {},
-  DECODE_TIMEOUT_MS: 500,
-  DECODE_GRADE_TIMEOUT_MS: 150,
+  warmDecodeSprites: () => {},
 }));
 vi.mock("@/lib/review/persistence", async (original) => ({
   ...(await original<typeof import("@/lib/review/persistence")>()),

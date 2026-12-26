@@ -299,11 +299,14 @@ vi.mock("@/lib/audio/waitForAudio", () => ({
 const { mockDecodeSpriteUrls } = vi.hoisted(() => ({
   mockDecodeSpriteUrls: vi.fn(() => Promise.resolve()),
 }));
-vi.mock("@/lib/sprites/decode", () => ({
-  decodeSpriteUrls: mockDecodeSpriteUrls,
-  DECODE_TIMEOUT_MS: 500,
-  DECODE_GRADE_TIMEOUT_MS: 150,
-}));
+vi.mock("@/lib/sprites/decode", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/sprites/decode")>();
+  return {
+    ...actual,
+    decodeSpriteUrls: mockDecodeSpriteUrls,
+    warmDecodeSprites: vi.fn(),
+  };
+});
 
 // Spy on nextReview using the real implementation by default - individual tests
 // can override with mockImplementationOnce to inject errors.

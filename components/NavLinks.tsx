@@ -34,6 +34,7 @@ export function NavLinks() {
             <li key={href}>
               <Link
                 href={href}
+                prefetch={false}
                 aria-current={isActive ? "page" : undefined}
                 className={[
                   LINK_BASE,
@@ -51,6 +52,7 @@ export function NavLinks() {
           <li>
             <Link
               href="/pasture"
+              prefetch={false}
               aria-current={pathname === "/pasture" ? "page" : undefined}
               className={[
                 LINK_BASE,
@@ -65,7 +67,9 @@ export function NavLinks() {
         )}
       </ul>
       <WhatsNewIndicator />
-      <AuthButton />
+      <span className="inline-flex min-h-8 items-center">
+        <AuthButton />
+      </span>
     </>
   );
 }
@@ -78,6 +82,7 @@ export function NavLinksFallback() {
         <li key={href}>
           <Link
             href={href}
+            prefetch={false}
             className={`${LINK_BASE} text-theme-fg-on-primary opacity-75 [@media(hover:hover)]:hover:opacity-100`}
           >
             {t(key)}

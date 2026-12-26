@@ -68,7 +68,7 @@ function SpritePickerTile({ tile, answered, selectedId, onTap, tileClassName }: 
       disabled={answered}
       aria-label={ariaLabel}
       onClick={() => onTap(tile)}
-      className={`${tileClassName(tile)} flex items-center justify-center h-full w-full`}
+      className={`${tileClassName(tile)} flex min-h-0 min-w-0 items-center justify-center h-full w-full`}
     >
       <Image
         src={tile.spriteUrl}
@@ -77,7 +77,7 @@ function SpritePickerTile({ tile, answered, selectedId, onTap, tileClassName }: 
         width={PICKER_SPRITE_SIZE}
         height={PICKER_SPRITE_SIZE}
         loading="eager"
-        className="max-h-full w-auto object-contain"
+        className="aspect-square h-full w-full max-h-full max-w-full object-contain"
       />
       {/* Visually hidden name for screen readers */}
       <span className="sr-only">{localeName}</span>
@@ -241,9 +241,11 @@ export function SpritePicker({ targetPokemon, distractors, onGrade, playCryOnAns
       </div>
 
       {/* 2×2 sprite tile grid - flex-1 min-h-0 absorbs remaining height so
-          tiles scale to fit rather than overflowing on short viewports */}
+          tiles scale to fit rather than overflowing on short viewports.
+          Explicit grid-rows-2 locks all four cell tracks before sprites load
+          so image decode never shifts sibling buttons (zero CLS). */}
       <div
-        className="flex-1 min-h-0 grid grid-cols-2 gap-3 w-full"
+        className="flex-1 min-h-0 grid grid-cols-2 grid-rows-2 gap-3 w-full"
         role="group"
         aria-label={t("whichPokemon", { name: targetLocaleName })}
       >

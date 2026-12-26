@@ -222,6 +222,7 @@ export const PracticeSidebar = memo(function PracticeSidebar() {
 
       <Link
         href="/stats"
+        prefetch={false}
         className="text-center text-xs font-medium text-zinc-500 underline underline-offset-4 hover:text-foreground hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 rounded dark:text-zinc-400"
       >
         {tSidebar("viewFullStats")}

@@ -192,7 +192,7 @@ export function TypedEntryNameCard({
         width={PRACTICE_SPRITE_SIZE}
         height={PRACTICE_SPRITE_SIZE}
         preload
-        className="max-h-36 w-auto object-contain sm:max-h-80"
+        className="aspect-square h-36 w-36 max-h-36 object-contain sm:h-80 sm:w-80 sm:max-h-80"
       />
 
       {/*

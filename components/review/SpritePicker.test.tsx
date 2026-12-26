@@ -445,3 +445,24 @@ describe("SpritePicker - locale-aware names", () => {
     expect(screen.queryByRole("button", { name: "Ivysaur" })).not.toBeInTheDocument();
   });
 });
+
+describe("SpritePicker - layout stability (zero CLS)", () => {
+  it("locks explicit 2x2 grid tracks and square tile images before sprites load", () => {
+    const { container } = renderWithIntl(
+      <SpritePicker
+        targetPokemon={TARGET}
+        distractors={DISTRACTORS}
+        onGrade={vi.fn()}
+      />,
+    );
+    const grid = screen.getByRole("group", { name: /which pok/i });
+    expect(grid.className).toContain("grid-cols-2");
+    expect(grid.className).toContain("grid-rows-2");
+
+    const imgs = container.querySelectorAll("img");
+    expect(imgs).toHaveLength(4);
+    for (const img of imgs) {
+      expect(img.className).toContain("aspect-square");
+    }
+  });
+});

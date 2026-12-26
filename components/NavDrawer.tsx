@@ -250,6 +250,7 @@ export function NavDrawer() {
                 <li key={href}>
                   <Link
                     href={href}
+                    prefetch={false}
                     aria-current={isActive ? "page" : undefined}
                     className={[
                       LINK_BASE,
@@ -267,6 +268,7 @@ export function NavDrawer() {
               <li>
                 <Link
                   href="/pasture"
+                  prefetch={false}
                   aria-current={pathname === "/pasture" ? "page" : undefined}
                   className={[
                     LINK_BASE,

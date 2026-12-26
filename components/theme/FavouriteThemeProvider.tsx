@@ -65,9 +65,15 @@ export function FavouriteThemeProvider({
   useEffect(() => {
     // Apply intensity synchronously from localStorage so the DOM attribute is
     // restored immediately after React's singleton-element acquisition removes
-    // all <html> attributes during the commit phase. The async chain below
-    // re-applies it once the IDB favourite lookup resolves.
+    // all <html> attributes during the commit phase. Restore the stored
+    // favourite state synchronously too so FavouriteMascot and ThemeWatermark
+    // render the saved sprite immediately without a fallback swap; the async
+    // resolve below then applies any updated palette colours (#2187).
     applyIntensity(loadSettings().themeIntensity);
+    const immediateStored = loadFavourite();
+    if (immediateStored !== null) {
+      setFavourite(immediateStored);
+    }
 
     function resolveLatest(apply: (f: StoredFavourite | null) => void) {
       const call = (latest.current += 1);

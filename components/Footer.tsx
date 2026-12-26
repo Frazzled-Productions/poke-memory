@@ -32,14 +32,23 @@ export function Footer() {
   // In bottom-nav (app-like) mode the footer is hidden - it would sit
   // underneath the fixed tab bar and is unreachable. Privacy / Terms / the
   // fan-project disclaimer remain accessible via Settings → About.
+  //
+  // While `mobileNav === null` (SSR and first client render before mount),
+  // keep the footer in the DOM with `hidden` so SSR HTML still carries
+  // PokéAPI attribution and the UK company disclosure (17258540) without
+  // taking layout height that would shift the page when default "bottom"
+  // mode unmounts it after hydration.
   if (mobileNav === "bottom") return null;
   return (
-    <footer className="border-t border-zinc-200 bg-background dark:border-zinc-800">
+    <footer
+      className={`${mobileNav === null ? "hidden " : ""}border-t border-zinc-200 bg-background dark:border-zinc-800`}
+    >
       <div className={`mx-auto flex max-w-5xl flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 py-3 text-center ${mutedTextXs}`}>
         <span>{year !== null ? `© ${year} Frazzled Productions Ltd` : " "}</span>
         <span aria-hidden="true">·</span>
         <Link
           href="/whats-new"
+          prefetch={false}
           className="underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 rounded"
         >
           {t("whatsNew")}
@@ -47,6 +56,7 @@ export function Footer() {
         <span aria-hidden="true">·</span>
         <Link
           href="/privacy"
+          prefetch={false}
           className="underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 rounded"
         >
           {t("privacy")}
@@ -54,6 +64,7 @@ export function Footer() {
         <span aria-hidden="true">·</span>
         <Link
           href="/terms"
+          prefetch={false}
           className="underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 rounded"
         >
           {t("terms")}
