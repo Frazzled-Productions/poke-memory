@@ -67,7 +67,7 @@ export function NavLinks() {
         )}
       </ul>
       <WhatsNewIndicator />
-      <span className="inline-flex min-h-8 min-w-[4.5rem] items-center justify-end">
+      <span className="inline-flex min-h-8 items-center">
         <AuthButton />
       </span>
     </>

@@ -10,7 +10,7 @@ export async function Nav() {
   return (
     <header className="border-b border-theme-secondary bg-theme-primary pt-[env(safe-area-inset-top)]">
       <nav
-        className="mx-auto flex min-h-[60px] max-w-5xl items-center justify-between px-4 py-3"
+        className="mx-auto flex min-h-[56px] max-w-5xl items-center justify-between px-4 py-3"
         aria-label={t("ariaLabel")}
       >
         {/* Brand - always visible */}

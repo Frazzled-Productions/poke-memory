@@ -1,4 +1,4 @@
-import { snapToGeneratedWidth } from "@/lib/sprites/imageLoaderHelpers";
+import { resolveResponsiveSpriteWidth } from "@/lib/sprites/imageLoaderHelpers";
 import { PRACTICE_SPRITE_SIZE } from "@/lib/sprites/sizes";
 import { spriteVariantUrl } from "@/lib/sprites/url";
 
@@ -30,12 +30,13 @@ const RAW_SPRITE_PATH_RE = /^\/sprites\/pokemon\/(\d+)\.png$/;
 export function resolveSpriteDecodeUrl(
   url: string,
   width: number = PRACTICE_SPRITE_SIZE,
+  dpr?: number,
 ): string {
   const match = url.match(RAW_SPRITE_PATH_RE);
   if (!match) return url;
   const id = Number.parseInt(match[1]!, 10);
   if (!Number.isFinite(id)) return url;
-  return spriteVariantUrl(id, snapToGeneratedWidth(width));
+  return spriteVariantUrl(id, resolveResponsiveSpriteWidth(width, dpr));
 }
 
 // Bounded set of resolved URLs already proactively decoded in this tab so

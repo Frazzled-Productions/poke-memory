@@ -192,13 +192,66 @@ describe("decodeSpriteUrls", () => {
 });
 
 describe("resolveSpriteDecodeUrl", () => {
-  it("maps raw sprite PNG paths to pre-generated WebP paths snapped to width", () => {
-    expect(resolveSpriteDecodeUrl("/sprites/pokemon/25.png")).toBe(
+  it("maps raw sprite PNG paths to pre-generated WebP paths snapped to width and DPR (1x vs 2x Retina)", () => {
+    expect(resolveSpriteDecodeUrl("/sprites/pokemon/25.png", PRACTICE_SPRITE_SIZE, 1)).toBe(
       `/sprites/pokemon/webp/25/${PRACTICE_SPRITE_SIZE}.webp`,
     );
-    expect(resolveSpriteDecodeUrl("/sprites/pokemon/25.png", PICKER_SPRITE_SIZE)).toBe(
+    expect(resolveSpriteDecodeUrl("/sprites/pokemon/25.png", PICKER_SPRITE_SIZE, 1)).toBe(
       `/sprites/pokemon/webp/25/${PICKER_SPRITE_SIZE}.webp`,
     );
+    // On 2x / 3x Retina displays, next/image's 2x srcSet candidate snaps
+    // 150 * 2 = 300 -> 320.webp (matching img.currentSrc on Retina).
+    expect(resolveSpriteDecodeUrl("/sprites/pokemon/25.png", PICKER_SPRITE_SIZE, 2)).toBe(
+      `/sprites/pokemon/webp/25/${PRACTICE_SPRITE_SIZE}.webp`,
+    );
+    expect(resolveSpriteDecodeUrl("/sprites/pokemon/25.png", PICKER_SPRITE_SIZE, 3)).toBe(
+      `/sprites/pokemon/webp/25/${PRACTICE_SPRITE_SIZE}.webp`,
+    );
+  });
+
+  it("reads window.devicePixelRatio when dpr is omitted so 2x Retina decodes 320.webp for 150px picker tiles", async () => {
+    const origDpr = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+    const origImage = window.Image;
+    const loadedSrcs: string[] = [];
+    Object.defineProperty(window, "devicePixelRatio", {
+      value: 2,
+      configurable: true,
+    });
+    window.Image = class RecordingImage {
+      decoding = "";
+      private _src = "";
+      get src() {
+        return this._src;
+      }
+      set src(v: string) {
+        this._src = v;
+        loadedSrcs.push(v);
+      }
+      decode() {
+        return Promise.resolve();
+      }
+    } as unknown as typeof window.Image;
+
+    try {
+      _resetWarmDecodeCache();
+      await decodeSpriteUrls(["/sprites/pokemon/25.png"], 500, undefined, PICKER_SPRITE_SIZE);
+      warmDecodeSprites([{ src: "/sprites/pokemon/1.png", width: PICKER_SPRITE_SIZE }]);
+      expect(loadedSrcs).toEqual([
+        `/sprites/pokemon/webp/25/${PRACTICE_SPRITE_SIZE}.webp`,
+        `/sprites/pokemon/webp/1/${PRACTICE_SPRITE_SIZE}.webp`,
+      ]);
+    } finally {
+      window.Image = origImage;
+      _resetWarmDecodeCache();
+      if (origDpr) {
+        Object.defineProperty(window, "devicePixelRatio", origDpr);
+      } else {
+        Object.defineProperty(window, "devicePixelRatio", {
+          value: 1,
+          configurable: true,
+        });
+      }
+    }
   });
 
   it("passes already-resolved WebP paths and non-sprite paths through unchanged", () => {

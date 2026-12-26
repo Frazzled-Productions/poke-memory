@@ -47,10 +47,10 @@ export function MobileNavSlot() {
   }
 
   // bottom tab bar mode - show only auth + What's New in the header.
-  // Reserve min-h-9 (36px, matching NavDrawer's hamburger button) so neither
-  // AuthButton resolving nor switching nav modes shifts the header height.
+  // Reserve min-h-8 (32px, matching AuthButton) so AuthButton resolving after
+  // hydration never changes the 56px header height.
   return (
-    <div className="flex min-h-9 items-center gap-2 md:hidden">
+    <div className="flex min-h-8 items-center gap-2 md:hidden">
       <Suspense fallback={null}>
         <WhatsNewIndicator />
       </Suspense>
