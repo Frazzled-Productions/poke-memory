@@ -1,0 +1,35 @@
+## 1. D1 performance indexes and OpenSpec foundation
+
+- [x] 1.1 Add append-only `db/d1/migrations/0005_card_reviews_perf_indexes.sql` creating `card_reviews_user_due` (`WHERE hidden_since IS NULL`) and `card_reviews_user_updated`; verified by `npx wrangler d1 migrations apply DB --local` and `npx vitest run --project node lib/db lib/sync`.
+- [x] 1.2 Add `changelog.d/unreleased/pr2-perf-optimisations.md` and OpenSpec change `perf-hot-paths-2026`; verified by `openspec validate perf-hot-paths-2026 --strict` and `npm run lint`.
+
+## 2. Review hot path and swipe 60/120fps
+
+- [ ] 2.1 Refactor `components/review/useSwipeGrade.ts` to remove per-pixel `setSwipeState` updates, emit state transitions only when `(active, direction, committed)` changes, and use GPU `translate3d`; verified by render-count tests in `components/review/useSwipeGrade.test.tsx`.
+- [ ] 2.2 Optimise `components/review/ReviewSession.tsx` to memoise `buildSessionQueues`, read settings from state rather than inline `loadSettings()`, replace linear `.find()` calls with `cardMap`/`seedById`, and dynamically import `HigherOrLowerGame`; verified by `ReviewSession` unit tests and `e2e/practice.spec.ts`.
+
+## 3. Eliminate per-grade IDB and parse storm
+
+- [ ] 3.1 Update `lib/review/persistence.ts`, `components/pwa/usePwaBadge.ts`, and `components/pwa/useDocumentTitleBadge.ts` to deduplicate `storage` + `SESSION_CHANGED_EVENT` handling and read `dueCountCache` on same-tab updates; verified by `components/pwa/usePwaBadge.test.tsx` and `components/pwa/useDocumentTitleBadge.test.tsx`.
+- [ ] 3.2 Cache `"false"` as well as `"true"` in `lib/pasture/usePastureMasteryState.ts` and add an in-memory cache (invalidated on cross-tab `storage` events) in `lib/gradelog/persistence.ts`; verified by unit tests in `lib/gradelog/persistence.test.ts` and Pasture mastery tests.
+
+## 4. Service Worker IDB bypass and precache slimming
+
+- [ ] 4.1 Add an in-memory `hasOfflinePack` fast path in `app/sw.ts` (initialised lazily via store count, invalidated via SW message on pack change) so non-pack users bypass IndexedDB on `/sprites/*` and `/cries/*`; verified by SW unit tests and `npm run build`.
+- [ ] 4.2 Exclude `generated-locale-names.json` from precaching in `scripts/build-sw.mjs` so it loads via runtime SWR; verified by `scripts/build-sw.test.mjs` (or build verification) and `npm run build`.
+
+## 5. Sync waterfall, incremental pulls, and batched per-grade pushes
+
+- [ ] 5.1 Fold regional prefs into `pullUserSettingsRow` in `lib/sync/settings.ts`, add optional `sinceUpdatedAt` to `pullSession` (`lib/sync/cloud.ts`) and `sinceOccurredAt` to `pullGradeLog` (`lib/sync/gradeLog.ts`), and parallelise independent reads in `lib/sync/pullAndMerge.ts` with `Promise.all` and safe incremental cursors; verified by `lib/sync/*.test.ts`.
+- [ ] 5.2 Batch multi-card drains in `lib/sync/usePerGradeSync.ts` into a single upsert with `23514` per-row fallback; verified by `components/sync/usePerGradeSync*.test.tsx`.
+
+## 6. Page/component memoisation, Pasture rAF cleanup, CLS, and root contexts
+
+- [ ] 6.1 Memoise `enrichedPokemon` in `app/pokedex/page.tsx` and filtered items in `components/pokedex/PokedexFiltered.tsx`; cache static `Intl.DateTimeFormat` instances in `lib/utils/format-date.ts`; verified by `lib/utils/format-date.test.ts` and Pokédex tests.
+- [ ] 6.2 Cancel off-screen/hidden `requestAnimationFrame` loops in `components/pasture/useIdleBehaviour.ts`, memoise Pasture derivations and `PasturePokemon` (`app/pasture/page.tsx`, `components/pasture/PasturePokemon.tsx`), and compute `firstSeenLabel` lazily; verified by `components/pasture/useIdleBehaviour.test.tsx` and `e2e/pasture.spec.ts`.
+- [ ] 6.3 Memoise Stats derivations (`app/stats/page.tsx`), cache `ReviewHeatmap` bounds on mouse enter (`components/stats/ReviewHeatmap.tsx`), pass `include: ["mastery"]` on Journey (`app/journey/page.tsx`), gate duplicate Stats/Journey `pullSession` calls on staleness, and dynamically import Settings QA/modal panels (`app/settings/page.tsx`); verified by page unit tests and `npm run check:bundle`.
+- [ ] 6.4 Eliminate post-hydration CLS in `components/onboarding/PwaInstallNudge.tsx` and `components/review/StreakBadge.tsx`, and memoise all 6 root context provider values (`AuthContext`, `SuperuserContext`, `DashboardSnapshotContext`, `FavouriteThemeProvider`, `SeedContext`, `PokemonLocaleContext` with `e.key` filtering); verified by component unit tests.
+
+## 7. Full verification gates
+
+- [ ] 7.1 Run `npx vitest run --project node lib/db lib/sync`, `npx wrangler d1 migrations apply DB --local`, `npm run pre-pr`, `openspec validate perf-hot-paths-2026 --strict`, `PERF_BUDGET=1 npx playwright test e2e/perf-budget.spec.ts --project=chromium --project=mobile-safari`, and `npx playwright test e2e/practice.spec.ts e2e/pokedex.spec.ts e2e/pasture.spec.ts --project=chromium --project=mobile-safari`.
