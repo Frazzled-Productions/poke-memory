@@ -17,7 +17,10 @@ const CACHE_SECONDS = 3600;
  * and by Cache-Control, so the database sees at most a handful of COUNT(*)
  * reads an hour from the badge.
  */
-export async function GET() {
+export async function GET(request?: Request) {
+  if (request && new URL(request.url).search) {
+    return NextResponse.redirect(new URL("/api/stats/users", request.url), 308);
+  }
   try {
     const count = await countUsers((await getEnv()).DB);
     return NextResponse.json(

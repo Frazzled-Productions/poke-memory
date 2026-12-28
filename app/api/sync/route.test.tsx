@@ -73,7 +73,7 @@ function makeCard(overrides: Record<string, unknown> = {}): Record<string, unkno
 function makeRequest(body: unknown): Request {
   return new Request("http://localhost/api/sync", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { Origin: "http://localhost", "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
 }
@@ -81,7 +81,7 @@ function makeRequest(body: unknown): Request {
 function makeRawRequest(body: string): Request {
   return new Request("http://localhost/api/sync", {
     method: "POST",
-    headers: { "Content-Type": "text/plain" },
+    headers: { Origin: "http://localhost", "Content-Type": "application/json" },
     body,
   });
 }
@@ -276,4 +276,42 @@ describe("POST /api/sync", () => {
       expect((await cardsOf(bob))[0].reps).toBe(4);
     });
   });
+});
+
+it("rejects missing and sibling origins before reading the body", async () => {
+  for (const origin of [null, "https://qa.pokememory.com"]) {
+    const req = makeRequest({});
+    if (origin) req.headers.set("Origin", origin);
+    else req.headers.delete("Origin");
+    expect((await POST(req)).status).toBe(403);
+    expect(req.bodyUsed).toBe(false);
+  }
+});
+
+it("requires a bounded JSON object", async () => {
+  const req = makeRequest({});
+  req.headers.set("Content-Type", "text/plain");
+  expect((await POST(req)).status).toBe(415);
+  expect((await POST(makeRequest(null))).status).toBe(400);
+  expect((await POST(makeRequest([null]))).status).toBe(400);
+  const large = await POST(makeRequest({ value: "é".repeat(512000 / 2) }));
+  expect(large.status).toBe(413);
+});
+
+it("rejects null cards and excessive batches", async () => {
+  for (const cards of [[null], Array(501).fill({})]) {
+    const res = await POST(makeRequest({ cards }));
+    expect(res.status).toBe(400);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  }
+});
+
+it("rejects oversized declarations without reading and accepts beacon JSON with charset", async () => {
+  const oversized = makeRequest({ cards: [] });
+  oversized.headers.set("content-length", "512001");
+  expect((await POST(oversized)).status).toBe(413);
+  expect(oversized.bodyUsed).toBe(false);
+  const beacon = makeRequest({ cards: [] });
+  beacon.headers.set("content-type", "application/json; charset=UTF-8");
+  expect((await POST(beacon)).status).toBe(200);
 });

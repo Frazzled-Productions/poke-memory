@@ -1,6 +1,6 @@
 ## MODIFIED Requirements
 ### Requirement: The resubscribe route replaces a rotated subscription
-`POST /api/push/resubscribe` SHALL require exact Origin and a session (401 without one), read a JSON object of at most 8192 bytes, answer 400 `invalid_json` or `invalid_payload` unless `endpoint` is a string on a known push host and `p256dh` and `auth` are non-empty strings, then delete the caller's row for that endpoint and insert the new one. Both gateway and rotation SHALL limit endpoint, p256dh and auth secret to 2048, 256 and 128 characters respectively. Failures SHALL answer 500 `delete_failed` or `insert_failed`. It SHALL NOT remove the row for the previous endpoint.
+Rotation SHALL require exact Origin, a session and a JSON object within 8192 bytes. Both gateway and rotation SHALL cap endpoint, p256dh and auth secret at 2048, 256 and 128 characters. Rotation SHALL require a known host and non-empty keys, replace only the caller's row for this endpoint and report delete_failed or insert_failed on database errors.
 
 #### Scenario: Signed out
 - **WHEN** a valid body arrives with no session

@@ -12,6 +12,7 @@ import * as Sentry from "@sentry/nextjs";
 import {
   SENTRY_DATA_COLLECTION,
   scrubSentryEvent,
+  stripUrlQueryAndFragment,
   sentryEnvironment,
 } from "@/lib/observability/sentryPrivacy";
 
@@ -51,7 +52,7 @@ export function onRouterTransitionStart(
 ): void {
   Sentry.addBreadcrumb({
     category: "navigation",
-    message: url,
+    message: stripUrlQueryAndFragment(url),
     level: "info",
   });
 }

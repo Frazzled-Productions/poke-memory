@@ -35,6 +35,7 @@
  *
  * Writes return data: null (the app never asks for the written rows back).
  */
+import { validPushFields } from "@/lib/api/parseJsonBody";
 import type { D1DatabaseLike } from "./d1";
 import { DbError, isDbError, toDbError } from "./errors";
 import { forUser, type Filter, type FilterOp, type OrderBy, type Row } from "./scope";
@@ -230,6 +231,9 @@ function parseRows(table: GatewayTable, raw: unknown, allowed: readonly string[]
         throw new BadRequest("42501", `${table}.${key} cannot be written from the browser`);
       }
     }
+    if (table === "push_subscriptions" && !validPushFields(row)) {
+      throw new BadRequest("42601", "invalid push subscription fields");
+    }
     return row;
   });
 }
@@ -258,7 +262,10 @@ function failure(err: unknown): GatewayResult {
   }
   const dbError = isDbError(err) ? err : toDbError(err);
   const status = dbError.code === "42501" ? 403 : BAD_REQUEST_CODES.has(dbError.code) ? 400 : 200;
-  if (dbError.code === "XX000") console.error("[api/db] database error", dbError.message);
+  if (dbError.code === "XX000") {
+    console.error("[api/db] database error", dbError.message);
+    return { status, body: errorBody("XX000", "internal database error") };
+  }
   return { status, body: errorBody(dbError.code, dbError.message, dbError.details, dbError.hint) };
 }
 

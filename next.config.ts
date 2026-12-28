@@ -1,3 +1,4 @@
+import { securityHeaders } from "./lib/security/headers";
 import type { NextConfig } from "next";
 import createNextIntlPlugin from "next-intl/plugin";
 import { withSentryConfig } from "@sentry/nextjs/config";
@@ -44,7 +45,11 @@ const nextConfig: NextConfig = {
   //   must claim the whole-site scope "/". The Route Handler previously set this
   //   header itself; for the static asset it is applied here.
   async headers() {
+    const baseline = (path: string) =>
+      Object.entries(securityHeaders(path, { local: true, dev: process.env.NODE_ENV === "development" }))
+        .map(([key, value]) => ({ key, value }));
     return [
+      { source: "/(.*)", headers: baseline("/") },
       {
         source: "/sw/sw.js",
         headers: [
@@ -64,6 +69,7 @@ const nextConfig: NextConfig = {
       {
         source: "/settings/optimiser",
         headers: [
+          ...baseline("/settings/optimiser"),
           { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
           { key: "Cross-Origin-Embedder-Policy", value: "require-corp" },
         ],
@@ -75,6 +81,7 @@ const nextConfig: NextConfig = {
       {
         source: "/fsrs/:path*",
         headers: [
+          ...baseline("/fsrs/:path*"),
           { key: "Cross-Origin-Embedder-Policy", value: "require-corp" },
           { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
         ],

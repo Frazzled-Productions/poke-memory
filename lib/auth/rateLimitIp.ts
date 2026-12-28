@@ -32,6 +32,9 @@ export type RateLimitAction = (typeof RATE_LIMIT_ACTIONS)[number];
  *
  * The raw IP is never stored or logged by this function or its callers.
  */
-export function hashIp(rawIp: string, salt: string | undefined): string {
+export function hashIp(rawIp: string, salt: string | undefined, deployment?: string): string {
+  if (deployment === "cloudflare-production" && !salt?.trim()) {
+    throw new Error("Missing production RATE_LIMIT_SALT");
+  }
   return createHash("sha256").update((salt || "dev-salt") + rawIp).digest("hex"); // 64-char hex
 }
