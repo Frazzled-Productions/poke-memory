@@ -881,4 +881,129 @@ describe("aborted IndexedDB transactions never emit unhandled rejections (#2498,
     expect(unhandled.map(String)).toEqual([]);
     expect(await idbTryGet("k")).toEqual({ status: "ok", value: "saved-value" });
   });
+
+  it("late abort after get resolves: idbGet returns null and isolates only that key with zero unhandled rejections", async () => {
+    const { openAppDb, idbSet, idbGet, idbReconnect, isIdbAvailable } = await import("./db");
+    await openAppDb();
+    await idbSet("k", "saved-value");
+    await idbSet("other", "other-value");
+
+    const origGet = IDBObjectStore.prototype.get;
+    const spy = vi
+      .spyOn(IDBObjectStore.prototype, "get")
+      .mockImplementationOnce(function (this: IDBObjectStore, query) {
+        const req = origGet.call(this, query);
+        const origAdd = req.addEventListener.bind(req);
+        req.addEventListener = function (
+          type: string,
+          listener: EventListenerOrEventListenerObject,
+          options?: boolean | AddEventListenerOptions,
+        ) {
+          origAdd(type, listener, options);
+          if (type === "success") {
+            origAdd("success", () => {
+              try {
+                req.transaction?.abort();
+              } catch {
+                // already ended
+              }
+            });
+          }
+        } as typeof req.addEventListener;
+        return req;
+      });
+
+    expect(await idbGet("k")).toBeNull();
+    spy.mockRestore();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(unhandled.map(String)).toEqual([]);
+    expect(isIdbAvailable("k")).toBe(false);
+    expect(isIdbAvailable("other")).toBe(true);
+    expect(await idbGet("other")).toBe("other-value");
+
+    idbReconnect("k");
+    expect(await idbGet("k")).toBe("saved-value");
+  });
+
+  it("late abort after get resolves: idbTryGet retries once and exhausts retries on repeated late aborts with zero unhandled rejections", async () => {
+    const { openAppDb, idbSet, idbTryGet } = await import("./db");
+    await openAppDb();
+    await idbSet("k", "saved-value");
+
+    const origGet = IDBObjectStore.prototype.get;
+    const abortAfterGetSuccess = () =>
+      vi
+        .spyOn(IDBObjectStore.prototype, "get")
+        .mockImplementationOnce(function (this: IDBObjectStore, query) {
+          const req = origGet.call(this, query);
+          const origAdd = req.addEventListener.bind(req);
+          req.addEventListener = function (
+            type: string,
+            listener: EventListenerOrEventListenerObject,
+            options?: boolean | AddEventListenerOptions,
+          ) {
+            origAdd(type, listener, options);
+            if (type === "success") {
+              origAdd("success", () => {
+                try {
+                  req.transaction?.abort();
+                } catch {
+                  // already ended
+                }
+              });
+            }
+          } as typeof req.addEventListener;
+          return req;
+        });
+
+    // One late abort: first attempt fails on tx.done, retry succeeds.
+    abortAfterGetSuccess();
+    expect(await idbTryGet("k")).toEqual({ status: "ok", value: "saved-value" });
+
+    // Two late aborts in a row: retry exhausts and reports failed cleanly.
+    abortAfterGetSuccess();
+    abortAfterGetSuccess();
+    expect(await idbTryGet("k")).toEqual({ status: "failed" });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(unhandled.map(String)).toEqual([]);
+    expect(await idbTryGet("k")).toEqual({ status: "ok", value: "saved-value" });
+  });
+
+  it("late async tx.done rejection after get resolves: idbGet isolates key and idbTryGet exhausts retries with zero unhandled rejections", async () => {
+    let txCalls = 0;
+    vi.doMock("idb", () => ({
+      openDB: vi.fn().mockResolvedValue({
+        objectStoreNames: { contains: () => true },
+        transaction: vi.fn(() => {
+          txCalls += 1;
+          const done = new Promise<void>((_resolve, reject) => {
+            setTimeout(() => reject(new DOMException("AbortError", "AbortError")), 5);
+          });
+          return {
+            store: { get: vi.fn().mockResolvedValue("value-from-aborted-tx") },
+            done,
+          };
+        }),
+        close: vi.fn(),
+      }),
+    }));
+
+    const { idbGet, idbTryGet, isIdbAvailable } = await import("./db");
+
+    // idbGet must wait for done, return null, and turn off only "k".
+    expect(await idbGet("k")).toBeNull();
+    expect(txCalls).toBe(1);
+    expect(isIdbAvailable("k")).toBe(false);
+    expect(isIdbAvailable("other")).toBe(true);
+
+    // idbTryGet must retry once (2 transactions total) and report failed.
+    expect(await idbTryGet("k")).toEqual({ status: "failed" });
+    expect(txCalls).toBe(3);
+
+    vi.doUnmock("idb");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(unhandled.map(String)).toEqual([]);
+  });
 });

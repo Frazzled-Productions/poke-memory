@@ -38,18 +38,53 @@ async function deleteIdbDatabase(): Promise<void> {
   });
 }
 
-function scheduleAbortOnNextTransaction(origTx: typeof IDBDatabase.prototype.transaction) {
+function scheduleReadAborts(
+  origTx: typeof IDBDatabase.prototype.transaction,
+  modes: readonly ("early" | "late")[],
+) {
+  let index = 0;
   return vi
     .spyOn(IDBDatabase.prototype, "transaction")
-    .mockImplementationOnce(function (this: IDBDatabase, ...args) {
+    .mockImplementation(function (this: IDBDatabase, ...args) {
       const tx = origTx.apply(this, args);
-      queueMicrotask(() => {
-        try {
-          tx.abort();
-        } catch {
-          // already ended
-        }
-      });
+      const mode = modes[index++];
+      if (mode === "early") {
+        queueMicrotask(() => {
+          try {
+            tx.abort();
+          } catch {
+            // already ended
+          }
+        });
+      } else if (mode === "late") {
+        const origObjectStore = tx.objectStore.bind(tx);
+        tx.objectStore = function (name: string) {
+          const store = origObjectStore(name);
+          const origGet = store.get.bind(store);
+          store.get = function (query: IDBValidKey | IDBKeyRange) {
+            const req = origGet(query);
+            const origAdd = req.addEventListener.bind(req);
+            req.addEventListener = function (
+              type: string,
+              listener: EventListenerOrEventListenerObject,
+              options?: boolean | AddEventListenerOptions,
+            ) {
+              origAdd(type, listener, options);
+              if (type === "success") {
+                origAdd("success", () => {
+                  try {
+                    tx.abort();
+                  } catch {
+                    // already ended
+                  }
+                });
+              }
+            } as typeof req.addEventListener;
+            return req;
+          } as typeof store.get;
+          return store;
+        } as typeof tx.objectStore;
+      }
       return tx;
     });
 }
@@ -124,14 +159,15 @@ describe("lib/idb/db.ts seeded invariants (#2498, #2496)", () => {
             if (hadLog !== null) oracle.set(KEY_GRADE_LOG, hadLog);
           }
         } else if (op === 1) {
-          // Normal or aborted idbGet.
+          // Normal, early-aborted, or late-aborted (after get resolves) idbGet.
           const abort = rng.bool(0.5);
           if (abort && isIdbAvailable(key)) {
             await openAppDb();
-            const spy = scheduleAbortOnNextTransaction(origTx);
+            const mode = rng.bool(0.5) ? "late" : "early";
+            const spy = scheduleReadAborts(origTx, [mode]);
             const got = await idbGet(key);
             spy.mockRestore();
-            expect(got, `seed=${seed} step=${step} aborted idbGet`).toBeNull();
+            expect(got, `seed=${seed} step=${step} aborted idbGet (${mode})`).toBeNull();
             expect(isIdbAvailable(key), `seed=${seed} step=${step} key turned off`).toBe(false);
           } else {
             const got = await idbGet(key);
@@ -142,14 +178,15 @@ describe("lib/idb/db.ts seeded invariants (#2498, #2496)", () => {
             }
           }
         } else if (op === 2) {
-          // idbTryGet with 0, 1, or 2 injected readonly transaction aborts.
+          // idbTryGet with 0, 1, or 2 sequential readonly transaction aborts (early or late).
           await openAppDb();
           const abortCount = rng.int(0, 2);
-          const spies = Array.from({ length: abortCount }, () =>
-            scheduleAbortOnNextTransaction(origTx),
+          const modes = Array.from({ length: abortCount }, () =>
+            rng.bool(0.5) ? ("late" as const) : ("early" as const),
           );
+          const spy = abortCount > 0 ? scheduleReadAborts(origTx, modes) : null;
           const res = await idbTryGet(key);
-          for (const spy of spies) spy.mockRestore();
+          spy?.mockRestore();
           if (abortCount >= 2) {
             expect(res, `seed=${seed} step=${step} double-aborted idbTryGet`).toEqual({
               status: "failed",
