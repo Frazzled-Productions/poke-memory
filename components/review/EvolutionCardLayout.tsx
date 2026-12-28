@@ -150,7 +150,7 @@ export function EvolutionCardLayout({
   );
 
   return (
-    <div className={`flex flex-col items-center gap-2 sm:gap-4 ${FLASHCARD_SHELL}`}>
+    <div className={`flex flex-col items-center gap-2 md:gap-4 ${FLASHCARD_SHELL}`}>
       <DirectionBadge direction={direction} />
       <p className="text-base font-semibold text-surface-fg sm:text-lg">
         {prompt}
@@ -199,7 +199,7 @@ export function EvolutionCardLayout({
               <NameTtsButton name={resolvedAnswerName} id={answerId} size="reveal" />
             </div>
             {fact && (
-              <div className="w-full mt-1 text-center sm:mt-2">
+              <div className="w-full mt-1 text-center md:mt-2">
                 <span className={CARD_FACT_LABEL}>
                   {fact.label}
                 </span>

@@ -11,7 +11,7 @@ import { QueueCounterRow } from "@/components/review/QueueCounterRow";
 /** Raised surface for the active flashcard. The width is explicit so the card
  *  does not change size when the answer appears. */
 export const FLASHCARD_SHELL =
-  "w-[min(32rem,calc(100vw-2rem))] max-w-full rounded-2xl border border-[var(--theme-secondary)]/50 bg-surface p-3 text-surface-fg shadow-sm ring-1 ring-inset ring-white/40 sm:p-5 dark:ring-white/5";
+  "w-[min(32rem,calc(100vw-2rem))] max-w-full rounded-2xl border border-[var(--theme-secondary)]/50 bg-surface p-3 text-surface-fg shadow-sm ring-1 ring-inset ring-white/40 md:p-5 dark:ring-white/5";
 
 /** Large prompt sprite. The tallest size needs both width (md) and height, so
  *  landscape phones do not clip the controls. */
@@ -99,7 +99,11 @@ export function handleCardKey(
   }
 }
 
-/** A feedback hold that can be skipped, and is cancelled on unmount. */
+/**
+ * A feedback hold that can be skipped. On unmount a pending hold is flushed,
+ * not dropped, so leaving Practice mid-hold still records the answer (the old
+ * bare setTimeout fired after unmount too).
+ */
 export function useFeedbackHold(ms: number) {
   const pendingRef = useRef<(() => void) | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -116,7 +120,7 @@ export function useFeedbackHold(ms: number) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
+      flush();
     };
   }, []);
 
@@ -282,7 +286,9 @@ export function ReviewCardLayout({
   }
 
   // Outer gap differs between flip and reverse variants.
-  const outerGap = variant === "reverse" ? "gap-2 sm:gap-4" : "gap-2 sm:gap-8";
+  // md: (not sm:) so landscape phones (640-767 px wide, ~375 px tall) keep the
+  // compact mobile spacing; the body is still a fixed-height shell there.
+  const outerGap = variant === "reverse" ? "gap-2 md:gap-4" : "gap-2 md:gap-8";
 
   // Card region always uses overflow-hidden. The SpritePicker content scales
   // to fit the available flex-1 height rather than scrolling (#1839 followup).
@@ -354,7 +360,13 @@ export function ReviewCardLayout({
       {/* Session stats: hidden on mobile to keep grade buttons in view
           (#1087). Each variant supplies a pre-wrapped element that carries
           the correct `hidden sm:*` class for its display model. */}
-      {statsPanel !== undefined && statsPanel !== null && statsPanel}
+      {/* The md: wrapper also hides it on landscape phones (640-767 px),
+          where the variants' own `sm:` reveal would push the grade buttons
+          under the tab bar. `md:contents` leaves the panel's own display
+          model untouched from md up. */}
+      {statsPanel !== undefined && statsPanel !== null && (
+        <div className="hidden md:contents">{statsPanel}</div>
+      )}
 
       {/* Badge toast */}
       {badgeToastSlot}

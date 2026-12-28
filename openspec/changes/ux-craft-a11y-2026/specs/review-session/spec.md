@@ -44,7 +44,8 @@ focus to the control that opened it when it closes.
 The four grades SHALL use one palette (`lib/theme/grade-palette.ts`, mirrored as `--grade-*` tokens in
 `app/globals.css`): Again red, Hard amber, Good green, Easy blue. Every button label SHALL be at least 4.5:1 on
 its fill and its hover fill. Grade buttons, the swipe hint, the Practice sidebar recents and the grade
-breakdown bar SHALL all use it. Interval previews SHALL use tabular figures at no less than 90% opacity.
+breakdown bar SHALL all use it. Interval previews SHALL use tabular figures at full opacity, so they keep the
+same 4.5:1 as the label.
 
 #### Scenario: Grade buttons on any theme
 - **WHEN** the grade buttons render under any mascot and intensity
@@ -56,10 +57,11 @@ breakdown bar SHALL all use it. Interval previews SHALL use tabular figures at n
 
 ### Requirement: The flashcard is an elevated surface with a calm reveal
 
-The active flashcard SHALL sit on a raised card surface (`bg-surface`, `text-surface-fg`, border, shadow) above
-the page, and the answer SHALL enter with a short rise and fade only when the user has not asked for reduced
-motion. With Reduce Motion on, the answer SHALL appear at once. On devices with a hover pointer the reveal and
-grade controls SHALL show their key (`Space`; `1`, `2`, `4`, `5`) as a keycap hint.
+The active flip, evolution, multiple-choice and typed-entry card SHALL sit on a raised card surface
+(`bg-surface`, `text-surface-fg`, border, shadow) above the page; the reverse sprite picker keeps its edge-to-edge
+tile grid. The answer SHALL enter with a short rise and fade only when the user has not asked for reduced motion.
+With Reduce Motion on, the answer SHALL appear at once. On devices with a hover pointer the grade buttons SHALL
+show their key (`1`, `2`, `4`, `5`) as a keycap hint.
 
 #### Scenario: Reveal with Reduce Motion on
 - **WHEN** `prefers-reduced-motion: reduce` is set and a card is revealed

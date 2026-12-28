@@ -246,7 +246,7 @@ export function GradeButtons({
             >
               <span className="block leading-tight">{label}</span>
               {previews?.[grade] && (
-                <span className="block text-xs font-normal opacity-90 tabular-nums mt-0.5 leading-none">
+                <span className="block text-xs font-medium tabular-nums mt-0.5 leading-none">
                   {previews[grade]}
                 </span>
               )}

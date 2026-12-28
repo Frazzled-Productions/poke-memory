@@ -257,7 +257,7 @@ export function NavDrawer() {
                       LINK_BASE,
                       isActive
                         ? "bg-theme-fg-on-primary text-theme-primary"
-                        : "text-theme-fg-on-primary opacity-75 [@media(hover:hover)]:hover:opacity-100",
+                        : "text-theme-fg-on-primary underline-offset-4 [@media(hover:hover)]:hover:underline",
                     ].join(" ")}
                   >
                     {tNav(key)}
@@ -275,7 +275,7 @@ export function NavDrawer() {
                     LINK_BASE,
                     pastureActive
                       ? "bg-theme-fg-on-primary text-theme-primary"
-                      : "text-theme-fg-on-primary opacity-75 hover:opacity-100",
+                      : "text-theme-fg-on-primary underline-offset-4 [@media(hover:hover)]:hover:underline",
                   ].join(" ")}
                 >
                   {tNav("pasture")}

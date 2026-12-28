@@ -38,7 +38,7 @@ export function QueueStateBadge({ state, forceCardsGraduated = false }: Props) {
       <span
         role="status"
         aria-live="off"
-        aria-label={`Card queue state: ${label}`}
+        aria-label={t("badgeAriaLabel", { label })}
         className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${COLOURS[queue]}`}
       >
         {label}

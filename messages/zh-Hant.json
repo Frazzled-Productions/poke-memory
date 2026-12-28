@@ -469,7 +469,14 @@
       "clearAriaLabel": "清除 QA 種子資料"
     },
     "deleteAccount": {
-      "inputAriaLabel": "輸入 DELETE 以確認刪除帳戶"
+      "inputAriaLabel": "輸入 DELETE 以確認刪除帳戶",
+      "title": "要刪除你的帳戶嗎？",
+      "body": "這會從雲端和本裝置永久刪除你的帳戶及其全部資料（複習紀錄、連續天數、設定和登入身分），且無法復原。請輸入 <strong>DELETE</strong> 以確認。",
+      "placeholder": "輸入 DELETE 以確認",
+      "genericError": "發生問題，請再試一次。",
+      "cancel": "取消",
+      "confirm": "刪除帳戶",
+      "deleting": "正在刪除…"
     },
     "language": {
       "label": "語言",
@@ -622,7 +629,10 @@
       "noAlternateForms": "當前種子中沒有異形態。",
       "matchCount": "{total} 隻中有 {match} 隻符合",
       "hiddenCardsPaused": "隱藏的卡片已暫停：它們的複習日期會向後推移，因此刪除範圍不會讓過期卡片湧入佇列。",
-      "presetFavourites": "最愛"
+      "presetFavourites": "最愛",
+      "generationAriaLabel": "第 {roman} 世代",
+      "selectAll": "全選",
+      "clearAll": "全部清除"
     },
     "direction": {
       "name": "這是哪隻寶可夢？",
@@ -676,7 +686,8 @@
       "infoAriaLabel": "關於佇列狀態",
       "infoNew": "新卡：你還未複習過這張卡片。",
       "infoLearning": "學習中：卡片正處於短間隔學習步驟中。在進入長期複習之前，它將以較短的間隔多次出現。",
-      "infoReview": "複習：卡片已進入長期複習階段。排程器會根據你的記憶情況，將複習間隔設定為數天或數週。"
+      "infoReview": "複習：卡片已進入長期複習階段。排程器會根據你的記憶情況，將複習間隔設定為數天或數週。",
+      "badgeAriaLabel": "卡片佇列狀態：{label}"
     },
     "storageFullBanner": "儲存空間已滿，進度無法儲存。",
     "storageFullDismiss": "關閉",
@@ -789,7 +800,7 @@
     "mastered": "已掌握",
     "masteredAround": "約 {date} 掌握",
     "heartedBadge": "已點亮愛心",
-    "tileLockedAriaLabel": "Pokémon #{number}，已鎖定",
+    "tileLockedAriaLabel": "寶可夢 #{number}，已鎖定",
     "tileLearningAriaLabel": "{name}，學習中",
     "tileMasteredAriaLabel": "{name}，已掌握",
     "playCryAriaLabel": "播放{name}的叫聲"

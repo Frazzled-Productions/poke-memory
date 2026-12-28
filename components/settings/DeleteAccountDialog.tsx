@@ -58,7 +58,7 @@ export function DeleteAccountDialog({ open, onClose, onConfirm }: Props) {
       setError(
         err instanceof Error
           ? err.message
-          : "Something went wrong. Please try again.",
+          : t("genericError"),
       );
       setPending(false);
     }
@@ -75,22 +75,21 @@ export function DeleteAccountDialog({ open, onClose, onConfirm }: Props) {
         id="delete-account-dialog-title"
         className="text-lg font-semibold text-surface-fg"
       >
-        Delete your account?
+        {t("title")}
       </h2>
       <p
         id="delete-account-dialog-desc"
         className="mt-2 max-w-sm text-sm text-surface-muted"
       >
-        This permanently erases your account and all of its data (review
-        history, streaks, settings, and your sign-in identity) from the cloud
-        and this device. It cannot be undone. Type{" "}
-        <strong className="text-surface-fg">DELETE</strong> to confirm.
+        {t.rich("body", {
+          strong: (chunks) => <strong className="text-surface-fg">{chunks}</strong>,
+        })}
       </p>
       <input
         type="text"
         value={value}
         onChange={(e) => setValue(e.target.value)}
-        placeholder="Type DELETE to confirm"
+        placeholder={t("placeholder")}
         aria-label={t("inputAriaLabel")}
         autoCapitalize="none"
         autoCorrect="off"
@@ -110,7 +109,7 @@ export function DeleteAccountDialog({ open, onClose, onConfirm }: Props) {
           disabled={pending}
           className="min-h-[44px] rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold text-surface-fg transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 disabled:opacity-50 dark:border-zinc-700"
         >
-          Cancel
+          {t("cancel")}
         </button>
         <button
           type="button"
@@ -118,7 +117,7 @@ export function DeleteAccountDialog({ open, onClose, onConfirm }: Props) {
           disabled={value !== "DELETE" || pending}
           className="min-h-[44px] rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-red-600 dark:hover:bg-red-500"
         >
-          {pending ? "Deleting…" : "Delete account"}
+          {pending ? t("deleting") : t("confirm")}
         </button>
       </div>
     </dialog>

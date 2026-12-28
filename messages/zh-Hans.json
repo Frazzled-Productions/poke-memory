@@ -469,7 +469,14 @@
       "clearAriaLabel": "清除 QA 种子数据"
     },
     "deleteAccount": {
-      "inputAriaLabel": "输入 DELETE 以确认删除账户"
+      "inputAriaLabel": "输入 DELETE 以确认删除账户",
+      "title": "要删除你的账户吗？",
+      "body": "这会从云端和本设备永久删除你的账户及其全部数据（复习记录、连续天数、设置和登录身份），且无法撤销。请输入 <strong>DELETE</strong> 以确认。",
+      "placeholder": "输入 DELETE 以确认",
+      "genericError": "出了点问题，请重试。",
+      "cancel": "取消",
+      "confirm": "删除账户",
+      "deleting": "正在删除…"
     },
     "language": {
       "label": "语言",
@@ -622,7 +629,10 @@
       "noAlternateForms": "当前种子中没有异形态。",
       "matchCount": "{total} 只中有 {match} 只匹配",
       "hiddenCardsPaused": "隐藏的卡片已暂停：它们的复习日期会向后推移，因此删除范围不会让过期卡片涌入队列。",
-      "presetFavourites": "最爱"
+      "presetFavourites": "最爱",
+      "generationAriaLabel": "第 {roman} 世代",
+      "selectAll": "全选",
+      "clearAll": "全部清除"
     },
     "direction": {
       "name": "这是哪只 Pokémon？",
@@ -676,7 +686,8 @@
       "infoAriaLabel": "关于队列状态",
       "infoNew": "新卡：你还没有复习过这张卡片。",
       "infoLearning": "学习中：卡片处于短间隔学习步骤中。在进入长期复习之前，它将以较短的间隔多次出现。",
-      "infoReview": "复习：卡片已进入长期复习阶段。调度器会根据你的记忆情况，将复习间隔设置为数天或数周。"
+      "infoReview": "复习：卡片已进入长期复习阶段。调度器会根据你的记忆情况，将复习间隔设置为数天或数周。",
+      "badgeAriaLabel": "卡片队列状态：{label}"
     },
     "storageFullBanner": "存储空间已满，进度无法保存。",
     "storageFullDismiss": "关闭",
@@ -789,7 +800,7 @@
     "mastered": "已掌握",
     "masteredAround": "约 {date} 掌握",
     "heartedBadge": "已点亮爱心",
-    "tileLockedAriaLabel": "Pokémon #{number}，已锁定",
+    "tileLockedAriaLabel": "宝可梦 #{number}，已锁定",
     "tileLearningAriaLabel": "{name}，学习中",
     "tileMasteredAriaLabel": "{name}，已掌握",
     "playCryAriaLabel": "播放{name}的叫声"

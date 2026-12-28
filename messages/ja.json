@@ -469,7 +469,14 @@
       "clearAriaLabel": "QA シードデータをクリア"
     },
     "deleteAccount": {
-      "inputAriaLabel": "DELETE と入力してアカウント削除を確認"
+      "inputAriaLabel": "DELETE と入力してアカウント削除を確認",
+      "title": "アカウントを削除しますか？",
+      "body": "アカウントとそのすべてのデータ（復習履歴、連続記録、設定、サインイン情報）をクラウドとこの端末から完全に消去します。元に戻すことはできません。確認のため <strong>DELETE</strong> と入力してください。",
+      "placeholder": "確認のため DELETE と入力",
+      "genericError": "問題が発生しました。もう一度お試しください。",
+      "cancel": "キャンセル",
+      "confirm": "アカウントを削除",
+      "deleting": "削除中…"
     },
     "language": {
       "label": "言語",
@@ -622,7 +629,10 @@
       "noAlternateForms": "現在のシードに異なるフォルムはありません。",
       "matchCount": "{total} 匹中 {match} 匹が一致",
       "hiddenCardsPaused": "非表示のカードは一時停止されています。スコープを削除してもレビュー期限切れのカードが溢れることはありません。",
-      "presetFavourites": "お気に入り"
+      "presetFavourites": "お気に入り",
+      "generationAriaLabel": "第{roman}世代",
+      "selectAll": "すべて選択",
+      "clearAll": "すべて解除"
     },
     "direction": {
       "name": "この Pokémon の名前は？",
@@ -676,7 +686,8 @@
       "infoAriaLabel": "キュー状態について",
       "infoNew": "新規: このカードはまだ復習されていません。",
       "infoLearning": "学習中: カードは短い間隔の学習ステップにあります。長期復習に入るまで、短い間隔で何度か表示されます。",
-      "infoReview": "復習: カードは長期復習に卒業しました。スケジューラーがあなたの記憶に基づいて、数日から数週間の間隔で復習を設定します。"
+      "infoReview": "復習: カードは長期復習に卒業しました。スケジューラーがあなたの記憶に基づいて、数日から数週間の間隔で復習を設定します。",
+      "badgeAriaLabel": "カードのキュー状態: {label}"
     },
     "storageFullBanner": "ストレージが満杯のため進捗の保存が無効になっています。",
     "storageFullDismiss": "閉じる",
@@ -692,7 +703,7 @@
       "incorrectSuffix": "（不正解）",
       "spriteAlt": "ポケモンの画像（下から名前を選んでください）",
       "instruction": "このポケモンの正しい名前を選んでください。",
-      "notQuite": "おしい！正解は {name}"
+      "notQuite": "不正解！正解は {name}"
     },
     "higherOrLower": {
       "sectionAriaLabel": "高い or 低いミニゲーム",
@@ -789,7 +800,7 @@
     "mastered": "習得済み",
     "masteredAround": "{date}頃に習得",
     "heartedBadge": "ハートつき",
-    "tileLockedAriaLabel": "Pokémon #{number}、ロック中",
+    "tileLockedAriaLabel": "ポケモン #{number}、ロック中",
     "tileLearningAriaLabel": "{name}、学習中",
     "tileMasteredAriaLabel": "{name}、習得済み",
     "playCryAriaLabel": "{name}の鳴き声を再生"
@@ -1229,7 +1240,7 @@
       "iosBodySuffix": "でインストールできます。"
     },
     "steps": {
-      "see": "Pokémon を見る",
+      "see": "ポケモンを見る",
       "reveal": "名前を言ってから答えを表示"
     }
   },

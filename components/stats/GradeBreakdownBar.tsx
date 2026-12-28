@@ -81,7 +81,7 @@ export function GradeBreakdownBar({ again, hard, good, easy, label, hideZeroSegm
             {visibleSegments.map(({ key, label: segLabel, count, color }) => (
               <div
                 key={key}
-                className="rounded-xl border border-zinc-200 bg-background px-3 py-3 dark:border-zinc-800"
+                className="rounded-xl border border-zinc-200 bg-surface px-3 py-3 text-surface-fg dark:border-zinc-800"
               >
                 <div className="mb-1 flex items-center gap-2">
                   <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${color}`} />
@@ -89,7 +89,7 @@ export function GradeBreakdownBar({ again, hard, good, easy, label, hideZeroSegm
                     {segLabel}
                   </span>
                 </div>
-                <p className="text-xl font-bold tabular-nums text-foreground">
+                <p className="text-xl font-bold tabular-nums">
                   {format.number(count)}
                 </p>
               </div>

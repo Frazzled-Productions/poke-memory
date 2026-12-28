@@ -282,7 +282,7 @@ describe("GradeButtons", () => {
       expect(kbd).toHaveAttribute("aria-hidden", "true");
       expect(kbd).toHaveClass("hidden", "[@media(hover:hover)]:inline-block");
     }
-    expect(screen.getByText("3d")).toHaveClass("opacity-90", "tabular-nums");
+    expect(screen.getByText("3d")).toHaveClass("tabular-nums");
   });
 
   it("renders grade button labels in Japanese when using the ja locale", () => {

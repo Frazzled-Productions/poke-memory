@@ -380,7 +380,7 @@ describe("MultipleChoiceNameCard - keyboard, hold and surface", () => {
     expect(onGrade).toHaveBeenCalledTimes(1);
   });
 
-  it("cancels the hold on unmount", () => {
+  it("flushes the hold on unmount so the answer is still recorded, once", () => {
     const onGrade = vi.fn();
     const { unmount } = render(
       <MultipleChoiceNameCard spriteUrl="/sprites/1.png" canonicalName="Bulbasaur" options={DEFAULT_OPTIONS} id={1} onGrade={onGrade} />,
@@ -388,7 +388,7 @@ describe("MultipleChoiceNameCard - keyboard, hold and surface", () => {
     fireEvent.click(screen.getByRole("button", { name: "Bulbasaur" }));
     unmount();
     act(() => { vi.runAllTimers(); });
-    expect(onGrade).not.toHaveBeenCalled();
+    expect(onGrade).toHaveBeenCalledTimes(1);
   });
 
   it("sits on the card surface and localises its copy", () => {
@@ -398,6 +398,6 @@ describe("MultipleChoiceNameCard - keyboard, hold and surface", () => {
     expect(screen.getByTestId("card-spotlight")).toHaveAttribute("aria-hidden", "true");
     expect(screen.getByRole("img").getAttribute("alt")).toContain("ポケモン");
     fireEvent.click(screen.getByRole("button", { name: "Charmander" }));
-    expect(screen.getByText("おしい！正解は Bulbasaur")).toBeInTheDocument();
+    expect(screen.getByText("不正解！正解は Bulbasaur")).toBeInTheDocument();
   });
 });

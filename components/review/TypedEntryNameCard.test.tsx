@@ -444,7 +444,7 @@ describe("TypedEntryNameCard - hold and mobile input", () => {
     expect(onGrade).toHaveBeenCalledWith(1);
   });
 
-  it("does not grade after unmounting during the hold", async () => {
+  it("still records the grade, once, when unmounted during the hold", async () => {
     const onGrade = vi.fn();
     const { unmount } = render(<TypedEntryNameCard {...props} onGrade={onGrade} />);
     await act(async () => {
@@ -452,6 +452,6 @@ describe("TypedEntryNameCard - hold and mobile input", () => {
     });
     unmount();
     act(() => { vi.runAllTimers(); });
-    expect(onGrade).not.toHaveBeenCalled();
+    expect(onGrade).toHaveBeenCalledTimes(1);
   });
 });

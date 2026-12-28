@@ -196,7 +196,7 @@ export function TypedEntryNameCard({
     <div
       // Scrolls inside the card region so the submit controls stay reachable
       // when the on-screen keyboard or a short screen covers them.
-      className={`flex max-h-[min(100%,100dvh)] min-h-0 flex-col items-center gap-1 overflow-y-auto *:shrink-0 sm:gap-4 ${FLASHCARD_SHELL}`}
+      className={`flex max-h-[min(100%,100dvh)] min-h-0 flex-col items-center gap-1 overflow-y-auto *:shrink-0 md:gap-4 ${FLASHCARD_SHELL}`}
       // Attached only once submitted, so the submitting click cannot skip the hold.
       onClick={submitted ? hold.flush : undefined}
     >

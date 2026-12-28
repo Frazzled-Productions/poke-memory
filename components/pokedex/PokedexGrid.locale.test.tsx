@@ -311,9 +311,9 @@ describe("PokedexGrid - heart badge (#2187)", () => {
 describe("PokedexGrid - tile accessible names (#2297)", () => {
   const CASES = [
     ["en", "Bulbasaur", "Pokémon #001, locked", "Bulbasaur, learning", "Bulbasaur, mastered"],
-    ["ja", "フシギダネ", "Pokémon #001、ロック中", "フシギダネ、学習中", "フシギダネ、習得済み"],
-    ["zh-Hans", "妙蛙种子", "Pokémon #001，已锁定", "妙蛙种子，学习中", "妙蛙种子，已掌握"],
-    ["zh-Hant", "妙蛙種子", "Pokémon #001，已鎖定", "妙蛙種子，學習中", "妙蛙種子，已掌握"],
+    ["ja", "フシギダネ", "ポケモン #001、ロック中", "フシギダネ、学習中", "フシギダネ、習得済み"],
+    ["zh-Hans", "妙蛙种子", "宝可梦 #001，已锁定", "妙蛙种子，学习中", "妙蛙种子，已掌握"],
+    ["zh-Hant", "妙蛙種子", "寶可夢 #001，已鎖定", "妙蛙種子，學習中", "妙蛙種子，已掌握"],
   ] as const;
 
   for (const [locale, name, locked, learning, mastered] of CASES) {

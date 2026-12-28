@@ -168,7 +168,7 @@ export function MultipleChoiceNameCard({
 
   return (
     <div
-      className={`flex flex-col items-center gap-1 sm:gap-4 ${FLASHCARD_SHELL}`}
+      className={`flex flex-col items-center gap-1 md:gap-4 ${FLASHCARD_SHELL}`}
       // Attached only once submitted, so the choosing click cannot skip the hold.
       onClick={submitted ? hold.flush : undefined}
     >

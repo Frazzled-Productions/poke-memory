@@ -256,7 +256,7 @@ export function ScopeControl({
                     key={g}
                     type="button"
                     onClick={() => onChange({ ...scope, gens: toggleNum(scope.gens, g) })}
-                    aria-label={`Generation ${ROMAN[g]}`}
+                    aria-label={tScope("generationAriaLabel", { roman: ROMAN[g] })}
                     aria-pressed={selected}
                     className={
                       PILL_BASE + " " + (selected ? SELECTED_ACCENT : UNSELECTED_PILL)

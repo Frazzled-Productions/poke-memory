@@ -37,7 +37,7 @@ export function PokemonCard({ spriteUrl, name, revealed, fact, direction = "name
   const nameLang = localeName.transliteration ? locale : undefined;
 
   return (
-    <div className={`flex flex-col items-center gap-1 sm:gap-4 ${FLASHCARD_SHELL}`}>
+    <div className={`flex flex-col items-center gap-1 md:gap-4 ${FLASHCARD_SHELL}`}>
       <DirectionBadge direction={direction} />
       {/* The intrinsic width/height serve the correct WebP variant from the
           image loader. Explicit aspect-square + fixed responsive box reserve
@@ -76,7 +76,7 @@ export function PokemonCard({ spriteUrl, name, revealed, fact, direction = "name
               <NameTtsButton name={displayName} id={id} size="reveal" />
             </div>
             {fact && (
-              <div className="mt-1 text-center sm:mt-2">
+              <div className="mt-1 text-center md:mt-2">
                 <span className={CARD_FACT_LABEL}>
                   {fact.label}
                 </span>

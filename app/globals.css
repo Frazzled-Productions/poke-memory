@@ -183,6 +183,16 @@ html {
   }
 }
 
+/* Inside any surface, canvas tokens follow the surface in `full` intensity.
+   Components written before the surface split still use `text-foreground`
+   and `bg-background` for card copy and inputs; in `full` those are the
+   mascot pair (white on red), which read 1.4:1 on the light card. Re-scoping
+   the two variables on surface elements fixes every nested use at once. */
+:root[data-intensity="full"] [class*="bg-surface"] {
+  --foreground: var(--surface-fg);
+  --background: var(--surface);
+}
+
 body {
   background: var(--background);
   color: var(--foreground);

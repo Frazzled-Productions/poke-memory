@@ -234,7 +234,7 @@ export function SpritePicker({ targetPokemon, distractors, onGrade, playCryOnAns
        height to shrink within - the grid stays full-size and the top
        queue-state pill + bottom controls get clipped by overflow-hidden
        (#1840 followup). */
-    <div className="flex self-stretch h-full min-h-0 flex-col items-center gap-2 sm:gap-4 w-full">
+    <div className="flex self-stretch h-full min-h-0 flex-col items-center gap-2 md:gap-4 w-full">
       {/* flex-none chrome: badge, name prompt, feedback */}
       <div className="flex-none">
         <DirectionBadge direction="reverse" />
