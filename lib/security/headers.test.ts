@@ -39,3 +39,9 @@ it("redirects badge cache-busters before opening a database", async () => {
   expect(response.status).toBe(308);
   expect(response.headers.get("location")).toBe("https://pokememory.com/api/stats/users");
 });
+
+it("lets the installed Next renderer find the Worker nonce", async () => {
+  const { getScriptNonceFromHeader } = await import("next/dist/server/app-render/get-script-nonce-from-header");
+  const policy = securityHeaders("/", { nonce: "fresh-123" })["Content-Security-Policy"];
+  expect(getScriptNonceFromHeader(policy)).toBe("fresh-123");
+});

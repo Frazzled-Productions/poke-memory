@@ -20,7 +20,7 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
-  Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com https://lh3.googleusercontent.com; connect-src 'self' https://cloudflareinsights.com; worker-src 'self' blob:; media-src 'self' blob: data:; script-src-attr 'none'; script-src 'self' https://static.cloudflareinsights.com 'sha256-+LxBOtTVHOjREn4E9AddeqJPNi5y31U5l358x7sH4ec=' 'sha256-962eCQAHcypXaANNH4pgrc3wiWAqIbilfeZuBzeoGfo=' 'wasm-unsafe-eval'
+  Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com https://lh3.googleusercontent.com; connect-src 'self' https://cloudflareinsights.com; worker-src 'self' blob:; media-src 'self' blob: data:; script-src 'self' https://static.cloudflareinsights.com 'sha256-+LxBOtTVHOjREn4E9AddeqJPNi5y31U5l358x7sH4ec=' 'sha256-962eCQAHcypXaANNH4pgrc3wiWAqIbilfeZuBzeoGfo=' 'wasm-unsafe-eval'; script-src-attr 'none'
 
 /sprites/*
   Cache-Control: public, max-age=31536000, immutable

@@ -18,7 +18,8 @@ export function securityHeaders(path: string, options: { nonce?: string; local?:
     "img-src 'self' data: blob: https://avatars.githubusercontent.com https://lh3.googleusercontent.com",
     "connect-src 'self' https://cloudflareinsights.com",
     "worker-src 'self' blob:", "media-src 'self' blob: data:",
-    "script-src-attr 'none'", `script-src ${script}`,
+    // Next takes the first directive beginning with script-src to find the nonce.
+    `script-src ${script}`, "script-src-attr 'none'",
   ];
   return {
     "X-Frame-Options": "DENY",
