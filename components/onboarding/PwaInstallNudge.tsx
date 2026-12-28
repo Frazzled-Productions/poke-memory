@@ -78,7 +78,7 @@ export function PwaInstallNudge() {
     <div
       role="note"
       aria-label={t("ariaLabel")}
-      className="relative mx-auto w-full max-w-md rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3 dark:border-zinc-800 dark:bg-zinc-900"
+      className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 z-40 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3 shadow-lg md:bottom-4 dark:border-zinc-800 dark:bg-zinc-900"
     >
       <button
         type="button"

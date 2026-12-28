@@ -1,5 +1,5 @@
 "use client";
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createDataClient, type DataClient } from "@/lib/db/client";
 import { isMockAuthEnabled, createMockClient, MOCK_USER } from "@/lib/auth/mockAuth";
 import { authClient } from "@/lib/auth/client";
@@ -43,8 +43,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setLoading(false);
   }, []);
 
+  const value = useMemo<AuthContextValue>(
+    () => ({ user, loading, db, accountSwitchFailed }),
+    [user, loading, db, accountSwitchFailed],
+  );
+
   return (
-    <AuthContext.Provider value={{ user, loading, db, accountSwitchFailed }}>
+    <AuthContext.Provider value={value}>
       {/* The mock seam is fully synchronous: the fake user is already in state. */}
       {!mockEnabled && <SessionSync onSession={onSession} />}
       {children}

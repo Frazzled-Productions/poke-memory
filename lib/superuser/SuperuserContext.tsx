@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   isUnlocked,
   setUnlocked,
@@ -418,11 +418,13 @@ export function SuperuserProvider({ children }: { children: React.ReactNode }) {
   // so AutoSyncOnChange / usePerGradeSync / useSyncOnUnload all suppress writes
   // during the cleanup window, not just while flags are set.
   const anyFlagOn = anyFlagTrue(flags) || cleanupPending;
+  const value = useMemo(
+    () => ({ unlocked, flags, anyFlagOn, setFlag }),
+    [unlocked, flags, anyFlagOn, setFlag],
+  );
 
   return (
-    <SuperuserContext.Provider
-      value={{ unlocked, flags, anyFlagOn, setFlag }}
-    >
+    <SuperuserContext.Provider value={value}>
       {children}
     </SuperuserContext.Provider>
   );

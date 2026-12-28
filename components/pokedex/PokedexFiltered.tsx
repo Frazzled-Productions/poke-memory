@@ -94,12 +94,19 @@ export default function PokedexFiltered({ enrichedPokemon }: Props) {
   const { locale } = usePokemonLocaleContext();
   const t = useTranslations("pokedex");
 
-  const filters = parseFilters(searchParams);
+  const searchParamsKey = searchParams.toString();
+  const filters = useMemo(
+    () => parseFilters(searchParams),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [searchParamsKey],
+  );
   // If the URL has a sort param, use it. Otherwise fall back to the localStorage
   // sticky preference so back-navigation restores the last chosen order.
-  const sort: PokedexSortOrder = searchParams.get("sort")
-    ? parseSort(searchParams.get("sort"))
-    : readStoredSort();
+  const sortParam = searchParams.get("sort");
+  const sort: PokedexSortOrder = useMemo(
+    () => (sortParam ? parseSort(sortParam) : readStoredSort()),
+    [sortParam],
+  );
 
   // Disclosure state - collapsed by default so the grid is visible first.
   const [isOpen, setIsOpen] = useState(false);
@@ -201,20 +208,24 @@ export default function PokedexFiltered({ enrichedPokemon }: Props) {
     ? "all"
     : filters.masteryStatus;
 
-  const effectiveFilters: PokedexFilters = {
-    ...filters,
-    query: localQuery,
-    masteryStatus: effectiveMasteryStatus,
-  };
+  const effectiveFilters: PokedexFilters = useMemo(
+    () => ({
+      ...filters,
+      query: localQuery,
+      masteryStatus: effectiveMasteryStatus,
+    }),
+    [filters, localQuery, effectiveMasteryStatus],
+  );
 
-  const filtered = filterPokemon(enrichedPokemon, effectiveFilters, locale);
+  const filtered = useMemo(
+    () => filterPokemon(enrichedPokemon, effectiveFilters, locale),
+    [enrichedPokemon, effectiveFilters, locale],
+  );
 
-  // Apply sort. Memoised to avoid re-sorting 1025 items on every render when
-  // only unrelated state changes. WebKit note: sort of 1025 items is O(n log n)
-  // and runs in <1 ms on modern devices - no measurable per-render cost.
+  // Apply sort. Memoised on stable `filtered` so toggling filter panel disclosure
+  // or unrelated state never re-filters or re-sorts all 1,025 tiles.
   const sorted = useMemo(
     () => sortPokemon(filtered, sort, flags.pretendAllMastered, locale),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [filtered, sort, flags.pretendAllMastered, locale],
   );
 

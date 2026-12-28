@@ -21,6 +21,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Grade } from "@/lib/review/session";
+import { triggerHaptic } from "@/lib/review/haptic";
 import {
   resolveSwipe,
   directionToGrade,
@@ -39,6 +40,11 @@ import type { SwipeDirection } from "@/lib/review/swipeGesture";
 const MAX_VISUAL_OFFSET_PX = 60;
 
 /**
+ * Maximum subtle horizontal tilt (degrees) at full horizontal drag offset.
+ */
+const MAX_TILT_DEG = 3;
+
+/**
  * Duration (ms) of the snap-back CSS transition.
  * Must match the value in the inline style applied to `targetRef.current`.
  */
@@ -55,9 +61,13 @@ export type SwipeState =
       direction: SwipeDirection | null;
       /** True when the primary displacement exceeds COMMIT_THRESHOLD_PX. */
       committed: boolean;
-      /** Clamped pixel offsets for the visual drag affordance. */
-      offsetX: number;
-      offsetY: number;
+      /**
+       * Optional legacy offset fields retained only for type compatibility with
+       * existing tests. Drag translation is applied imperatively on the DOM
+       * element via GPU `translate3d` without re-rendering React on pointermove.
+       */
+      offsetX?: number;
+      offsetY?: number;
     };
 
 type Options = {
@@ -96,6 +106,14 @@ export function useSwipeGrade({
   // Track per-gesture origin so we can compute deltas in pointermove.
   const originRef = useRef<{ x: number; y: number } | null>(null);
   const pointerId = useRef<number | null>(null);
+  // Mirror of the last emitted React SwipeState so pointermove only triggers a
+  // React re-render when (active, direction, committed) actually changes -
+  // turning 60-120Hz full ReviewSession re-renders into 2-3 per gesture.
+  const lastSwipeStateRef = useRef<{
+    active: boolean;
+    direction: SwipeDirection | null;
+    committed: boolean;
+  }>({ active: false, direction: null, committed: false });
 
   // Snap-back timeout ref - cleared when a new gesture starts so an orphaned
   // timeout from a previous gesture cannot clobber the next one.
@@ -126,7 +144,11 @@ export function useSwipeGrade({
       const el = targetRef.current;
       if (!el) return;
       if (reducedMotionRef.current) return; // never animate under reduced-motion
-      el.style.transform = `translate(${dx}px, ${dy}px)`;
+      const tiltDeg = dx !== 0 ? (dx / MAX_VISUAL_OFFSET_PX) * MAX_TILT_DEG : 0;
+      el.style.transform =
+        tiltDeg !== 0
+          ? `translate3d(${dx}px, ${dy}px, 0) rotate(${tiltDeg.toFixed(2)}deg)`
+          : `translate3d(${dx}px, ${dy}px, 0)`;
       el.style.transition = transition;
     },
     [targetRef],
@@ -156,8 +178,11 @@ export function useSwipeGrade({
           snapBackTidRef.current = null;
           if (targetRef.current) {
             targetRef.current.style.transition = "";
+            targetRef.current.style.willChange = "";
           }
         }, SNAP_BACK_MS);
+      } else {
+        el.style.willChange = "";
       }
     },
     [targetRef],
@@ -201,6 +226,9 @@ export function useSwipeGrade({
 
       originRef.current = { x: e.clientX, y: e.clientY };
       pointerId.current = e.pointerId;
+      if (!reducedMotionRef.current && targetRef.current) {
+        targetRef.current.style.willChange = "transform";
+      }
       // setPointerCapture routes future move/up events to this element even
       // when the pointer leaves its bounds. It may throw for synthetic pointer
       // events (e.g. from Playwright dispatchEvent) whose pointer ID is not
@@ -239,13 +267,31 @@ export function useSwipeGrade({
 
       applyTransform(visualX, visualY);
 
-      setSwipeState({
-        active: true,
-        direction: resolved?.direction ?? null,
-        committed: resolved?.committed ?? false,
-        offsetX: visualX,
-        offsetY: visualY,
-      });
+      const nextDirection = resolved?.direction ?? null;
+      const nextCommitted = resolved?.committed ?? false;
+      const prev = lastSwipeStateRef.current;
+
+      // Fire a subtle commit-threshold haptic on the false -> true edge.
+      if (!prev.committed && nextCommitted && nextDirection !== null) {
+        triggerHaptic(directionToGrade(nextDirection), null);
+      }
+
+      if (
+        !prev.active ||
+        prev.direction !== nextDirection ||
+        prev.committed !== nextCommitted
+      ) {
+        lastSwipeStateRef.current = {
+          active: true,
+          direction: nextDirection,
+          committed: nextCommitted,
+        };
+        setSwipeState({
+          active: true,
+          direction: nextDirection,
+          committed: nextCommitted,
+        });
+      }
     }
 
     function endGesture(e: PointerEvent, cancelled: boolean) {
@@ -260,7 +306,14 @@ export function useSwipeGrade({
       const resolved = !cancelled ? resolveSwipe(dx, dy) : null;
 
       resetTransform(true);
-      setSwipeState({ active: false });
+      if (lastSwipeStateRef.current.active) {
+        lastSwipeStateRef.current = {
+          active: false,
+          direction: null,
+          committed: false,
+        };
+        setSwipeState({ active: false });
+      }
 
       if (resolved?.committed && enabledRef.current && !gradingRef.current) {
         const grade = directionToGrade(resolved.direction);
@@ -289,6 +342,7 @@ export function useSwipeGrade({
       // Restore defaults on cleanup.
       el.style.transform = "";
       el.style.transition = "";
+      el.style.willChange = "";
     };
   }, [targetRef, applyTransform, resetTransform, enabled]);
   // `grading` is read via a stable ref (updated every render) so it does not

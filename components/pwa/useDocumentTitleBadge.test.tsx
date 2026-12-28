@@ -344,4 +344,40 @@ describe("useDocumentTitleBadge", () => {
       expect(document.title).toBe("(5) Poké Memory");
     });
   });
+
+  it("uses detail.session from same-tab SESSION_CHANGED_EVENT without calling loadSession or duplicating on paired storage bump", async () => {
+    mockLoadSession.mockResolvedValue(null);
+    const { rerender } = renderHook(() => useDocumentTitleBadge());
+
+    await waitFor(() => {
+      expect(document.title).toBe("Poké Memory");
+    });
+    mockLoadSession.mockClear();
+
+    const preloadedSession = { cards: [{ id: 1 }], limits: {} };
+    stubQueueCount(11);
+    (window as Window & { __pokeMemorySessionWriteEpoch?: number }).__pokeMemorySessionWriteEpoch = 77;
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("poke-memory:session-changed", {
+          detail: { session: preloadedSession, epoch: 77 },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(document.title).toBe("(11) Poké Memory");
+    });
+    expect(mockLoadSession).not.toHaveBeenCalled();
+
+    // Paired synthetic StorageEvent for the same epoch is skipped.
+    sessionVersion = 1;
+    rerender();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(mockLoadSession).not.toHaveBeenCalled();
+    (window as Window & { __pokeMemorySessionWriteEpoch?: number }).__pokeMemorySessionWriteEpoch = 0;
+  });
 });

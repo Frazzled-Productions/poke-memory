@@ -17,6 +17,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -93,8 +94,13 @@ export function SeedProvider({ children }: { children: React.ReactNode }) {
     doLoad();
   }, [doLoad]);
 
+  const value = useMemo<SeedContextValue>(
+    () => ({ seed, error, retry }),
+    [seed, error, retry],
+  );
+
   return (
-    <SeedCtx.Provider value={{ seed, error, retry }}>
+    <SeedCtx.Provider value={value}>
       {children}
     </SeedCtx.Provider>
   );

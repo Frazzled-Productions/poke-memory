@@ -155,18 +155,46 @@ export function useIdleBehaviour(
       map.set(card.id, { el, state });
     }
 
-    // IntersectionObserver - pause loop when zone is off-screen.
+    function stopLoop() {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    }
+
+    function startLoop() {
+      if (
+        rafRef.current === null &&
+        isVisibleRef.current &&
+        docVisibleRef.current &&
+        !frozenRef.current
+      ) {
+        rafRef.current = requestAnimationFrame(loop);
+      }
+    }
+
+    // IntersectionObserver - cancel rAF when zone is off-screen, resume when visible.
     const observer = new IntersectionObserver(
       ([entry]) => {
         isVisibleRef.current = entry.isIntersecting;
+        if (entry.isIntersecting) {
+          startLoop();
+        } else {
+          stopLoop();
+        }
       },
       { threshold: 0 },
     );
     observer.observe(container);
 
-    // visibilitychange - pause when tab is hidden.
+    // visibilitychange - cancel rAF when tab is hidden, resume when visible.
     function onVisibility() {
       docVisibleRef.current = document.visibilityState === "visible";
+      if (docVisibleRef.current) {
+        startLoop();
+      } else {
+        stopLoop();
+      }
     }
     document.addEventListener("visibilitychange", onVisibility);
     docVisibleRef.current = document.visibilityState === "visible";
@@ -174,22 +202,22 @@ export function useIdleBehaviour(
     // prefers-reduced-motion live change listener.
     function onMotionChange(e: MediaQueryListEvent) {
       frozenRef.current = e.matches;
-      if (e.matches && rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
+      if (e.matches) {
+        stopLoop();
         // Reset all transforms so sprites settle cleanly.
         for (const [, entry] of spriteMapRef.current) {
           entry.el.style.transform = "";
         }
-      } else if (!e.matches && rafRef.current === null) {
-        rafRef.current = requestAnimationFrame(loop);
+      } else {
+        startLoop();
       }
     }
     motionQuery?.addEventListener("change", onMotionChange);
 
-    // rAF loop.
+    // rAF loop - checks visibility BEFORE scheduling the next frame so zero
+    // callbacks fire while off-screen, tab-hidden, or reduced-motion.
     function loop() {
-      rafRef.current = requestAnimationFrame(loop);
+      rafRef.current = null;
 
       if (!isVisibleRef.current || !docVisibleRef.current || frozenRef.current) {
         return;
@@ -203,8 +231,6 @@ export function useIdleBehaviour(
         // Translate within zone: delta from the sprite's true anchor in
         // percentage points. At rest (state.x === anchorX) this is exactly
         // zero, so the sprite never shifts from where React placed it.
-        // The wander wrapper sits INSIDE the spriteAnchor div, so the transform
-        // here is purely extra offset on top of the anchor position.
         const pctX = (result.x - entry.state.anchorX) * 100;
         const pctY = (result.y - entry.state.anchorY) * 100;
 
@@ -212,15 +238,14 @@ export function useIdleBehaviour(
           `translate(${pctX}%, ${pctY}%) translateY(${result.jumpOffsetPx}px) ` +
           `scale(${result.squashX}, ${result.squashY})`;
       }
+
+      rafRef.current = requestAnimationFrame(loop);
     }
 
-    rafRef.current = requestAnimationFrame(loop);
+    startLoop();
 
     return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
+      stopLoop();
       observer.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
       motionQuery?.removeEventListener("change", onMotionChange);

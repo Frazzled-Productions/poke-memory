@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DataClient } from "@/lib/db/client";
 import type { ReviewableCard } from "@/lib/review/session";
-import { pushSingleCard, isSyncSafe, type PushSingleCardResult } from "@/lib/sync/cloud";
+import { pushSingleCard, pushCardBatch, isSyncSafe } from "@/lib/sync/cloud";
 import {
   markPushSucceeded,
   markPushFailed,
@@ -225,17 +225,18 @@ export function usePerGradeSync(
     const cardLocaleKey = (card: (typeof toSend)[0]) => `${card.id}:${card.locale ?? "en"}`;
     const sentKeys = new Set(toSend.map(cardLocaleKey));
 
-    // No in-flight guard here - concurrent drains produce idempotent upserts,
-    // so the only shared-state risk is the pendingQueueRef filter below writing
-    // on stale read. That outcome is benign: each drain removes its own sentKeys
-    // independently, so no grade is permanently lost. A guard would add
-    // complexity without a meaningful correctness benefit.
-    const results = await Promise.all(
-      toSend.map(async (card) => {
-        const result = await pushSingleCard(c, uid, card);
-        return { card, result };
-      }),
-    );
+    // Batch multiple queued cards into a single upsert request (falling back to
+    // per-row upserts on 23514 inside pushCardBatch); single-card drains go
+    // directly through pushSingleCard.
+    const results =
+      toSend.length > 1 && typeof pushCardBatch === "function"
+        ? await pushCardBatch(c, uid, toSend)
+        : await Promise.all(
+            toSend.map(async (card) => {
+              const result = await pushSingleCard(c, uid, card);
+              return { card, result };
+            }),
+          );
 
     // Check whether any push produced a new structural error (#1358). If so,
     // markStructuralSyncError was already called inside pushSingleCard - persist

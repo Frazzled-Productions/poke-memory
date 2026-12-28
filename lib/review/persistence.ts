@@ -414,13 +414,17 @@ function saveSessionLS(session: SavedSession): SaveResult {
   return { ok: true };
 }
 
+export type SessionChangedDetail = {
+  session?: SavedSession;
+  epoch?: number;
+};
+
 /**
  * CustomEvent name dispatched on `window` whenever the review session is
- * written to IndexedDB (or localStorage). Subscribers that need a reliable
- * post-IDB-write signal - such as BottomTabBar - should listen for this
- * event in addition to (or instead of) the synthetic `storage` event, because
- * WebKit does not reliably propagate synthetic StorageEvents to same-tab
- * `storage` listeners after an addInitScript IDB seed.
+ * written to IndexedDB (or localStorage). Same-tab writers (`saveSession`,
+ * `replaceSession`) attach `{ session, epoch }` in `event.detail` so badge
+ * hooks can update without re-reading and re-parsing the full IndexedDB blob
+ * on every card grade.
  */
 export const SESSION_CHANGED_EVENT = "poke-memory:session-changed";
 
@@ -456,11 +460,11 @@ export function bumpSessionStorageKey(): void {
   dispatchStorageEvent();
 }
 
-function dispatchStorageEvent(): void {
-  // Bump the write epoch so components can detect missed events at mount time.
-  // See the declare global block above for the design rationale.
-  window.__pokeMemorySessionWriteEpoch =
-    (window.__pokeMemorySessionWriteEpoch ?? 0) + 1;
+function dispatchStorageEvent(session?: SavedSession): void {
+  // Bump the write epoch so components can detect missed events at mount time
+  // and deduplicate same-tab StorageEvent + SESSION_CHANGED_EVENT pairs.
+  const epoch = (window.__pokeMemorySessionWriteEpoch ?? 0) + 1;
+  window.__pokeMemorySessionWriteEpoch = epoch;
   // Same-tab subscribers (useLocalStorageKey) require a synthetic StorageEvent
   // to re-render. The browser only fires the native event in *other* tabs.
   // Even though data now lives in IndexedDB rather than localStorage, browsers
@@ -479,12 +483,12 @@ function dispatchStorageEvent(): void {
   } catch {
     // Older browsers / non-standard envs without a StorageEvent constructor.
   }
-  // Also dispatch a CustomEvent so BottomTabBar (and any future subscriber that
-  // needs a reliable post-IDB-write signal) can react without relying on the
-  // synthetic StorageEvent, which WebKit does not always propagate to same-tab
-  // `storage` listeners after an addInitScript IDB seed.
+  // Also dispatch a CustomEvent carrying the already-in-memory session and
+  // epoch so same-tab listeners (badges, WebKit) can react without re-reading
+  // and re-parsing IndexedDB.
   try {
-    window.dispatchEvent(new CustomEvent(SESSION_CHANGED_EVENT));
+    const detail: SessionChangedDetail = session ? { session, epoch } : { epoch };
+    window.dispatchEvent(new CustomEvent<SessionChangedDetail>(SESSION_CHANGED_EVENT, { detail }));
   } catch {
     // Non-standard envs.
   }
@@ -501,7 +505,7 @@ export async function saveSession(session: SavedSession): Promise<SaveResult> {
   if (!isIdbAvailable(STORAGE_KEY)) {
     const result = saveSessionLS(session);
     if (result.ok) {
-      dispatchStorageEvent();
+      dispatchStorageEvent(session);
     }
     return result;
   }
@@ -514,12 +518,12 @@ export async function saveSession(session: SavedSession): Promise<SaveResult> {
   if (!isIdbAvailable(STORAGE_KEY)) {
     const result = saveSessionLS(session);
     if (result.ok) {
-      dispatchStorageEvent();
+      dispatchStorageEvent(session);
     }
     return result;
   }
 
-  dispatchStorageEvent();
+  dispatchStorageEvent(session);
   return { ok: true };
 }
 
@@ -547,7 +551,7 @@ export async function replaceSession(session: SavedSession): Promise<SaveResult>
     }
     if (found.kind === "unreadable") {
       const result = saveSessionLS(session);
-      if (result.ok) dispatchStorageEvent();
+      if (result.ok) dispatchStorageEvent(session);
       return result;
     }
   }
@@ -555,6 +559,6 @@ export async function replaceSession(session: SavedSession): Promise<SaveResult>
   const written = await idbTrySet(STORAGE_KEY, JSON.stringify(payload));
   if (written === "failed") return { ok: false, reason: "unknown" };
   const result: SaveResult = written === "ok" ? { ok: true } : saveSessionLS(session);
-  if (result.ok) dispatchStorageEvent();
+  if (result.ok) dispatchStorageEvent(session);
   return result;
 }

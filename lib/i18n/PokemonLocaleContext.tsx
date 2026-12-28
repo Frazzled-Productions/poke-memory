@@ -19,6 +19,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { loadSettings, SETTINGS_SAVED_EVENT } from "@/lib/settings/persistence";
+import { KEY_SETTINGS } from "@/lib/storage/keys";
 import { DEFAULT_LOCALE, type AppLocale } from "@/i18n/locales";
 
 // ---------------------------------------------------------------------------
@@ -96,18 +97,20 @@ export function PokemonLocaleProvider({ children }: { children: React.ReactNode 
   const [state, setState] = useState<PokemonLocaleContextValue>(readLocaleState);
 
   useEffect(() => {
-    function handleChange() {
+    function handleSettingsSaved() {
       setState(readLocaleState());
     }
-    // `useState(readLocaleState)` already produced the correct initial value
-    // on mount - only the listeners are needed here. (An extra `handleChange()`
-    // call would force a second render with a fresh object reference, defeating
-    // the per-tree overhead reduction this Provider exists to deliver.)
-    window.addEventListener(SETTINGS_SAVED_EVENT, handleChange);
-    window.addEventListener("storage", handleChange);
+    function handleStorage(e: StorageEvent) {
+      // Ignore unrelated storage events (such as per-grade session writes) so
+      // card grading does not re-parse settings on every grade.
+      if (e.key !== null && e.key !== KEY_SETTINGS) return;
+      setState(readLocaleState());
+    }
+    window.addEventListener(SETTINGS_SAVED_EVENT, handleSettingsSaved);
+    window.addEventListener("storage", handleStorage);
     return () => {
-      window.removeEventListener(SETTINGS_SAVED_EVENT, handleChange);
-      window.removeEventListener("storage", handleChange);
+      window.removeEventListener(SETTINGS_SAVED_EVENT, handleSettingsSaved);
+      window.removeEventListener("storage", handleStorage);
     };
   }, []);
 

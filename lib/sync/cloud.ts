@@ -356,35 +356,122 @@ export async function pushSingleCard(
 }
 
 /**
- * Pulls all card_review rows for the user from the cloud.
+ * Upserts a batch of cards into `card_reviews` in a single request instead of
+ * N concurrent HTTP round-trips. If the batch triggers the regression guard
+ * (`23514`), falls back to per-row `pushSingleCard` calls so stale rows are
+ * evicted while valid rows in the same batch still land.
+ */
+export async function pushCardBatch(
+  client: DataClient,
+  userId: string,
+  cards: ReviewableCard[],
+): Promise<Array<{ card: ReviewableCard; result: PushSingleCardResult }>> {
+  if (cards.length === 0) return [];
+  if (cards.length === 1) {
+    return [{ card: cards[0], result: await pushSingleCard(client, userId, cards[0]) }];
+  }
+
+  const results = new Map<ReviewableCard, PushSingleCardResult>();
+  const safeCards: ReviewableCard[] = [];
+  for (const card of cards) {
+    if (!isSyncSafe(card)) {
+      console.warn(
+        `[sync] skipping card ${card.cardType}:${card.subjectKey}: firstSeen set but lastReview null (in-step, not graduated)`,
+      );
+      results.set(card, "failed");
+    } else {
+      safeCards.push(card);
+    }
+  }
+
+  if (safeCards.length === 1) {
+    results.set(safeCards[0], await pushSingleCard(client, userId, safeCards[0]));
+  } else if (safeCards.length > 1) {
+    const rows = safeCards.map((card) => ({
+      user_id: userId,
+      card_type: appTypeToDbType(card.cardType),
+      subject_key: card.subjectKey,
+      locale: card.locale ?? "en",
+      stability: card.state.stability,
+      difficulty: card.state.difficulty,
+      elapsed_days: card.state.elapsedDays,
+      scheduled_days: card.state.scheduledDays,
+      reps: card.state.reps,
+      lapses: card.state.lapses,
+      fsrs_state: card.state.fsrsState,
+      due_date: card.state.dueDate,
+      last_review: card.state.lastReview,
+      first_seen: card.state.firstSeen,
+      hidden_since: card.state.hiddenSince,
+      seen_in_pasture: card.state.seenInPasture,
+    }));
+
+    try {
+      const { error } = await client
+        .from("card_reviews")
+        .upsert(rows, { onConflict: CARD_REVIEWS_CONFLICT_COLS });
+      if (!error) {
+        clearStructuralSyncError();
+        for (const card of safeCards) results.set(card, "ok");
+      } else if (error.code === "23514") {
+        // One or more rows hit the regression trigger; isolate per row so
+        // valid cards still succeed and only stale rows are evicted.
+        const perRow = await Promise.all(
+          safeCards.map(async (card) => ({
+            card,
+            result: await pushSingleCard(client, userId, card),
+          })),
+        );
+        for (const entry of perRow) results.set(entry.card, entry.result);
+      } else {
+        if (isStructuralError(error)) {
+          console.error(
+            `[sync] structural error on card_reviews batch upsert (SQLSTATE ${error.code}): ${error.message}`,
+          );
+          markStructuralSyncError(error.code);
+        }
+        for (const card of safeCards) results.set(card, "failed");
+      }
+    } catch {
+      for (const card of safeCards) results.set(card, "failed");
+    }
+  }
+
+  return cards.map((card) => ({ card, result: results.get(card) ?? "failed" }));
+}
+
+/**
+ * Pulls card_review rows for the user from the cloud.
  * Returns null on error so the caller can fall back to local-only mode.
- * learningStep and stepStartedAt are not stored in the cloud; the caller
- * is responsible for reconstructing in-memory state from the seed.
- *
- * Paginates in PAGE-sized chunks under the gateway's 1000-row cap, which
- * would otherwise truncate a full ~1482-card corpus.
+ * When `sinceUpdatedAt` is provided, performs an incremental pull backed by
+ * `card_reviews_user_updated (user_id, updated_at)`.
  */
 export async function pullSession(
   client: DataClient,
   userId: string,
+  opts?: { sinceUpdatedAt?: string },
 ): Promise<CloudRow[] | null> {
   try {
     // Offset pagination needs a total order or a concurrent UPDATE (rows move
     // physically) can push a row out of every page: silently dropped from the
     // pull (#2053). The order covers the full PK (minus user_id, fixed by the
     // filter), so it can be served from the PK index.
-    const data = await fetchAllPages<CloudRow>((from, to) =>
-      client
+    const data = await fetchAllPages<CloudRow>((from, to) => {
+      let query = client
         .from("card_reviews")
         .select(
-          "card_type,subject_key,locale,stability,difficulty,elapsed_days,scheduled_days,reps,lapses,fsrs_state,due_date,last_review,first_seen,hidden_since,seen_in_pasture,updated_at"
+          "card_type,subject_key,locale,stability,difficulty,elapsed_days,scheduled_days,reps,lapses,fsrs_state,due_date,last_review,first_seen,hidden_since,seen_in_pasture,updated_at",
         )
-        .eq("user_id", userId)
+        .eq("user_id", userId);
+      if (opts?.sinceUpdatedAt) {
+        query = query.gt("updated_at", opts.sinceUpdatedAt);
+      }
+      return query
         .order("card_type", { ascending: true })
         .order("subject_key", { ascending: true })
         .order("locale", { ascending: true })
-        .range(from, to),
-    );
+        .range(from, to);
+    });
     if (!data) return null;
     // Skip rows with null subject_key - these are unmigrated edge rows that
     // will be re-pushed on the next sync after the app-side backfill runs.

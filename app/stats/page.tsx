@@ -323,20 +323,27 @@ export default function StatsPage() {
       }
 
       if (db !== null && user !== null && !anyFlagOn) {
-        try {
-          const cloudRows = await pullSession(db, user.id);
-          if (cloudRows !== null) {
-            const opts = seedOptsFromSettings(settings);
-            const cloudCards = applyCloudAuthoritative(
-              currentSeed.seedPokemon,
-              currentSeed.seedEvolutionCards,
-              cloudRows,
-              opts,
-            );
-            setCards(cloudCards);
+        // Gate duplicate cloud pull behind 60s staleness so opening Stats right
+        // after SignInPull / visibility pull does not re-download card_reviews.
+        const lastPullAt = loadSyncStatus().lastPullAt;
+        const lastPullMs = lastPullAt ? Date.parse(lastPullAt) : NaN;
+        const pullIsFresh = !Number.isNaN(lastPullMs) && Date.now() - lastPullMs < 60_000;
+        if (!pullIsFresh) {
+          try {
+            const cloudRows = await pullSession(db, user.id);
+            if (cloudRows !== null) {
+              const opts = seedOptsFromSettings(settings);
+              const cloudCards = applyCloudAuthoritative(
+                currentSeed.seedPokemon,
+                currentSeed.seedEvolutionCards,
+                cloudRows,
+                opts,
+              );
+              setCards(cloudCards);
+            }
+          } catch (err) {
+            console.warn("[stats] cloud hydration failed, falling back to local", err);
           }
-        } catch (err) {
-          console.warn("[stats] cloud hydration failed, falling back to local", err);
         }
       }
     }
@@ -389,34 +396,41 @@ export default function StatsPage() {
   // Read the memoised snapshot from context - computed once per unique input set (#1139).
   const snapshot: DashboardSnapshot | null = useDashboardSnapshot();
 
-  const reviewCharts =
-    cards !== null && snapshot !== null
-      ? (() => {
-          const today = todayString(new Date(), userTimezone);
-          return {
-            directionRows: computeDirectionBreakdown(
-              gradeLog,
-              enabledDirectionsFromSettings(cardTypeSettings),
-            ),
-            retentionComparison: computeRetentionComparison(
-              gradeLog,
-              today,
-              retentionTarget,
-            ),
-            gradeDistribution: computeGradeDistribution(gradeLog),
-            gradeTrend: computeGradeTrend(gradeLog, today, 12),
-            activityHistory: computeActivityHistory(gradeLog, today, 365),
-            // Pass the full card array so computeMasteryOverTime can apply
-            // species-level (both-legs) mastery counting (#1448).
-            masteryOverTime: computeMasteryOverTime(
-              cards,
-              today,
-              flags.pretendAllMastered,
-              pokemonNameLocale,
-            ),
-          };
-        })()
-      : null;
+  const reviewCharts = useMemo(() => {
+    if (cards === null || snapshot === null) return null;
+    const today = todayString(new Date(), userTimezone);
+    return {
+      directionRows: computeDirectionBreakdown(
+        gradeLog,
+        enabledDirectionsFromSettings(cardTypeSettings),
+      ),
+      retentionComparison: computeRetentionComparison(
+        gradeLog,
+        today,
+        retentionTarget,
+      ),
+      gradeDistribution: computeGradeDistribution(gradeLog),
+      gradeTrend: computeGradeTrend(gradeLog, today, 12),
+      activityHistory: computeActivityHistory(gradeLog, today, 365),
+      // Pass the full card array so computeMasteryOverTime can apply
+      // species-level (both-legs) mastery counting (#1448).
+      masteryOverTime: computeMasteryOverTime(
+        cards,
+        today,
+        flags.pretendAllMastered,
+        pokemonNameLocale,
+      ),
+    };
+  }, [
+    cards,
+    snapshot,
+    userTimezone,
+    gradeLog,
+    cardTypeSettings,
+    retentionTarget,
+    flags.pretendAllMastered,
+    pokemonNameLocale,
+  ]);
 
   return (
     <PageShell width="reading">

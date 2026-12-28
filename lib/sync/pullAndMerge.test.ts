@@ -610,15 +610,21 @@ describe("pullAndMerge", () => {
       dateFormat: null,
       pushNotificationHour: null,
     } as unknown as ReturnType<typeof loadSettings>);
-    mockPullRegionalPrefs.mockResolvedValue({
-      timezone: "Europe/London",
-      dateFormat: null,
-      pushNotificationHour: null,
+    mockPullUserSettingsRow.mockResolvedValue({
+      settings: null,
+      updatedAt: null,
+      lastResetAt: null,
+      regionalPrefs: {
+        timezone: "Europe/London",
+        dateFormat: null,
+        pushNotificationHour: null,
+      },
     });
 
     const result = await pullAndMerge(fakeClient, fakeUserId);
 
     expect(result).toBe("ok");
+    expect(mockPullRegionalPrefs).not.toHaveBeenCalled();
     expect(mockSaveSettings).toHaveBeenCalledWith(
       expect.objectContaining({ timezone: "Europe/London" }),
     );
@@ -636,31 +642,32 @@ describe("pullAndMerge", () => {
       dateFormat: null,
       pushNotificationHour: null,
     } as unknown as ReturnType<typeof loadSettings>);
-    mockPullRegionalPrefs.mockResolvedValue({
-      timezone: null,
-      dateFormat: null,
-      pushNotificationHour: null,
+    mockPullUserSettingsRow.mockResolvedValue({
+      settings: null,
+      updatedAt: null,
+      lastResetAt: null,
+      regionalPrefs: {
+        timezone: null,
+        dateFormat: null,
+        pushNotificationHour: null,
+      },
     });
 
     await pullAndMerge(fakeClient, fakeUserId);
 
-    // Cloud returned all-null regional prefs - no fields changed, saveSettings must not fire.
-    // This assertion is sound because mockPullUserSettingsRow defaults to null (set in
-    // beforeEach), which suppresses the LWW/locale-merge saveSettings path entirely - 
-    // only the regional-prefs leg is active here.
     expect(mockSaveSettings).not.toHaveBeenCalled();
   });
 
-  it("does not write settings when pullRegionalPrefs returns null (not signed in / error)", async () => {
-    mockPullRegionalPrefs.mockResolvedValue(null);
+  it("does not write settings when pullUserSettingsRow returns null (not signed in / error)", async () => {
+    mockPullUserSettingsRow.mockResolvedValue(null);
 
     await pullAndMerge(fakeClient, fakeUserId);
 
     expect(mockSaveSettings).not.toHaveBeenCalled();
   });
 
-  it("does not throw when regional prefs pull fails - sync stays 'ok'", async () => {
-    mockPullRegionalPrefs.mockRejectedValue(new Error("network blip"));
+  it("does not throw when settings/regional prefs pull fails - sync stays 'ok'", async () => {
+    mockPullUserSettingsRow.mockRejectedValue(new Error("network blip"));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     const result = await pullAndMerge(fakeClient, fakeUserId);
@@ -682,14 +689,20 @@ describe("pullAndMerge", () => {
       dateFormat: null,
       pushNotificationHour: null,
     } as unknown as ReturnType<typeof loadSettings>);
-    mockPullRegionalPrefs.mockResolvedValue({
-      timezone: "Asia/Tokyo",
-      dateFormat: "dmy",
-      pushNotificationHour: 8,
+    mockPullUserSettingsRow.mockResolvedValue({
+      settings: null,
+      updatedAt: null,
+      lastResetAt: null,
+      regionalPrefs: {
+        timezone: "Asia/Tokyo",
+        dateFormat: "dmy",
+        pushNotificationHour: 8,
+      },
     });
 
     await pullAndMerge(fakeClient, fakeUserId);
 
+    expect(mockPullRegionalPrefs).not.toHaveBeenCalled();
     expect(mockSaveSettings).toHaveBeenCalledWith(
       expect.objectContaining({
         timezone: "Asia/Tokyo",
@@ -697,6 +710,47 @@ describe("pullAndMerge", () => {
         pushNotificationHour: 8,
       }),
     );
+  });
+
+  it("uses incremental cursors on warm devices and falls back to full pulls on tombstone reset", async () => {
+    mockLoadSyncStatus.mockReturnValue({
+      ...baseSyncStatus,
+      lastPullAt: "2026-05-12T10:00:00.000Z",
+      lastSeenResetAt: "2026-05-01T00:00:00.000Z",
+    });
+    vi.mocked(loadSession).mockResolvedValue({
+      cards: [],
+      limits: {
+        name: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        evolution: { maxNewPerDay: 5, maxReviewsPerDay: 50 },
+        reverse: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        cry: { maxNewPerDay: 5, maxReviewsPerDay: 50 },
+      },
+    });
+    vi.mocked(loadGradeLog).mockResolvedValue([
+      { date: "2026-05-12", grade: 4, cardType: "name", occurredAt: 1747044000000 },
+    ]);
+    mockPullSession.mockResolvedValue([]);
+    vi.mocked(pullGradeLog).mockResolvedValue([]);
+    mockPullUserSettingsRow.mockResolvedValue({
+      settings: null,
+      updatedAt: null,
+      lastResetAt: "2026-05-13T00:00:00.000Z",
+    });
+
+    const result = await pullAndMerge(fakeClient, fakeUserId);
+
+    expect(result).toBe("ok");
+    // Wave 1 used incremental cursors.
+    expect(mockPullSession).toHaveBeenNthCalledWith(1, fakeClient, fakeUserId, {
+      sinceUpdatedAt: "2026-05-12T10:00:00.000Z",
+    });
+    expect(vi.mocked(pullGradeLog)).toHaveBeenNthCalledWith(1, fakeClient, fakeUserId, {
+      sinceOccurredAt: 1747044000000,
+    });
+    // Tombstone fired -> full re-fetch with no cursor!
+    expect(mockPullSession).toHaveBeenNthCalledWith(2, fakeClient, fakeUserId);
+    expect(vi.mocked(pullGradeLog)).toHaveBeenNthCalledWith(2, fakeClient, fakeUserId);
   });
 
   // ─── tombstone / last_reset_at (#576) ─────────────────────────────────────

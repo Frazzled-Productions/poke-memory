@@ -259,6 +259,56 @@ const stripDplPlugin = {
 };
 
 /**
+ * Cached indicator of whether the `offline-pack` IDB store holds any entries.
+ * Initialised lazily via a single `count()` on first sprite/cry request so
+ * non-pack users bypass IndexedDB entirely on subsequent asset fetches.
+ * Reset on `OFFLINE_PACK_CHANGED` messages or when an offline fetch falls back
+ * to IDB and discovers a newly downloaded pack.
+ */
+let hasOfflinePack: boolean | null = null;
+let hasOfflinePackCheck: Promise<boolean> | null = null;
+
+async function idbPackHasEntries(db: IDBDatabase): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(OFFLINE_PACK_STORE, "readonly");
+      const req = tx.objectStore(OFFLINE_PACK_STORE).count();
+      req.onsuccess = () => resolve(typeof req.result === "number" && req.result > 0);
+      req.onerror = () => resolve(true);
+    } catch {
+      resolve(true);
+    }
+  });
+}
+
+async function checkHasOfflinePack(): Promise<boolean> {
+  if (hasOfflinePack !== null) return hasOfflinePack;
+  if (hasOfflinePackCheck) return hasOfflinePackCheck;
+
+  hasOfflinePackCheck = (async () => {
+    try {
+      const result = await Promise.race([
+        openIdb().then((db) => idbPackHasEntries(db)),
+        new Promise<null>((resolveTimeout) =>
+          setTimeout(() => resolveTimeout(null), SW_IDB_OPEN_TIMEOUT_MS),
+        ),
+      ]);
+      if (result !== null) {
+        hasOfflinePack = result;
+        return result;
+      }
+      return true;
+    } catch {
+      return true;
+    } finally {
+      hasOfflinePackCheck = null;
+    }
+  })();
+
+  return hasOfflinePackCheck;
+}
+
+/**
  * Runtime caching routes. Each `matcher` delegates to the pure
  * `classifyRequest` helper so the strategy decision is the one covered by
  * `lib/pwa/cacheStrategy.test.ts`.
@@ -270,51 +320,50 @@ const runtimeCaching: RuntimeCaching[] = [
     // Root cause fix (#1803): the old CacheFirst routes put ~10,000+ sprite/cry
     // blobs into Cache Storage, making `cache.match` globally slow on WebKit
     // and hanging cold launch. The offline pack now lives in IndexedDB
-    // (offline-pack store, written by lib/pwa/precache.ts). This handler reads
-    // directly from IDB and falls back to a network fetch on miss, so the
-    // Pack is served offline while Cache Storage stays small (just the app-shell
-    // precache + navigation/data buckets).
+    // (offline-pack store, written by lib/pwa/precache.ts). This handler checks
+    // a cached `hasOfflinePack` boolean so non-pack users bypass IDB straight to
+    // `fetch`, while pack users serve directly from IDB offline.
     matcher: ({ url, request }) =>
       classifyRequest(url.href, self.location.origin, request.mode).strategy === "idb-first",
     handler: async ({ request }: { request: Request; url: URL }): Promise<Response> => {
-      // Derive the IDB key as the URL pathname (relative path).
-      //
-      // precache.ts writes blobs via offlinePut using RELATIVE paths such as
-      // `/sprites/pokemon/webp/25/320.webp` (produced by spriteVariantUrl).
-      // In the SW handler, request.url is ABSOLUTE (e.g.
-      // `https://pokememory.com/sprites/pokemon/webp/25/320.webp`). Using the
-      // raw request.url would be a different key → every lookup would miss and
-      // the offline pack would never be served. Extracting pathname normalises
-      // both sides to the same relative path so the IDB lookup hits correctly.
       const key = new URL(request.url).pathname;
 
-      try {
-        // Race the IDB open + lookup against a hard timeout. The singleton
-        // `openIdb()` prevents concurrent opens from blocking each other, but
-        // the first open may still stall if a v1 connection is held by a tab
-        // undergoing a version upgrade. Timing out guarantees sprite Responses
-        // always resolve (from IDB when present, else network) and never hang.
-        // (#1845 - hung promises from concurrent opens caused cards and the
-        // Pokédex grid to never finish rendering in chromium e2e.)
-        const idbResult = await Promise.race([
-          openIdb().then((db) => idbPackGet(db, key)),
-          new Promise<null>((resolveTimeout) =>
-            setTimeout(() => resolveTimeout(null), SW_IDB_OPEN_TIMEOUT_MS),
-          ),
-        ]);
-        if (idbResult) {
-          // Honour a `Range` request when present (#1886). WebKit media
-          // (`/cries/<id>.ogg` via <audio>) needs a 206 to start playback;
-          // sprites send no Range header and keep the 200 path.
-          return buildOfflineAssetResponse(request, idbResult.blob, idbResult.contentType);
+      const lookupIdb = async (): Promise<Response | null> => {
+        try {
+          const idbResult = await Promise.race([
+            openIdb().then((db) => idbPackGet(db, key)),
+            new Promise<null>((resolveTimeout) =>
+              setTimeout(() => resolveTimeout(null), SW_IDB_OPEN_TIMEOUT_MS),
+            ),
+          ]);
+          if (idbResult) {
+            hasOfflinePack = true;
+            return buildOfflineAssetResponse(request, idbResult.blob, idbResult.contentType);
+          }
+        } catch {
+          // IDB unavailable or open failed - fall through to network.
         }
-      } catch {
-        // IDB unavailable or open failed - fall through to network.
+        return null;
+      };
+
+      // Fast path for non-pack users: bypass IDB completely when we already
+      // know the offline-pack store is empty. If the network fetch fails (e.g.
+      // user downloaded the pack without a SW restart and then went offline),
+      // probe IDB once as a safety net before propagating the network error.
+      if (!(await checkHasOfflinePack())) {
+        try {
+          return await fetch(request);
+        } catch (err) {
+          hasOfflinePack = null;
+          const fallback = await lookupIdb();
+          if (fallback) return fallback;
+          throw err;
+        }
       }
 
-      // Network fallback: fetch and return without caching. The user can
-      // re-download the pack to populate IDB; runtime sprite fetches are
-      // expected to be warm from the static file server anyway.
+      const cached = await lookupIdb();
+      if (cached) return cached;
+
       return fetch(request);
     },
   },
@@ -446,6 +495,12 @@ self.addEventListener("message", (event) => {
     if (port) {
       port.postMessage({ type: "SW_VERSION", version: self.__SW_VERSION__ });
     }
+    return;
+  }
+
+  if (event.data.type === "OFFLINE_PACK_CHANGED") {
+    const hasPack = (event.data as { hasPack?: unknown }).hasPack;
+    hasOfflinePack = typeof hasPack === "boolean" ? hasPack : null;
   }
 });
 

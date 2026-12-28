@@ -158,20 +158,25 @@ type GradeLogCloudRow = {
 export async function pullGradeLog(
   client: DataClient,
   userId: string,
+  opts?: { sinceOccurredAt?: number },
 ): Promise<GradeLogEntry[] | null> {
   try {
     // Paginate under the gateway's 1000-row cap, which would otherwise
     // silently truncate the grade log for any user past ~10 active days.
     // Rows are ordered by occurred_at ascending so offset pagination is
     // safe: grade_log is append-only and new rows only appear at the tail.
-    const data = await fetchAllPages<GradeLogCloudRow>((from, to) =>
-      client
+    // When `sinceOccurredAt` is provided, filter incrementally via the
+    // UNIQUE(user_id, occurred_at) index instead of re-downloading full history.
+    const data = await fetchAllPages<GradeLogCloudRow>((from, to) => {
+      let query = client
         .from("grade_log")
         .select("occurred_at,entry_date,card_type,grade,subject_key,locale,learning_step,step_started_at")
-        .eq("user_id", userId)
-        .order("occurred_at", { ascending: true })
-        .range(from, to),
-    );
+        .eq("user_id", userId);
+      if (typeof opts?.sinceOccurredAt === "number") {
+        query = query.gt("occurred_at", opts.sinceOccurredAt);
+      }
+      return query.order("occurred_at", { ascending: true }).range(from, to);
+    });
     if (!data) return null;
     return data.map((r) => {
       const entry: GradeLogEntry = {

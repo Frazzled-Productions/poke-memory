@@ -313,8 +313,6 @@ describe("usePwaBadge", () => {
   });
 
   it("passes session cards, settings, limits, and today to computeQueueCount", async () => {
-    // Verifies the hook wires all four arguments to the shared helper so filters
-    // (directions, alternate forms, scope) are respected.
     const cards = [{ id: 1 }, { id: 2 }];
     const limits = { name: { maxNewPerDay: 5, maxReviewsPerDay: 20 } };
     mockLoadSession.mockResolvedValue({ cards, limits });
@@ -327,9 +325,48 @@ describe("usePwaBadge", () => {
         cards,
         expect.objectContaining({ evolutionCardsEnabled: true }),
         limits,
-        expect.any(String), // today
-        expect.any(String), // active locale (#1562)
+        expect.any(String),
+        expect.any(String),
       );
     });
+  });
+
+  it("uses detail.session from same-tab SESSION_CHANGED_EVENT without calling loadSession or duplicating on paired storage bump", async () => {
+    mockLoadSession.mockResolvedValue(null);
+    const { rerender } = renderHook(() => usePwaBadge());
+
+    await waitFor(() => {
+      expect(mockClearAppBadge).toHaveBeenCalledTimes(1);
+    });
+    mockLoadSession.mockClear();
+    mockSetAppBadge.mockClear();
+
+    const preloadedSession = { cards: [{ id: 1 }], limits: {} };
+    stubQueueCount(9);
+    (window as Window & { __pokeMemorySessionWriteEpoch?: number }).__pokeMemorySessionWriteEpoch = 42;
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("poke-memory:session-changed", {
+          detail: { session: preloadedSession, epoch: 42 },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(mockSetAppBadge).toHaveBeenCalledWith(9);
+    });
+    // Zero IDB reads on same-tab saveSession.
+    expect(mockLoadSession).not.toHaveBeenCalled();
+
+    // Simulate the paired synthetic StorageEvent bumping sessionVersion for the same epoch.
+    sessionVersion = 1;
+    rerender();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(mockLoadSession).not.toHaveBeenCalled();
+    expect(mockSetAppBadge).toHaveBeenCalledTimes(1);
+    (window as Window & { __pokeMemorySessionWriteEpoch?: number }).__pokeMemorySessionWriteEpoch = 0;
   });
 });

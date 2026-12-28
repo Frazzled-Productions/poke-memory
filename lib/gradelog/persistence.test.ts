@@ -443,3 +443,59 @@ describe("cloud-push hold (#2052)", () => {
     expect(await loadGradeLog()).toHaveLength(1);
   });
 });
+
+describe("in-memory grade log cache", () => {
+  let storageListeners: Array<(e: StorageEvent) => void>;
+
+  beforeEach(async () => {
+    await resetIdb();
+    storageListeners = [];
+    vi.stubGlobal("window", {
+      indexedDB: globalThis.indexedDB,
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      dispatchEvent: () => true,
+      addEventListener: (type: string, fn: (e: StorageEvent) => void) => {
+        if (type === "storage") storageListeners.push(fn);
+      },
+    });
+    vi.stubGlobal("CustomEvent", class extends Event {
+      detail: unknown;
+      constructor(type: string, init?: { detail?: unknown }) {
+        super(type);
+        this.detail = init?.detail;
+      }
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("serves repeated loadGradeLog calls from memory and invalidates on cross-tab storage events", async () => {
+    const dbMod = await import("@/lib/idb/db");
+    const getSpy = vi.spyOn(dbMod, "idbGet");
+
+    await appendGradeEntry({ date: "2026-05-09", grade: 4, cardType: "name" });
+    getSpy.mockClear();
+
+    // Multiple reads hit the in-memory cache (0 IDB reads).
+    const first = await loadGradeLog();
+    const second = await loadGradeLog();
+    expect(first).toHaveLength(1);
+    expect(second).toHaveLength(1);
+    expect(getSpy).not.toHaveBeenCalled();
+
+    // Mutating returned array does not corrupt the cache.
+    first.push({ date: "2026-05-09", grade: 1, cardType: "name", occurredAt: 999 });
+    expect(await loadGradeLog()).toHaveLength(1);
+
+    // Cross-tab storage event invalidates cache and forces a fresh IDB read.
+    for (const listener of storageListeners) {
+      listener({ key: "poke-memory:grade-log:v1" } as StorageEvent);
+    }
+    const third = await loadGradeLog();
+    expect(third).toHaveLength(1);
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    getSpy.mockRestore();
+  });
+});
