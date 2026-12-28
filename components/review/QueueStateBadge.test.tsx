@@ -29,6 +29,7 @@ describe("QueueStateBadge", () => {
     renderWithIntl(<QueueStateBadge state={makeState({ lastReview: null, learningStep: null })} />);
     expect(screen.getByText("New")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveAttribute("aria-label", "Card queue state: New");
+    expect(screen.getByRole("status")).toHaveAttribute("aria-live", "off");
   });
 
   it('renders "Learning" when learningStep is non-null', () => {

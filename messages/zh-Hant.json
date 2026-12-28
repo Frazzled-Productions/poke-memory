@@ -689,7 +689,10 @@
     "multipleChoice": {
       "groupAriaLabel": "請選擇寶可夢的名字",
       "correctSuffix": "（正確）",
-      "incorrectSuffix": "（錯誤）"
+      "incorrectSuffix": "（錯誤）",
+      "spriteAlt": "寶可夢圖像，請在下方選擇名稱",
+      "instruction": "請選擇這隻寶可夢的正確名稱。",
+      "notQuite": "不太對。{name}"
     },
     "higherOrLower": {
       "sectionAriaLabel": "高還是低小遊戲",
@@ -705,7 +708,14 @@
       "barDueAndNewTomorrow": "明天{count}+{newCount}",
       "barDueAndNewTomorrowAriaLabel": "明天有 {count} 項複習和 {newCount} 張新卡片",
       "barNewTomorrow": "+{newCount}張新卡片",
-      "barNewTomorrowAriaLabel": "明天有 {newCount} 張新卡片"
+      "barNewTomorrowAriaLabel": "明天有 {newCount} 張新卡片",
+      "streak": "連勝：<value>{count}</value>",
+      "best": "最佳：<value>{count}</value>",
+      "prompt": "哪一隻的<value>{stat}</value>更高？",
+      "tie": "數值相同，兩個都算對。",
+      "gameOver": "遊戲結束！連勝 {count} 次。",
+      "playAgain": "再玩一次",
+      "nextPair": "下一組"
     },
     "typedEntry": {
       "inputAriaLabel": "輸入寶可夢的名字",
@@ -714,7 +724,12 @@
       "dontKnow": "不知道",
       "correct": "答對了！",
       "close": "很接近！",
-      "notQuite": "不對。"
+      "notQuite": "不對。",
+      "spriteAlt": "寶可夢圖像，請在下方輸入名稱"
+    },
+    "hiddenSpriteAlt": "寶可夢圖像，答案已隱藏",
+    "spritePicker": {
+      "optionLabel": "選項 {n}/{total}"
     }
   },
   "pokedex": {
@@ -773,7 +788,11 @@
     "firstReviewed": "首次學習: {date}",
     "mastered": "已掌握",
     "masteredAround": "約 {date} 掌握",
-    "heartedBadge": "已點亮愛心"
+    "heartedBadge": "已點亮愛心",
+    "tileLockedAriaLabel": "Pokémon #{number}，已鎖定",
+    "tileLearningAriaLabel": "{name}，學習中",
+    "tileMasteredAriaLabel": "{name}，已掌握",
+    "playCryAriaLabel": "播放{name}的叫聲"
   },
   "pasture": {
     "title": "牧場",
@@ -1208,6 +1227,10 @@
       "iosBodyThen": "，然後",
       "iosBodyAddAction": "加入主畫面",
       "iosBodySuffix": "即可安裝。"
+    },
+    "steps": {
+      "see": "看一隻寶可夢",
+      "reveal": "先說出名字，再揭曉答案"
     }
   },
   "profileStatus": {
@@ -1278,7 +1301,8 @@
     "water": "水"
   },
   "badges": {
-    "dismissToastAriaLabel": "關閉新徽章通知：{name}"
+    "dismissToastAriaLabel": "關閉新徽章通知：{name}",
+    "earnedLabel": "獲得徽章"
   },
   "pushDaily": {
     "title": "Time to practise",
@@ -1345,5 +1369,17 @@
   },
   "a11y": {
     "skipToMain": "跳到主要內容"
+  },
+  "streakCelebration": {
+    "headline": "連續{count, number}天！",
+    "headlineYear": "整整一年。",
+    "ariaLabel": "達成連續{count, number}天",
+    "sub365": "堅持練習了整整一年。",
+    "sub465": "超過一年，仍在繼續。",
+    "sub565": "將近十九個月了。",
+    "subLight": "繼續保持！",
+    "subStandard": "勢頭正好。",
+    "subMajor": "真的太厲害了。",
+    "dismiss": "關閉"
   }
 }

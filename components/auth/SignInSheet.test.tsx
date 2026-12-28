@@ -658,3 +658,16 @@ describe("SignInSheet - successful auth navigates", () => {
     expect(assignSpy).not.toHaveBeenCalled();
   });
 });
+
+describe("SignInSheet - small screens", () => {
+  it("scrolls within 85dvh and uses 16px inputs on mobile", () => {
+    renderSheet();
+    expect(screen.getByRole("dialog").className).toContain("max-h-[85dvh]");
+    expect(screen.getByRole("dialog").className).toContain("overflow-y-auto");
+    for (const label of ["Username", "Password"]) {
+      const { className } = screen.getByLabelText(label);
+      expect(className).toContain("text-base");
+      expect(className).toContain("sm:text-sm");
+    }
+  });
+});

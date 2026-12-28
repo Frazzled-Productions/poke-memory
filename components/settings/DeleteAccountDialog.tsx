@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { dialogPanel, mutedText } from "@/lib/utils/class-names";
+import { dialogPanel } from "@/lib/utils/class-names";
 
 interface Props {
   open: boolean;
@@ -73,18 +73,18 @@ export function DeleteAccountDialog({ open, onClose, onConfirm }: Props) {
     >
       <h2
         id="delete-account-dialog-title"
-        className="text-lg font-semibold text-foreground"
+        className="text-lg font-semibold text-surface-fg"
       >
         Delete your account?
       </h2>
       <p
         id="delete-account-dialog-desc"
-        className={`mt-2 max-w-sm ${mutedText}`}
+        className="mt-2 max-w-sm text-sm text-surface-muted"
       >
         This permanently erases your account and all of its data (review
         history, streaks, settings, and your sign-in identity) from the cloud
         and this device. It cannot be undone. Type{" "}
-        <strong className="text-foreground">DELETE</strong> to confirm.
+        <strong className="text-surface-fg">DELETE</strong> to confirm.
       </p>
       <input
         type="text"
@@ -96,7 +96,7 @@ export function DeleteAccountDialog({ open, onClose, onConfirm }: Props) {
         autoCorrect="off"
         spellCheck={false}
         disabled={pending}
-        className="mt-4 w-full rounded-lg border border-zinc-300 bg-background px-3 py-2 text-sm text-foreground placeholder:text-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 dark:border-zinc-700"
+        className="mt-4 w-full rounded-lg border border-zinc-300 bg-surface-raised px-3 py-2 text-base text-surface-fg placeholder:text-surface-muted sm:text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 dark:border-zinc-700"
       />
       {error && (
         <p className="mt-2 text-sm text-red-600 dark:text-red-400" role="alert">
@@ -108,7 +108,7 @@ export function DeleteAccountDialog({ open, onClose, onConfirm }: Props) {
           type="button"
           onClick={onClose}
           disabled={pending}
-          className="min-h-[44px] rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold text-foreground transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+          className="min-h-[44px] rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold text-surface-fg transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 disabled:opacity-50 dark:border-zinc-700"
         >
           Cancel
         </button>

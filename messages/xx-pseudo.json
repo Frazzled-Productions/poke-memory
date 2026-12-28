@@ -689,7 +689,10 @@
     "multipleChoice": {
       "groupAriaLabel": "[Choose the Pokémon name]",
       "correctSuffix": "[ (correct)]",
-      "incorrectSuffix": "[ (incorrect)]"
+      "incorrectSuffix": "[ (incorrect)]",
+      "spriteAlt": "[A Pokémon sprite, choose the name below]",
+      "instruction": "[Choose the correct name for this Pokémon.]",
+      "notQuite": "[Not quite. {name}]"
     },
     "higherOrLower": {
       "sectionAriaLabel": "[Higher or Lower mini-game]",
@@ -705,7 +708,14 @@
       "barDueAndNewTomorrow": "[{count} + {newCount} tomorrow]",
       "barDueAndNewTomorrowAriaLabel": "[{count, plural, one {# review} other {# reviews}} and {newCount, plural, one {# new card} other {# new cards}} due tomorrow]",
       "barNewTomorrow": "[+{newCount} new tomorrow]",
-      "barNewTomorrowAriaLabel": "[{newCount, plural, one {# new card} other {# new cards}} due tomorrow]"
+      "barNewTomorrowAriaLabel": "[{newCount, plural, one {# new card} other {# new cards}} due tomorrow]",
+      "streak": "[Streak: <value>{count}</value>]",
+      "best": "[Best: <value>{count}</value>]",
+      "prompt": "[Which has higher <value>{stat}</value>?]",
+      "tie": "[Equal, both count.]",
+      "gameOver": "[Game over! Streak of {count}.]",
+      "playAgain": "[Play again]",
+      "nextPair": "[Next pair]"
     },
     "typedEntry": {
       "inputAriaLabel": "[Type the Pokémon name]",
@@ -714,7 +724,12 @@
       "dontKnow": "[I don't know]",
       "correct": "[Correct!]",
       "close": "[Close!]",
-      "notQuite": "[Not quite.]"
+      "notQuite": "[Not quite.]",
+      "spriteAlt": "[A Pokémon sprite, type the name below]"
+    },
+    "hiddenSpriteAlt": "[A Pokémon sprite, answer hidden]",
+    "spritePicker": {
+      "optionLabel": "[Option {n} of {total}]"
     }
   },
   "pokedex": {
@@ -773,7 +788,11 @@
     "firstReviewed": "[First reviewed {date}]",
     "mastered": "[Mastered]",
     "masteredAround": "[Mastered around {date}]",
-    "heartedBadge": "[Hearted]"
+    "heartedBadge": "[Hearted]",
+    "tileLockedAriaLabel": "[Pokémon #{number}, locked]",
+    "tileLearningAriaLabel": "[{name}, learning]",
+    "tileMasteredAriaLabel": "[{name}, mastered]",
+    "playCryAriaLabel": "[Play {name} cry]"
   },
   "pasture": {
     "title": "[Pasture]",
@@ -1208,6 +1227,10 @@
       "iosBodyThen": "[then]",
       "iosBodyAddAction": "[Add to Home Screen]",
       "iosBodySuffix": "[to install.]"
+    },
+    "steps": {
+      "see": "[See a Pokémon]",
+      "reveal": "[Say its name, then reveal]"
     }
   },
   "profileStatus": {
@@ -1278,7 +1301,8 @@
     "water": "[Water]"
   },
   "badges": {
-    "dismissToastAriaLabel": "[Dismiss new badge: {name}]"
+    "dismissToastAriaLabel": "[Dismiss new badge: {name}]",
+    "earnedLabel": "[Badge earned]"
   },
   "pushDaily": {
     "title": "[Time to practise]",
@@ -1342,5 +1366,20 @@
       "no": "[Keep my colours]"
     },
     "pastureSpotAria": "[{name}, your favourite]"
+  },
+  "a11y": {
+    "skipToMain": "[Skip to main content]"
+  },
+  "streakCelebration": {
+    "headline": "[{count, number}-day streak!]",
+    "headlineYear": "[One year.]",
+    "ariaLabel": "[{count, number}-day streak reached]",
+    "sub365": "[One full year of practice.]",
+    "sub465": "[Over a year and counting.]",
+    "sub565": "[Nearly nineteen months.]",
+    "subLight": "[Keep it up!]",
+    "subStandard": "[You are on a roll.]",
+    "subMajor": "[That is seriously impressive.]",
+    "dismiss": "[Dismiss]"
   }
 }

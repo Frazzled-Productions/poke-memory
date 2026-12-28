@@ -87,3 +87,12 @@ describe("DeleteAccountDialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 });
+
+describe("DeleteAccountDialog - mobile input", () => {
+  it("uses a 16px input on mobile so iOS does not zoom", () => {
+    render(<DeleteAccountDialog open onClose={vi.fn()} onConfirm={vi.fn()} />);
+    expect(screen.getByLabelText(/type delete to confirm/i).className).toContain(
+      "text-base",
+    );
+  });
+});

@@ -242,3 +242,19 @@ describe("BottomTabBarFallback", () => {
     });
   });
 });
+
+describe("BottomTabBar - contrast and active state", () => {
+  it("marks the active tab with an icon pill and leaves inactive tabs unfaded", async () => {
+    mockPathname.value = "/stats";
+    renderWithIntl(<BottomTabBar />);
+    const active = await screen.findByRole("link", { name: "Stats" });
+    const inactive = screen.getByRole("link", { name: "Practice" });
+    expect(active.firstElementChild?.className).toContain("bg-theme-fg-on-primary/15");
+    expect(active.className).toContain("font-bold");
+    expect(inactive.className).not.toMatch(/opacity-/);
+    expect(inactive.className).toContain("text-[11px]");
+    expect(inactive.className).toContain(
+      "focus-visible:ring-[var(--theme-fg-on-primary)]",
+    );
+  });
+});

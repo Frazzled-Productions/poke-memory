@@ -333,6 +333,18 @@ vi.mock("@/lib/srs/scheduler", async (importOriginal) => {
  * Scope-toggle buttons that ReviewSession adds at the page level. Lets
  * the existing "exactly 4 tile buttons" assertions stay readable.
  */
+/**
+ * Sprite-picker tile for a species name. Unanswered tiles carry no name in
+ * their accessible label ("Option N of 4"), so match on the sprite instead.
+ */
+function getTileBySpecies(name: string): HTMLElement {
+  const tile = getTileButtons().find((b) =>
+    (b.querySelector("img")?.getAttribute("src") ?? "").includes(name.toLowerCase()),
+  );
+  if (!tile) throw new Error(`No picker tile for ${name}`);
+  return tile;
+}
+
 function getTileButtons(): HTMLElement[] {
   return screen.getAllByRole("button").filter((b) => {
     if (/undo/i.test(b.getAttribute("aria-label") ?? "")) return false;
@@ -774,7 +786,7 @@ describe("ReviewSession reverse card flow", () => {
     await waitFor(() => expect(getTileButtons()).toHaveLength(4));
 
     const targetName = getTargetName();
-    const correctTile = screen.getByRole("button", { name: targetName });
+    const correctTile = getTileBySpecies(targetName);
 
     // Switch to fake timers only for the controlled advance.
     vi.useFakeTimers();
@@ -796,12 +808,11 @@ describe("ReviewSession reverse card flow", () => {
     const knownWrongNames = ["Bulbasaur", "Ivysaur", "Venusaur", "Charmander"].filter(
       (n) => n !== targetName,
     );
-    const tiles = getTileButtons();
-
     // Click a tile that is NOT the correct answer.
-    const incorrectTile = tiles.find((tile) =>
-      knownWrongNames.includes(tile.getAttribute("aria-label") ?? ""),
-    )!;
+    const incorrectTile = getTileButtons().find((tile) => {
+      const src = tile.querySelector("img")?.getAttribute("src") ?? "";
+      return knownWrongNames.some((n) => src.includes(n.toLowerCase()));
+    })!;
 
     vi.useFakeTimers();
     act(() => { fireEvent.click(incorrectTile); });
@@ -2137,7 +2148,7 @@ describe("Robustness: corrupt grade in handleGrade (#811)", () => {
     const label = group.getAttribute("aria-label") ?? "";
     const match = label.match(/Which Pokémon is (.+)\?/);
     const targetName = match?.[1] ?? "";
-    const correctTile = screen.getByRole("button", { name: targetName });
+    const correctTile = getTileBySpecies(targetName);
 
     vi.useFakeTimers();
     act(() => { fireEvent.click(correctTile); });
@@ -4429,7 +4440,7 @@ describe("ReviewCardLayout shared chrome (#1106)", () => {
 
     // Wait for the SpritePicker tiles to appear.
     await waitFor(() =>
-      expect(screen.getAllByRole("button").some((b) => b.getAttribute("aria-label"))).toBe(true),
+      expect(screen.getAllByRole("button").some((b) => /^Option \d of \d$/.test(b.getAttribute("aria-label") ?? ""))).toBe(true),
     );
 
     // Mock nextReview to return a mastered state so the transition fires.
@@ -4454,7 +4465,7 @@ describe("ReviewCardLayout shared chrome (#1106)", () => {
     // nextReview is fully mocked so the resulting state is mastered regardless).
     const tiles = screen
       .getAllByRole("button")
-      .filter((b) => ["Bulbasaur", "Ivysaur", "Venusaur", "Charmander"].includes(b.getAttribute("aria-label") ?? ""));
+      .filter((b) => /^Option \d of \d$/.test(b.getAttribute("aria-label") ?? ""));
     expect(tiles.length).toBeGreaterThan(0);
     await user.click(tiles[0]);
 

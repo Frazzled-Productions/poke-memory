@@ -74,7 +74,7 @@ export default function PokedexFilterBar({
   ];
 
   return (
-    <div className="rounded-b-lg border border-t-0 border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-4">
+    <div className="rounded-b-lg border border-t-0 border-zinc-200 dark:border-zinc-800 bg-surface text-surface-fg px-4 py-4">
       {/* Search input */}
       <div className="relative mb-3">
         <label htmlFor="pokedex-search" className="sr-only">
@@ -86,14 +86,14 @@ export default function PokedexFilterBar({
           value={filters.query}
           onChange={(e) => onQueryChange(e.target.value)}
           placeholder={t("searchPokedexPlaceholder")}
-          className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 pr-8 text-sm text-foreground placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-[var(--theme-accent)] dark:border-zinc-700 dark:bg-zinc-900 dark:placeholder:text-zinc-500"
+          className="w-full rounded-lg border border-zinc-300 bg-surface px-3 py-2 pr-8 text-base text-surface-fg placeholder:text-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg sm:text-sm dark:border-zinc-700"
         />
         {filters.query && (
           <button
             type="button"
             onClick={() => onQueryChange("")}
             aria-label={t("clearSearch")}
-            className="absolute right-2 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded text-zinc-400 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
+            className="absolute right-2 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded text-surface-muted hover:text-surface-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg"
           >
             <svg viewBox="0 0 16 16" fill="none" className="h-3.5 w-3.5" aria-hidden="true">
               <path
@@ -111,7 +111,7 @@ export default function PokedexFilterBar({
       <div className="mb-3">
         <label
           htmlFor="pokedex-sort"
-          className="mb-1.5 block text-xs font-medium text-zinc-500 dark:text-zinc-400"
+          className="mb-1.5 block text-xs font-medium text-surface-muted"
         >
           {t("sortBy")}
         </label>
@@ -120,7 +120,7 @@ export default function PokedexFilterBar({
             id="pokedex-sort"
             value={sort}
             onChange={(e) => onSortChange(e.target.value as PokedexSortOrder)}
-            className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-[var(--theme-accent)] dark:border-zinc-700 dark:bg-zinc-900 sm:w-auto"
+            className="rounded-lg border border-zinc-300 bg-surface px-3 py-2 text-base text-surface-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg sm:w-auto sm:text-sm dark:border-zinc-700"
           >
             {SORT_OPTIONS.map(({ value, label }) => (
               <option key={value} value={value}>

@@ -18,12 +18,13 @@ const NAV_LINKS_HREFS = [
 ] as const;
 
 const LINK_BASE =
-  "rounded px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 [@media(hover:hover)]:hover:bg-white/20";
+  "rounded px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-fg-on-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-theme-primary [@media(hover:hover)]:hover:bg-white/20";
 
 export function NavLinks() {
   const t = useTranslations("nav");
   const pathname = usePathname();
   const { showPasture } = usePastureMasteryState();
+  const pastureActive = pathname.startsWith("/pasture");
 
   return (
     <>
@@ -53,10 +54,10 @@ export function NavLinks() {
             <Link
               href="/pasture"
               prefetch={false}
-              aria-current={pathname === "/pasture" ? "page" : undefined}
+              aria-current={pastureActive ? "page" : undefined}
               className={[
                 LINK_BASE,
-                pathname === "/pasture"
+                pastureActive
                   ? "bg-theme-fg-on-primary text-theme-primary"
                   : "text-theme-fg-on-primary opacity-75 [@media(hover:hover)]:hover:opacity-100",
               ].join(" ")}

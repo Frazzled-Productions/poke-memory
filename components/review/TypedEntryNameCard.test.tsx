@@ -414,3 +414,44 @@ describe("TypedEntryNameCard - locale-aware answer reveal", () => {
     vi.useRealTimers();
   });
 });
+
+describe("TypedEntryNameCard - hold and mobile input", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const props = { spriteUrl: "/sprites/1.png", canonicalName: "Bulbasaur", id: 1 };
+
+  it("uses a 16px input inside a scrollable card", () => {
+    render(<TypedEntryNameCard {...props} onGrade={vi.fn()} />);
+    const input = screen.getByRole("textbox");
+    expect(input).toHaveClass("text-base", "sm:text-sm");
+    expect(input.closest(".overflow-y-auto")).not.toBeNull();
+  });
+
+  it.each([
+    ["Enter", () => fireEvent.keyDown(document.body, { key: "Enter" })],
+    ["a tap", () => fireEvent.click(screen.getByText("Not quite."))],
+  ])("skips the hold on %s, grading once", async (_label, skip) => {
+    const onGrade = vi.fn();
+    render(<TypedEntryNameCard {...props} onGrade={onGrade} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /i don.t know/i }));
+    });
+    expect(onGrade).not.toHaveBeenCalled();
+    skip();
+    act(() => { vi.runAllTimers(); });
+    expect(onGrade).toHaveBeenCalledTimes(1);
+    expect(onGrade).toHaveBeenCalledWith(1);
+  });
+
+  it("does not grade after unmounting during the hold", async () => {
+    const onGrade = vi.fn();
+    const { unmount } = render(<TypedEntryNameCard {...props} onGrade={onGrade} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /i don.t know/i }));
+    });
+    unmount();
+    act(() => { vi.runAllTimers(); });
+    expect(onGrade).not.toHaveBeenCalled();
+  });
+});

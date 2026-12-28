@@ -117,3 +117,12 @@ describe("InfoButton", () => {
     expect(screen.getByText("Explanation text here.")).toBeInTheDocument();
   });
 });
+
+describe("InfoButton - hit target", () => {
+  it("extends the hit box beyond the 20px glyph", () => {
+    render(<InfoButton ariaLabel="About" panelId="p" panelContent="x" />);
+    expect(screen.getByRole("button", { name: "About" }).className).toContain(
+      "after:-inset-3",
+    );
+  });
+});

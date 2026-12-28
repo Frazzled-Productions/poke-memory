@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useTranslations } from "next-intl";
-import { colStackLg, dialogPanel, mutedTextXs } from "@/lib/utils/class-names";
+import { colStackLg, dialogPanel } from "@/lib/utils/class-names";
 
 /** Valid feedback categories as accepted by POST /api/feedback (#1621). */
 type FeedbackCategory = "bug" | "feature" | "other";
@@ -44,6 +44,9 @@ interface Props {
 export function FeedbackModal({ open, onClose }: Props) {
   const t = useTranslations("settings.feedback");
   const dialogRef = useRef<HTMLDialogElement>(null);
+  // True when the current pointer press began on the backdrop, so a text
+  // selection dragged out of the panel does not close it.
+  const pressedBackdropRef = useRef(false);
   const [category, setCategory] = useState<FeedbackCategory | "">("");
   const [selectedPage, setSelectedPage] = useState<FeedbackPage>("");
   const [message, setMessage] = useState("");
@@ -122,6 +125,19 @@ export function FeedbackModal({ open, onClose }: Props) {
     }
   }
 
+  // A click on ::backdrop targets the <dialog> itself, as does one on its own
+  // padding, so compare the pointer position with the panel rectangle.
+  function isOnBackdrop(e: React.MouseEvent<HTMLDialogElement>) {
+    if (e.target !== e.currentTarget) return false;
+    const rect = e.currentTarget.getBoundingClientRect();
+    return (
+      e.clientX < rect.left ||
+      e.clientX > rect.right ||
+      e.clientY < rect.top ||
+      e.clientY > rect.bottom
+    );
+  }
+
   const charCount = message.length;
   const overLimit = charCount > MESSAGE_MAX_LENGTH;
 
@@ -129,6 +145,15 @@ export function FeedbackModal({ open, onClose }: Props) {
     <dialog
       ref={dialogRef}
       aria-labelledby="feedback-dialog-title"
+      onPointerDown={(e) => {
+        pressedBackdropRef.current = isOnBackdrop(e);
+      }}
+      onClick={(e) => {
+        if (pressedBackdropRef.current && isOnBackdrop(e) && !submitting) {
+          onClose();
+        }
+        pressedBackdropRef.current = false;
+      }}
       className={`${dialogPanel} w-full max-w-lg`}
     >
       {submitted ? (
@@ -136,16 +161,16 @@ export function FeedbackModal({ open, onClose }: Props) {
         <div className={colStackLg}>
           <h2
             id="feedback-dialog-title"
-            className="text-lg font-semibold text-foreground"
+            className="text-lg font-semibold text-surface-fg"
           >
             {t("successHeading")}
           </h2>
-          <p className="text-sm text-foreground">{t("successBody")}</p>
+          <p className="text-sm text-surface-fg">{t("successBody")}</p>
           <div className="flex justify-end">
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[44px] rounded-lg bg-foreground px-5 py-2 text-sm font-semibold text-background transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2"
+              className="min-h-[44px] rounded-lg bg-surface-fg px-5 py-2 text-sm font-semibold text-surface transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg focus-visible:ring-offset-2"
             >
               {t("close")}
             </button>
@@ -156,7 +181,7 @@ export function FeedbackModal({ open, onClose }: Props) {
         <div className={colStackLg}>
           <h2
             id="feedback-dialog-title"
-            className="text-lg font-semibold text-foreground"
+            className="text-lg font-semibold text-surface-fg"
           >
             {t("dialogTitle")}
           </h2>
@@ -165,7 +190,7 @@ export function FeedbackModal({ open, onClose }: Props) {
           <div>
             <label
               htmlFor="feedback-category"
-              className="block text-sm font-medium text-foreground"
+              className="block text-sm font-medium text-surface-fg"
             >
               {t("categoryLabel")}
             </label>
@@ -177,7 +202,7 @@ export function FeedbackModal({ open, onClose }: Props) {
               }
               disabled={submitting}
               required
-              className="mt-2 w-full rounded-lg border border-zinc-300 bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 disabled:opacity-50 dark:border-zinc-700"
+              className="mt-2 w-full rounded-lg border border-zinc-300 bg-surface-raised px-3 py-2 text-base text-surface-fg sm:text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg focus-visible:ring-offset-2 disabled:opacity-50 dark:border-zinc-700"
             >
               <option value="" disabled>
                 --
@@ -192,7 +217,7 @@ export function FeedbackModal({ open, onClose }: Props) {
           <div>
             <label
               htmlFor="feedback-page"
-              className="block text-sm font-medium text-foreground"
+              className="block text-sm font-medium text-surface-fg"
             >
               {t("pageLabel")}
             </label>
@@ -201,7 +226,7 @@ export function FeedbackModal({ open, onClose }: Props) {
               value={selectedPage}
               onChange={(e) => setSelectedPage(e.target.value as FeedbackPage)}
               disabled={submitting}
-              className="mt-2 w-full rounded-lg border border-zinc-300 bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 disabled:opacity-50 dark:border-zinc-700"
+              className="mt-2 w-full rounded-lg border border-zinc-300 bg-surface-raised px-3 py-2 text-base text-surface-fg sm:text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg focus-visible:ring-offset-2 disabled:opacity-50 dark:border-zinc-700"
             >
               <option value="">{t("pageOptionDefault")}</option>
               <option value="/">{t("pageOptionPractice")}</option>
@@ -218,7 +243,7 @@ export function FeedbackModal({ open, onClose }: Props) {
           <div>
             <label
               htmlFor="feedback-message"
-              className="block text-sm font-medium text-foreground"
+              className="block text-sm font-medium text-surface-fg"
             >
               {t("messageLabel")}
             </label>
@@ -231,13 +256,11 @@ export function FeedbackModal({ open, onClose }: Props) {
               placeholder={t("messagePlaceholder")}
               rows={5}
               maxLength={MESSAGE_MAX_LENGTH}
-              className="mt-2 w-full resize-y rounded-lg border border-zinc-300 bg-background px-3 py-2 text-sm text-foreground placeholder:text-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 disabled:opacity-50 dark:border-zinc-700"
+              className="mt-2 w-full resize-y rounded-lg border border-zinc-300 bg-surface-raised px-3 py-2 text-base text-surface-fg placeholder:text-surface-muted sm:text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg focus-visible:ring-offset-2 disabled:opacity-50 dark:border-zinc-700"
             />
             {/* Character counter */}
             <p
-              className={`mt-1 text-right ${overLimit ? "text-xs font-medium text-red-600 dark:text-red-400" : mutedTextXs}`}
-              aria-live="polite"
-              aria-atomic="true"
+              className={`mt-1 text-right ${overLimit ? "text-xs font-medium text-red-600 dark:text-red-400" : "text-xs text-surface-muted"}`}
             >
               {t("characterCount", { count: charCount, max: MESSAGE_MAX_LENGTH })}
             </p>
@@ -267,7 +290,7 @@ export function FeedbackModal({ open, onClose }: Props) {
               type="button"
               onClick={onClose}
               disabled={submitting}
-              className="min-h-[44px] rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold text-foreground transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+              className="min-h-[44px] rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold text-surface-fg transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg focus-visible:ring-offset-2 disabled:opacity-50 dark:border-zinc-700"
             >
               {t("cancel")}
             </button>
@@ -275,7 +298,7 @@ export function FeedbackModal({ open, onClose }: Props) {
               type="button"
               onClick={() => void handleSubmit()}
               disabled={category === "" || message.trim().length === 0 || overLimit || submitting}
-              className="min-h-[44px] rounded-lg bg-foreground px-5 py-2 text-sm font-semibold text-background transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
+              className="min-h-[44px] rounded-lg bg-surface-fg px-5 py-2 text-sm font-semibold text-surface transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {submitting ? t("submitting") : t("submit")}
             </button>

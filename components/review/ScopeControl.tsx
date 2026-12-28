@@ -118,7 +118,7 @@ function ScopeSection({
     <div
       role="group"
       aria-labelledby={legendId}
-      className={hasDivider ? "border-b border-zinc-100 dark:border-zinc-800/60" : ""}
+      className={hasDivider ? "shrink-0 border-b border-zinc-100 dark:border-zinc-800/60" : "shrink-0"}
     >
       <details open={defaultOpen} className="group/details py-1">
         <summary
@@ -197,12 +197,12 @@ export function ScopeControl({
   const formsActive = alternateFormsEnabled && formFilter.mode !== "all";
 
   return (
-    <div className="w-full max-w-xl">
+    <div className="relative w-full max-w-xl">
       <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-background px-3 py-2 text-sm dark:border-zinc-800">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="flex flex-1 items-center gap-2 text-left focus-visible:outline-none"
+          className="flex flex-1 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
           aria-expanded={open}
           aria-controls="scope-panel"
         >
@@ -236,7 +236,9 @@ export function ScopeControl({
       {open ? (
         <div
           id="scope-panel"
-          className="mt-2 flex flex-col rounded-lg border border-zinc-200 bg-background p-3 text-sm dark:border-zinc-800"
+          // Overlays the card on mobile so it cannot push the grade buttons
+          // off screen; sits inline from md: up.
+          className="absolute inset-x-0 top-full z-30 mt-2 flex max-h-[60dvh] flex-col overflow-y-auto rounded-lg border border-zinc-200 bg-surface p-3 text-sm text-surface-fg shadow-xl md:static md:shadow-none dark:border-zinc-800"
         >
           {/* Generation axis - filters by species introduction generation.
               Label reads "I"–"IX" so it is visually distinct from the

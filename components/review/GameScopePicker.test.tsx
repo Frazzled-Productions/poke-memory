@@ -24,6 +24,13 @@ describe("GameScopePicker", () => {
     expect(screen.getByText("Generation IX")).toBeInTheDocument();
   });
 
+  it("gives pills and bulk toggles a visible focus ring", () => {
+    render(<GameScopePicker selected={[]} onChange={() => {}} />);
+    for (const button of screen.getAllByRole("button")) {
+      expect(button).toHaveClass("focus-visible:ring-2");
+    }
+  });
+
   it("renders the marketing label as the pill text", () => {
     render(<GameScopePicker selected={[]} onChange={() => {}} />);
     expect(screen.getByRole("button", { name: "Pokémon Red/Blue" })).toBeInTheDocument();

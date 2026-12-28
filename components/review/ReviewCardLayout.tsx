@@ -1,8 +1,133 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { QueueCounterRow } from "@/components/review/QueueCounterRow";
+
+// ---------------------------------------------------------------------------
+// Flashcard surface - shared by every card component
+// ---------------------------------------------------------------------------
+
+/** Raised surface for the active flashcard. The width is explicit so the card
+ *  does not change size when the answer appears. */
+export const FLASHCARD_SHELL =
+  "w-[min(32rem,calc(100vw-2rem))] max-w-full rounded-2xl border border-[var(--theme-secondary)]/50 bg-surface p-3 text-surface-fg shadow-sm ring-1 ring-inset ring-white/40 sm:p-5 dark:ring-white/5";
+
+/** Large prompt sprite. The tallest size needs both width (md) and height, so
+ *  landscape phones do not clip the controls. */
+export const PROMPT_SPRITE_CLASS =
+  "aspect-square h-36 w-36 max-h-36 object-contain md:h-48 md:w-48 md:max-h-48 md:[@media(min-height:700px)]:h-80 md:[@media(min-height:700px)]:w-80 md:[@media(min-height:700px)]:max-h-80";
+
+/** In-card fact label, on the surface text pair. */
+export const CARD_FACT_LABEL =
+  "text-xs font-semibold uppercase tracking-widest text-surface-muted";
+
+/** Decorative mascot-tinted glow behind a card's sprite(s). */
+export function CardSpotlight({ children }: { children: ReactNode }) {
+  return (
+    <div className="relative">
+      <div
+        aria-hidden="true"
+        data-testid="card-spotlight"
+        className="pointer-events-none absolute -inset-3 bg-[radial-gradient(circle,color-mix(in_srgb,var(--theme-primary)_18%,transparent)_0%,transparent_70%)]"
+      />
+      <div className="relative">{children}</div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard and hold-timer helpers for the card components
+// ---------------------------------------------------------------------------
+
+/**
+ * Card-level keyboard shortcuts. Listens on `document`, so `claimKey` stops an
+ * event before ReviewSession's `window` listener sees it. Ignores modified
+ * keys, text fields and open dialogs.
+ */
+export function useCardShortcuts(onKey: (e: KeyboardEvent) => void) {
+  const handlerRef = useRef(onKey);
+  useEffect(() => {
+    handlerRef.current = onKey;
+  });
+  useEffect(() => {
+    function listener(e: KeyboardEvent) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = document.activeElement as HTMLElement | null;
+      if (el?.matches("input, textarea, select") || el?.isContentEditable) return;
+      // The closed nav drawer stays in the DOM with aria-hidden, and a closed
+      // native <dialog> may carry aria-modal, so neither counts as open.
+      if (
+        document.querySelector(
+          'dialog[open], [role="dialog"]:not(dialog):not([aria-hidden="true"]), [aria-modal="true"]:not(dialog):not([aria-hidden="true"])',
+        )
+      ) {
+        return;
+      }
+      handlerRef.current(e);
+    }
+    document.addEventListener("keydown", listener);
+    return () => document.removeEventListener("keydown", listener);
+  }, []);
+}
+
+/** Take the key: no default action and no further listeners. */
+export function claimKey(e: KeyboardEvent) {
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+/**
+ * Shortcut handling shared by the option and typed-entry cards. Space and Enter
+ * on a focused control stay native; otherwise they, and the grade digits, are
+ * swallowed so they cannot reveal or grade behind the card.
+ */
+export function handleCardKey(
+  e: KeyboardEvent,
+  { onDigit, onEnter }: { onDigit?: (index: number) => void; onEnter?: () => void },
+) {
+  if (e.key === "Enter" || e.key === " ") {
+    if (e.target instanceof Element && e.target.closest("button, a[href]")) {
+      e.stopPropagation();
+      return;
+    }
+    claimKey(e);
+    if (e.key === "Enter" && !e.repeat) onEnter?.();
+  } else if (/^[1-5]$/.test(e.key)) {
+    claimKey(e);
+    if (e.key !== "5" && !e.repeat) onDigit?.(Number(e.key) - 1);
+  }
+}
+
+/** A feedback hold that can be skipped, and is cancelled on unmount. */
+export function useFeedbackHold(ms: number) {
+  const pendingRef = useRef<(() => void) | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  function flush() {
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    const done = pendingRef.current;
+    pendingRef.current = null;
+    done?.();
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  function start(done: () => void) {
+    if (!mountedRef.current) return;
+    pendingRef.current = done;
+    timerRef.current = setTimeout(flush, ms);
+  }
+
+  return { start, flush };
+}
 
 // ---------------------------------------------------------------------------
 // Undo button - extracted so each variant branch does not repeat the JSX
@@ -20,7 +145,7 @@ export function UndoButton({ onClick, className = "" }: UndoButtonProps) {
     <button
       type="button"
       onClick={onClick}
-      className={`${className} min-h-[36px] mb-3 sm:mb-0 rounded-lg border border-zinc-300 px-4 py-1.5 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900`}
+      className={`${className} min-h-11 min-w-11 mb-3 sm:mb-0 rounded-lg border border-zinc-300 px-4 py-1.5 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900`}
       aria-label={t("undoLastGradeAriaLabel")}
     >
       {t("undoLastGrade")}

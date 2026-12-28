@@ -4,13 +4,15 @@ import { useTranslations } from "next-intl";
 
 export type CardDirection = "name" | "evolution" | "reverse-evolution" | "reverse" | "cry";
 
-/** Maps each card direction to its icon and the i18n key within `practice.direction`. */
+/** SVG path data for each card direction's icon (24 x 24 stroke icons). */
+const MAGNIFIER = "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Zm5-2 4 4";
+
 const DIRECTION_ICONS: Record<CardDirection, string> = {
-  name: "🔍",
-  evolution: "→",
-  "reverse-evolution": "←",
-  reverse: "🔍",
-  cry: "🔊",
+  name: MAGNIFIER,
+  evolution: "M5 12h14m-6-6 6 6-6 6",
+  "reverse-evolution": "M19 12H5m6-6-6 6 6 6",
+  reverse: MAGNIFIER,
+  cry: "M4 9v6h4l5 4V5L8 9H4Zm12 0a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12",
 };
 
 type DirectionLabelKey = "name" | "evolution" | "reverseEvolution" | "reverse" | "cry";
@@ -33,13 +35,20 @@ export function DirectionBadge({ direction }: Props) {
   const label = t(DIRECTION_LABEL_KEY[direction]);
   return (
     <div
-      role="status"
-      aria-label={`Card type: ${label}`}
       className="inline-flex items-center gap-1.5 rounded-full border border-zinc-300 bg-zinc-50 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
     >
-      <span aria-hidden="true" className="text-sm leading-none">
-        {icon}
-      </span>
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="h-3.5 w-3.5"
+      >
+        <path d={icon} />
+      </svg>
       <span>{label}</span>
     </div>
   );

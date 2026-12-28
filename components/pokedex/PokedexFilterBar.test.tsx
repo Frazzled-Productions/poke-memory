@@ -582,3 +582,18 @@ describe("PokedexFilterBar - type pills in Traditional Chinese locale", () => {
     expect(dragonBtn).toBeTruthy();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Mobile input sizing and focus (16 px stops iOS zooming on focus)
+// ---------------------------------------------------------------------------
+
+describe("PokedexFilterBar - input sizing and focus", () => {
+  it.each(["Search Pokémon", "Sort by"])("%s is 16 px on mobile with a focus ring", (label) => {
+    renderBar();
+    expect(screen.getByLabelText(label)).toHaveClass(
+      "text-base",
+      "sm:text-sm",
+      "focus-visible:ring-2",
+    );
+  });
+});

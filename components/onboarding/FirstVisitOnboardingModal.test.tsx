@@ -444,3 +444,52 @@ describe("FirstVisitOnboardingModal", () => {
     });
   });
 });
+
+describe("FirstVisitOnboardingModal - three-step card", () => {
+  beforeEach(() => {
+    Object.defineProperty(window, "localStorage", {
+      value: makeLocalStorage(),
+      configurable: true,
+      writable: true,
+    });
+    vi.mocked(useAppLocale).mockReturnValue("en");
+    mockUseAuth.mockReturnValue({ user: null, loading: false });
+  });
+
+  it("shows see, reveal and grade steps with a dot per grade", async () => {
+    renderWithIntl(<FirstVisitOnboardingModal />);
+    const dialog = await screen.findByRole("dialog");
+    expect(screen.getByText("See a Pokémon")).toBeInTheDocument();
+    expect(screen.getByText("Say its name, then reveal")).toBeInTheDocument();
+    for (const grade of ["again", "hard", "good", "easy"]) {
+      expect(dialog.querySelector(`.bg-grade-${grade}`)).not.toBeNull();
+    }
+  });
+
+  it("closes and persists the flag from the audio settings link", async () => {
+    renderWithIntl(<FirstVisitOnboardingModal />);
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("link", { name: /open audio settings/i }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(loadSettings().onboarding.firstVisitOnboardingDismissed).toBe(true);
+  });
+
+  it("omits the guest storage section for a signed-in user", async () => {
+    mockUseAuth.mockReturnValue({ user: { id: "u" }, loading: false });
+    renderWithIntl(<FirstVisitOnboardingModal />);
+    await screen.findByRole("dialog");
+    expect(
+      screen.queryByText(/clear your browser data or switch devices/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["ja", renderJa, "名前を言ってから答えを表示"],
+    ["zh-Hans", renderZhHans, "先说出名字，再揭晓答案"],
+    ["zh-Hant", renderZhHant, "先說出名字，再揭曉答案"],
+  ] as const)("localises the steps in %s", async (locale, renderLocale, copy) => {
+    vi.mocked(useAppLocale).mockReturnValue(locale);
+    renderLocale(<FirstVisitOnboardingModal />);
+    expect(await screen.findByText(copy)).toBeInTheDocument();
+  });
+});

@@ -115,3 +115,13 @@ describe("GradeDistributionChart", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("GradeDistributionChart - grade colours", () => {
+  it("uses the shared palette for the all-time mix bar", () => {
+    renderWithIntl(<GradeDistributionChart distribution={DISTRIBUTION} trend={TREND} />);
+    const bar = screen.getByRole("img", { name: /all-time grade mix/i });
+    ["bg-grade-again", "bg-grade-hard", "bg-grade-good", "bg-grade-easy"].forEach((cls, i) => {
+      expect(bar.children[i]).toHaveClass(cls);
+    });
+  });
+});

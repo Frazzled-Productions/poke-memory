@@ -7,7 +7,7 @@ import { useTranslations } from "next-intl";
 import { useCardClass } from "@/lib/review/useCardClass";
 import { getTypeName } from "@/lib/i18n/typeNames";
 import { useNextReviewDate } from "@/lib/review/useNextReviewDate";
-import { colStack, mutedTextXs, sectionLabelSmSubtle } from "@/lib/utils/class-names";
+import { colStack, mutedText, mutedTextXs, sectionLabelSmSubtle } from "@/lib/utils/class-names";
 import type { SeedPokemon, EvolutionNode } from "@/lib/pokemon/seed";
 import { getSeedIfLoaded } from "@/lib/pokemon/seed-async";
 import { getPokemonFacts, isFlavorTextsReady, loadFlavorTexts } from "@/lib/pokemon/facts";
@@ -17,6 +17,7 @@ import { useSuperuser } from "@/lib/superuser/SuperuserContext";
 import { useLocalePokemonName } from "@/lib/i18n/useLocalePokemonName";
 import { NameTtsButton } from "@/components/pokedex/NameTtsButton";
 import { CryButton } from "@/components/pokedex/CryButton";
+import { LOCKED_SILHOUETTE_CLASS } from "@/components/pokedex/silhouette";
 import { FavouriteControls } from "@/components/favourite/FavouriteControls";
 import { SpritePreloader } from "@/components/sprites/SpritePreloader";
 import {
@@ -171,6 +172,9 @@ function EvolutionChainNode({ node }: { node: EvolutionNode }) {
   const nodePending = nodeClass === "pending";
   const nodeLocked = nodeClass === "locked";
   const nodeLearning = nodeClass === "learning";
+  const { locale } = usePokemonLocaleContext();
+  const { name: nodeName } = useLocalePokemonName(node.speciesId, node.name);
+  const nodeNameLang = nodeName !== node.name ? locale : undefined;
 
   if (nodePending) {
     return (
@@ -184,18 +188,18 @@ function EvolutionChainNode({ node }: { node: EvolutionNode }) {
   return (
     <Link
       href={"/pokedex/" + node.speciesId}
-      aria-label={nodeLocked ? t("lockedAriaLabel", { number: zeroPad(node.speciesId) }) : node.name}
+      aria-label={nodeLocked ? t("lockedAriaLabel", { number: zeroPad(node.speciesId) }) : nodeName}
       className="flex flex-col items-center gap-0.5 rounded-lg p-1.5 transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2"
     >
       {nodeSprite ? (
         <Image
           src={nodeSprite}
-          alt={nodeLocked ? t("lockedAriaLabel", { number: zeroPad(node.speciesId) }) : node.name}
+          alt={nodeLocked ? t("lockedAriaLabel", { number: zeroPad(node.speciesId) }) : nodeName}
           width={POKEDEX_NODE_SPRITE_SIZE}
           height={POKEDEX_NODE_SPRITE_SIZE}
           className={[
             "h-10 w-10 object-contain",
-            nodeLocked ? "brightness-0" : nodeLearning ? "grayscale opacity-60" : "",
+            nodeLocked ? LOCKED_SILHOUETTE_CLASS : nodeLearning ? "grayscale opacity-60" : "",
           ].join(" ")}
         />
       ) : (
@@ -204,8 +208,11 @@ function EvolutionChainNode({ node }: { node: EvolutionNode }) {
           aria-hidden="true"
         />
       )}
-      <span className="text-xs text-center text-zinc-600 dark:text-zinc-300 leading-tight max-w-[4rem]">
-        {nodeLocked ? "???" : node.name}
+      <span
+        lang={nodeLocked ? undefined : nodeNameLang}
+        className="text-xs text-center text-zinc-600 dark:text-zinc-300 leading-tight max-w-[4rem]"
+      >
+        {nodeLocked ? "???" : nodeName}
       </span>
     </Link>
   );
@@ -325,7 +332,7 @@ export function PokemonDetailDisclosure({
   const tLeg = useTranslations("stats.legStatus");
   const { flags } = useSuperuser();
   const { locale: pokemonLocale } = usePokemonLocaleContext();
-  const { id, name, spriteUrl, types, stats, flavorText, evolutionChain } = pokemon;
+  const { id, spriteUrl, types, stats, flavorText, evolutionChain } = pokemon;
   const rawCardClass = useCardClass(id);
   const cardClass =
     flags.pretendAllMastered && rawCardClass !== "pending" ? "mastered" : rawCardClass;
@@ -365,7 +372,11 @@ export function PokemonDetailDisclosure({
   // Resolve locale-aware name for audio buttons on the main species heading.
   // Falls back to `name` synchronously until the locale sidecar loads (#1327).
   // eslint-disable-next-line no-restricted-syntax -- displayName is the English-fallback arg to useLocalePokemonName, not a direct render
-  const { name: pokemonLocaleName } = useLocalePokemonName(pokemon.speciesId, pokemon.displayName);
+  const englishName = pokemon.displayName;
+  const { name: pokemonLocaleName, transliteration } = useLocalePokemonName(pokemon.speciesId, englishName);
+  // lang only when the name really is in that language: it stays English until
+  // the sidecar loads, or if the sidecar is unavailable.
+  const nameLang = pokemonLocaleName !== englishName ? pokemonLocale : undefined;
 
   // Kick off flavour-text fetch the first time any disclosure opens. The cache
   // is shared across all instances so concurrent disclosures only fetch once.
@@ -445,13 +456,13 @@ export function PokemonDetailDisclosure({
         </p>
         <Image
           src={spriteUrl}
-          alt={isLocked ? t("lockedAriaLabel", { number: zeroPad(id) }) : name}
+          alt={isLocked ? t("lockedAriaLabel", { number: zeroPad(id) }) : pokemonLocaleName}
           width={POKEDEX_DETAIL_SPRITE_SIZE}
           height={POKEDEX_DETAIL_SPRITE_SIZE}
           preload
           className={[
             "h-48 w-48 object-contain",
-            isLocked ? "brightness-0" : isLearning ? "grayscale opacity-60" : "",
+            isLocked ? LOCKED_SILHOUETTE_CLASS : isLearning ? "grayscale opacity-60" : "",
           ].join(" ")}
         />
         {isLocked ? (
@@ -472,8 +483,18 @@ export function PokemonDetailDisclosure({
             #{zeroPad(id)}
           </h1>
         ) : (
-          <div className="flex items-center gap-2">
-            <h1 className="text-3xl font-bold tracking-tight text-foreground">{pokemonLocaleName}</h1>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <div className="flex flex-col items-center">
+              <h1 lang={nameLang} className="text-3xl font-bold tracking-tight text-foreground">
+                {pokemonLocaleName}
+              </h1>
+              {/* Transliteration aid (rōmaji / pinyin) under a CJK name. */}
+              {transliteration !== null && (
+                <p lang={pokemonLocale === "ja" ? "ja-Latn" : "zh-Latn"} className={mutedText}>
+                  {transliteration}
+                </p>
+              )}
+            </div>
             <NameTtsButton name={pokemonLocaleName} id={pokemon.id} />
             <CryButton cryUrl={pokemon.cryUrl} label={pokemonLocaleName} />
           </div>

@@ -6,6 +6,7 @@ import type { Grade } from "@/lib/review/session";
 import { triggerHaptic } from "@/lib/review/haptic";
 import { useHapticSwitch } from "@/components/review/useHapticSwitch";
 import { sectionHeadingSm } from "@/lib/utils/class-names";
+import { GRADE_CLASSES, GRADE_KEY_BY_VALUE } from "@/lib/theme/grade-palette";
 
 type Props = {
   onGrade: (grade: Grade) => void;
@@ -24,12 +25,20 @@ type Props = {
 type GradeOption = {
   grade: Grade;
   label: string;
-  className: string;
+  /** The key shown as a desktop keycap hint; matches the overlay rows. */
+  keycap: string;
 };
 
 export function KeyboardShortcutsOverlay({ onClose }: { onClose: () => void }) {
   const t = useTranslations("practice");
   const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  // The parent passes a fresh callback each render; the ref keeps the key
+  // listener registered once, in its original position.
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   // Keyboard shortcut rows shown in the help overlay. Key `3` is listed alongside
   // `4` as an alias for Good, matching the common 1/2/3/4 muscle memory from other
@@ -40,49 +49,45 @@ export function KeyboardShortcutsOverlay({ onClose }: { onClose: () => void }) {
     { keys: "2", action: t("keyboardShortcuts.gradeHard") },
     { keys: "3 / 4", action: t("keyboardShortcuts.gradeGood") },
     { keys: "5", action: t("keyboardShortcuts.gradeEasy") },
+    { keys: "⌘Z / Ctrl+Z", action: t("undoLastGradeAriaLabel") },
     { keys: "?", action: t("keyboardShortcuts.showOverlay") },
     { keys: "Esc", action: t("keyboardShortcuts.closeOverlay") },
   ];
 
-  // Focus the first focusable element inside the dialog when it opens, and
-  // restore focus to the trigger when it closes.
+  // Focus the close button on open and hand focus back to the opener on close.
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const firstFocusable = dialog.querySelector<HTMLElement>(
-      'button:not([disabled]), [tabindex]:not([tabindex="-1"])',
-    );
-    firstFocusable?.focus();
+    const opener = document.activeElement;
+    closeRef.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
   }, []);
 
-  // Focus trap: keep Tab cycles inside the dialog while it is open.
+  // The overlay holds the keyboard. A capture-phase listener on window runs
+  // before every bubble-phase shortcut listener (ReviewSession's reveal, grade
+  // and undo keys), so nothing reaches the card behind the dialog.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key !== "Tab") return;
-      const dialog = dialogRef.current;
-      if (!dialog) return;
-      const focusable = dialog.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      );
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (!first || !last) return;
-
-      if (e.shiftKey) {
-        if (document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else {
-        if (document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
+      if (e.key === "Escape") {
+        onCloseRef.current();
+        return;
       }
+      if (e.key === "Tab") {
+        // The close button is the only focusable control in the dialog.
+        e.preventDefault();
+        closeRef.current?.focus();
+        return;
+      }
+      e.stopImmediatePropagation();
+      // Leave browser chords alone, and let Space / Enter still press a
+      // focused button inside the dialog.
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.target instanceof HTMLButtonElement && dialogRef.current?.contains(e.target)) return;
+      if (e.key === " " || e.key === "Enter" || /^[0-9]$/.test(e.key)) e.preventDefault();
     }
 
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
 
   return (
@@ -95,23 +100,27 @@ export function KeyboardShortcutsOverlay({ onClose }: { onClose: () => void }) {
       <div
         ref={dialogRef}
         role="dialog"
+        aria-modal="true"
         aria-label={t("keyboardShortcuts.title")}
+        // Focusable so a click on the panel keeps focus inside the dialog.
+        tabIndex={-1}
         // Stop click bubbling so clicking inside the panel does not close it.
         onClick={(e) => e.stopPropagation()}
-        className="relative mx-4 w-full max-w-sm rounded-2xl bg-surface-raised p-6 shadow-xl border border-[var(--theme-secondary)]"
+        className="relative mx-4 max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-2xl bg-surface-raised p-6 text-surface-fg shadow-xl border border-[var(--theme-secondary)] focus:outline-none"
       >
         <button
+          ref={closeRef}
           type="button"
           aria-label={t("keyboardShortcuts.closeAriaLabel")}
           onClick={onClose}
-          className="absolute right-4 top-4 rounded-md p-1 text-zinc-400 hover:text-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground dark:hover:text-zinc-200"
+          className="absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-md text-surface-muted hover:text-surface-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
         >
           <span aria-hidden="true" className="block text-lg leading-none">
             &#x2715;
           </span>
         </button>
 
-        <h2 className={`mb-4 ${sectionHeadingSm}`}>
+        <h2 className={`mb-4 pr-10 ${sectionHeadingSm}`}>
           {t("keyboardShortcuts.title")}
         </h2>
 
@@ -127,7 +136,7 @@ export function KeyboardShortcutsOverlay({ onClose }: { onClose: () => void }) {
                     {keys}
                   </kbd>
                 </td>
-                <td className="py-2 text-zinc-600 dark:text-zinc-400">
+                <td className="py-2 text-surface-muted">
                   {action}
                 </td>
               </tr>
@@ -135,7 +144,7 @@ export function KeyboardShortcutsOverlay({ onClose }: { onClose: () => void }) {
           </tbody>
         </table>
 
-        <p className="mt-4 text-xs text-zinc-400 dark:text-zinc-500">
+        <p className="mt-4 text-xs text-surface-muted">
           {t("keyboardShortcuts.inactiveNote")}
         </p>
       </div>
@@ -153,35 +162,13 @@ export function GradeButtons({
 }: Props) {
   const t = useTranslations("practice");
 
-  // Strong saturated fills + a neutral outline ring + drop-shadow so the
-  // buttons always read clearly against any mascot-tinted backdrop. Without
-  // the ring + shadow, e.g. a pale-blue Snorlax card desaturates the Sky-Easy
-  // button and a cream Pikachu card hides the Amber-Hard button.
+  // Fills come from the shared grade palette; the ring and shadow keep each
+  // button's edge clear against any mascot-tinted backdrop.
   const GRADE_OPTIONS: GradeOption[] = [
-    {
-      grade: 1,
-      label: t("again"),
-      className:
-        "bg-red-500 text-white [@media(hover:hover)]:hover:bg-red-600 [@media(hover:hover)]:hover:shadow-lg focus-visible:ring-red-400",
-    },
-    {
-      grade: 2,
-      label: t("hard"),
-      className:
-        "bg-amber-500 text-white [@media(hover:hover)]:hover:bg-amber-600 [@media(hover:hover)]:hover:shadow-lg focus-visible:ring-amber-400",
-    },
-    {
-      grade: 4,
-      label: t("good"),
-      className:
-        "bg-emerald-600 text-white [@media(hover:hover)]:hover:bg-emerald-700 [@media(hover:hover)]:hover:shadow-lg focus-visible:ring-emerald-400",
-    },
-    {
-      grade: 5,
-      label: t("easy"),
-      className:
-        "bg-sky-500 text-white [@media(hover:hover)]:hover:bg-sky-600 [@media(hover:hover)]:hover:shadow-lg focus-visible:ring-sky-400",
-    },
+    { grade: 1, label: t("again"), keycap: "1" },
+    { grade: 2, label: t("hard"), keycap: "2" },
+    { grade: 4, label: t("good"), keycap: "4" },
+    { grade: 5, label: t("easy"), keycap: "5" },
   ];
 
   // Local open/close state, used when the parent does not provide controlled props.
@@ -229,7 +216,7 @@ export function GradeButtons({
           role="group"
           aria-label={t("gradeYourAnswer")}
         >
-          {GRADE_OPTIONS.map(({ grade, label, className }) => (
+          {GRADE_OPTIONS.map(({ grade, label, keycap }) => (
             <button
               key={grade}
               type="button"
@@ -243,25 +230,32 @@ export function GradeButtons({
                 // can shrink each button to 1/4 of the row instead of forcing
                 // a wrap. sm+ restores the 80 px floor that the wrap layout
                 // expects on tablet/desktop.
-                "min-h-[44px] min-w-0 sm:min-w-[80px] rounded-lg px-3 sm:px-5 py-2",
+                "relative min-h-[44px] min-w-0 sm:min-w-[80px] rounded-lg px-3 sm:px-5 py-2",
                 "text-sm font-semibold tracking-wide",
                 // Always-on outline + shadow so buttons keep their edge against
                 // any mascot-tinted card backdrop.
                 "ring-1 ring-black/15 dark:ring-white/20",
                 "shadow-md",
-                "transition-all duration-150",
-                "active:scale-95",
+                // Bevelled edge that flattens when pressed.
+                "border-b-2 border-black/20 active:translate-y-px active:border-b",
+                "transition-colors motion-safe:transition-all duration-150",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
                 "disabled:opacity-50 disabled:cursor-not-allowed",
-                className,
+                GRADE_CLASSES[GRADE_KEY_BY_VALUE[grade]].button,
               ].join(" ")}
             >
               <span className="block leading-tight">{label}</span>
               {previews?.[grade] && (
-                <span className="block text-xs font-normal opacity-70 mt-0.5 leading-none">
+                <span className="block text-xs font-normal opacity-90 tabular-nums mt-0.5 leading-none">
                   {previews[grade]}
                 </span>
               )}
+              <kbd
+                aria-hidden="true"
+                className="absolute right-1 top-1 hidden rounded bg-black/25 px-1 font-mono text-[10px] font-normal leading-4 [@media(hover:hover)]:inline-block"
+              >
+                {keycap}
+              </kbd>
             </button>
           ))}
         </div>

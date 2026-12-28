@@ -178,3 +178,11 @@ describe("OnboardingHint", () => {
     expect(dismiss).toBeInTheDocument();
   });
 });
+
+describe("OnboardingHint - hit target", () => {
+  it("gives the dismiss button a 44px hit box", async () => {
+    renderWithIntl(<OnboardingHint id="welcomeDismissed">Tip.</OnboardingHint>);
+    const dismiss = await screen.findByRole("button", { name: /dismiss hint/i });
+    expect(dismiss.className).toContain("h-11 w-11");
+  });
+});

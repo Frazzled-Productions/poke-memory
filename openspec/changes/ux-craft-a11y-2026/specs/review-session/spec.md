@@ -59,7 +59,7 @@ breakdown bar SHALL all use it. Interval previews SHALL use tabular figures at n
 The active flashcard SHALL sit on a raised card surface (`bg-surface`, `text-surface-fg`, border, shadow) above
 the page, and the answer SHALL enter with a short rise and fade only when the user has not asked for reduced
 motion. With Reduce Motion on, the answer SHALL appear at once. On devices with a hover pointer the reveal and
-grade controls SHALL show their key (`Space`, `1` to `4`) as a keycap hint.
+grade controls SHALL show their key (`Space`; `1`, `2`, `4`, `5`) as a keycap hint.
 
 #### Scenario: Reveal with Reduce Motion on
 - **WHEN** `prefers-reduced-motion: reduce` is set and a card is revealed

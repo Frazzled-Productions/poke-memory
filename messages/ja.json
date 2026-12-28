@@ -689,7 +689,10 @@
     "multipleChoice": {
       "groupAriaLabel": "ポケモンの名前を選んでください",
       "correctSuffix": "（正解）",
-      "incorrectSuffix": "（不正解）"
+      "incorrectSuffix": "（不正解）",
+      "spriteAlt": "ポケモンの画像（下から名前を選んでください）",
+      "instruction": "このポケモンの正しい名前を選んでください。",
+      "notQuite": "おしい！正解は {name}"
     },
     "higherOrLower": {
       "sectionAriaLabel": "高い or 低いミニゲーム",
@@ -705,7 +708,14 @@
       "barDueAndNewTomorrow": "明日{count}件+{newCount}匹",
       "barDueAndNewTomorrowAriaLabel": "明日は復習{count}件と新規{newCount}匹が予定されています",
       "barNewTomorrow": "+新規{newCount}匹",
-      "barNewTomorrowAriaLabel": "明日は新規{newCount}匹が予定されています"
+      "barNewTomorrowAriaLabel": "明日は新規{newCount}匹が予定されています",
+      "streak": "連続正解: <value>{count}</value>",
+      "best": "ベスト: <value>{count}</value>",
+      "prompt": "<value>{stat}</value>が高いのはどっち？",
+      "tie": "同じ値です。どちらも正解です。",
+      "gameOver": "ゲームオーバー！連続正解は{count}回です。",
+      "playAgain": "もう一度遊ぶ",
+      "nextPair": "次の組み合わせ"
     },
     "typedEntry": {
       "inputAriaLabel": "ポケモンの名前を入力",
@@ -714,7 +724,12 @@
       "dontKnow": "わからない",
       "correct": "正解！",
       "close": "おしい！",
-      "notQuite": "不正解。"
+      "notQuite": "不正解。",
+      "spriteAlt": "ポケモンの画像（下に名前を入力してください）"
+    },
+    "hiddenSpriteAlt": "ポケモンの画像（答えは隠れています）",
+    "spritePicker": {
+      "optionLabel": "選択肢 {n}/{total}"
     }
   },
   "pokedex": {
@@ -773,7 +788,11 @@
     "firstReviewed": "初回学習: {date}",
     "mastered": "習得済み",
     "masteredAround": "{date}頃に習得",
-    "heartedBadge": "ハートつき"
+    "heartedBadge": "ハートつき",
+    "tileLockedAriaLabel": "Pokémon #{number}、ロック中",
+    "tileLearningAriaLabel": "{name}、学習中",
+    "tileMasteredAriaLabel": "{name}、習得済み",
+    "playCryAriaLabel": "{name}の鳴き声を再生"
   },
   "pasture": {
     "title": "牧場",
@@ -1208,6 +1227,10 @@
       "iosBodyThen": "」をタップし、",
       "iosBodyAddAction": "「ホーム画面に追加」",
       "iosBodySuffix": "でインストールできます。"
+    },
+    "steps": {
+      "see": "Pokémon を見る",
+      "reveal": "名前を言ってから答えを表示"
     }
   },
   "profileStatus": {
@@ -1278,7 +1301,8 @@
     "water": "みず"
   },
   "badges": {
-    "dismissToastAriaLabel": "新しいバッジを閉じる: {name}"
+    "dismissToastAriaLabel": "新しいバッジを閉じる: {name}",
+    "earnedLabel": "バッジ獲得"
   },
   "pushDaily": {
     "title": "Time to practise",
@@ -1345,5 +1369,17 @@
   },
   "a11y": {
     "skipToMain": "メインコンテンツへスキップ"
+  },
+  "streakCelebration": {
+    "headline": "{count, number}日連続！",
+    "headlineYear": "1年達成。",
+    "ariaLabel": "{count, number}日連続を達成",
+    "sub365": "丸1年の練習です。",
+    "sub465": "1年を超えて、まだ続いています。",
+    "sub565": "もうすぐ19か月です。",
+    "subLight": "この調子！",
+    "subStandard": "絶好調です。",
+    "subMajor": "本当にすごいです。",
+    "dismiss": "閉じる"
   }
 }

@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
+import { renderWithIntl as render, renderJa, renderZhHans, renderZhHant } from "@/components/test-utils/renderWithIntl";
 import { describe, it, expect } from "vitest";
 import { SwipeHint } from "./SwipeHint";
 import type { SwipeState } from "@/components/review/useSwipeGrade";
@@ -96,23 +97,28 @@ describe("SwipeHint", () => {
     }
   });
 
-  it("uses the correct colour class for each direction", () => {
-    const colours: Record<string, string> = {
-      right: "bg-emerald-600",
-      left: "bg-red-500",
-      up: "bg-sky-500",
-      down: "bg-amber-500",
-    };
-    for (const [direction, colour] of Object.entries(colours)) {
+  it("uses the shared grade palette for each direction", () => {
+    const colours = {
+      right: "bg-grade-good",
+      left: "bg-grade-again",
+      up: "bg-grade-easy",
+      down: "bg-grade-hard",
+    } as const;
+    for (const direction of ["right", "left", "up", "down"] as const) {
       const { container, unmount } = render(
-        <SwipeHint
-          swipeState={makeActive(direction as "right" | "left" | "up" | "down", false)}
-        />,
+        <SwipeHint swipeState={makeActive(direction, false)} />,
       );
-      const badge = container.querySelector("span > span")?.parentElement;
-      // Look for the colour class anywhere in the rendered HTML.
-      expect(container.innerHTML).toContain(colour);
+      expect(container.innerHTML).toContain(colours[direction]);
       unmount();
     }
+  });
+
+  it.each([
+    ["ja", renderJa, "普通"],
+    ["zh-Hans", renderZhHans, "一般"],
+    ["zh-Hant", renderZhHant, "普通"],
+  ] as const)("localises the grade label in %s", (_locale, renderLocale, label) => {
+    renderLocale(<SwipeHint swipeState={makeActive("right", false)} />);
+    expect(screen.getByText(label)).toBeInTheDocument();
   });
 });

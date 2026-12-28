@@ -180,3 +180,16 @@ describe("NavLinks - Japanese locale", () => {
     });
   });
 });
+
+describe("NavLinks - pasture sub-routes and focus ring", () => {
+  it("keeps Pasture current on /pasture/* and rings in the on-primary colour", () => {
+    mockPathname.value = "/pasture/forest";
+    mockUsePastureMasteryState.mockReturnValue({ showPasture: true });
+    renderWithIntl(<NavLinks />);
+    const link = screen.getByRole("link", { name: "Pasture" });
+    expect(link).toHaveAttribute("aria-current", "page");
+    expect(link.className).toContain(
+      "focus-visible:ring-[var(--theme-fg-on-primary)]",
+    );
+  });
+});

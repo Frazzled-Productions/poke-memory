@@ -2,6 +2,7 @@
 
 import { useFormatter, useTranslations } from "next-intl";
 import { mutedText, sectionLabel } from "@/lib/utils/class-names";
+import { GRADE_CLASSES, type GradeKey } from "@/lib/theme/grade-palette";
 
 type Props = {
   again: number;
@@ -13,7 +14,7 @@ type Props = {
 };
 
 type Segment = {
-  key: string;
+  key: GradeKey;
   label: string;
   count: number;
   color: string;
@@ -27,10 +28,10 @@ export function GradeBreakdownBar({ again, hard, good, easy, label, hideZeroSegm
   const total = again + hard + good + easy;
 
   const segments: Segment[] = [
-    { key: "again", label: tPractice("again"), count: again, color: "bg-rose-500" },
-    { key: "hard",  label: tPractice("hard"),  count: hard,  color: "bg-amber-500" },
-    { key: "good",  label: tPractice("good"),  count: good,  color: "bg-blue-500" },
-    { key: "easy",  label: tPractice("easy"),  count: easy,  color: "bg-emerald-500" },
+    { key: "again", label: tPractice("again"), count: again, color: GRADE_CLASSES.again.dot },
+    { key: "hard",  label: tPractice("hard"),  count: hard,  color: GRADE_CLASSES.hard.dot },
+    { key: "good",  label: tPractice("good"),  count: good,  color: GRADE_CLASSES.good.dot },
+    { key: "easy",  label: tPractice("easy"),  count: easy,  color: GRADE_CLASSES.easy.dot },
   ];
 
   const visibleSegments = hideZeroSegments ? segments.filter((s) => s.count > 0) : segments;

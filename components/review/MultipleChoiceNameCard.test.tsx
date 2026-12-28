@@ -318,3 +318,86 @@ describe("MultipleChoiceNameCard - locale-aware names", () => {
     }
   });
 });
+
+describe("MultipleChoiceNameCard - keyboard, hold and surface", () => {
+  const onWindow = vi.fn();
+  beforeEach(() => {
+    vi.useFakeTimers();
+    onWindow.mockClear();
+    window.addEventListener("keydown", onWindow);
+  });
+  afterEach(() => {
+    window.removeEventListener("keydown", onWindow);
+    vi.useRealTimers();
+  });
+
+  const press = (key: string, target: Element = document.body) =>
+    fireEvent.keyDown(target, { key });
+
+  it("chooses an option with its number and keeps the key from the session", () => {
+    const { onGrade } = renderCard();
+    press("2");
+    expect(onWindow).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(FEEDBACK_HOLD_MS); });
+    expect(onGrade).toHaveBeenCalledWith(1);
+  });
+
+  it("swallows Space and 5 so nothing is revealed or graded behind the card", () => {
+    const { onGrade } = renderCard();
+    press(" ");
+    press("5");
+    act(() => { vi.advanceTimersByTime(FEEDBACK_HOLD_MS); });
+    expect(onWindow).not.toHaveBeenCalled();
+    expect(onGrade).not.toHaveBeenCalled();
+  });
+
+  it("leaves Enter native on a focused option", () => {
+    renderCard();
+    const option = screen.getByRole("button", { name: "Bulbasaur" });
+    expect(press("Enter", option)).toBe(true); // default not prevented
+    expect(onWindow).not.toHaveBeenCalled();
+  });
+
+  it("ignores digits while a dialog is open", () => {
+    renderCard();
+    const dialog = document.body.appendChild(document.createElement("div"));
+    dialog.setAttribute("role", "dialog");
+    press("1");
+    expect(screen.getByRole("button", { name: "Bulbasaur" })).toBeEnabled();
+    dialog.remove();
+  });
+
+  it.each([
+    ["Enter", () => press("Enter")],
+    ["a tap", () => fireEvent.click(screen.getByText("Correct!"))],
+  ])("skips the hold on %s, grading once", (_label, skip) => {
+    const { onGrade } = renderCard();
+    fireEvent.click(screen.getByRole("button", { name: "Bulbasaur" }));
+    expect(onGrade).not.toHaveBeenCalled();
+    skip();
+    expect(onGrade).toHaveBeenCalledWith(4);
+    act(() => { vi.runAllTimers(); });
+    expect(onGrade).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels the hold on unmount", () => {
+    const onGrade = vi.fn();
+    const { unmount } = render(
+      <MultipleChoiceNameCard spriteUrl="/sprites/1.png" canonicalName="Bulbasaur" options={DEFAULT_OPTIONS} id={1} onGrade={onGrade} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Bulbasaur" }));
+    unmount();
+    act(() => { vi.runAllTimers(); });
+    expect(onGrade).not.toHaveBeenCalled();
+  });
+
+  it("sits on the card surface and localises its copy", () => {
+    renderJa(
+      <MultipleChoiceNameCard spriteUrl="/sprites/1.png" canonicalName="Bulbasaur" options={DEFAULT_OPTIONS} id={1} onGrade={vi.fn()} />,
+    );
+    expect(screen.getByTestId("card-spotlight")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByRole("img").getAttribute("alt")).toContain("ポケモン");
+    fireEvent.click(screen.getByRole("button", { name: "Charmander" }));
+    expect(screen.getByText("おしい！正解は Bulbasaur")).toBeInTheDocument();
+  });
+});

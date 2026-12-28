@@ -103,6 +103,84 @@ describe("KeyboardShortcutsOverlay", () => {
     expect(document.activeElement).toBe(closeBtn);
   });
 
+  it("is modal and lists the undo shortcut", () => {
+    renderWithIntl(<KeyboardShortcutsOverlay onClose={() => {}} />);
+
+    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
+    expect(screen.getByText("⌘Z / Ctrl+Z")).toBeInTheDocument();
+    expect(screen.getByText("Undo last grade")).toBeInTheDocument();
+  });
+
+  it("returns focus to the opening button when closed with Escape", async () => {
+    const user = userEvent.setup();
+    renderWithIntl(<GradeButtons onGrade={() => {}} />);
+    const opener = screen.getByRole("button", { name: /show keyboard shortcuts/i });
+
+    await user.click(opener);
+    expect(opener).not.toHaveFocus();
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+  });
+
+  it.each([" ", "Enter", "1", "2", "3", "4", "5", "?", "z"])(
+    "keeps %j away from bubble-phase shortcut listeners",
+    (key) => {
+      const onWindow = vi.fn();
+      const onDocument = vi.fn();
+      // Registered before the overlay mounts, as ReviewSession's listener is.
+      window.addEventListener("keydown", onWindow);
+      document.addEventListener("keydown", onDocument);
+      renderWithIntl(<KeyboardShortcutsOverlay onClose={() => {}} />);
+
+      fireEvent.keyDown(document.body, { key });
+      fireEvent.keyDown(window, { key });
+
+      expect(onWindow).not.toHaveBeenCalled();
+      expect(onDocument).not.toHaveBeenCalled();
+      window.removeEventListener("keydown", onWindow);
+      document.removeEventListener("keydown", onDocument);
+    },
+  );
+
+  it.each(["Tab", "Escape"])("lets %s through", (key) => {
+    const onWindow = vi.fn();
+    window.addEventListener("keydown", onWindow);
+    renderWithIntl(<KeyboardShortcutsOverlay onClose={() => {}} />);
+
+    fireEvent.keyDown(document.body, { key });
+
+    expect(onWindow).toHaveBeenCalledOnce();
+    window.removeEventListener("keydown", onWindow);
+  });
+
+  it("cancels Space, Enter and digits outside its buttons only", () => {
+    renderWithIntl(<KeyboardShortcutsOverlay onClose={() => {}} />);
+    const close = screen.getByRole("button", { name: /close keyboard shortcuts overlay/i });
+
+    // fireEvent returns false when the default action was prevented.
+    for (const key of [" ", "Enter", "1"]) {
+      expect(fireEvent.keyDown(document.body, { key })).toBe(false);
+    }
+    expect(fireEvent.keyDown(close, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(close, { key: " " })).toBe(true);
+    expect(fireEvent.keyDown(document.body, { key: "1", metaKey: true })).toBe(true);
+    expect(fireEvent.keyDown(document.body, { key: "a" })).toBe(true);
+  });
+
+  it("stops holding the keyboard once unmounted", () => {
+    const onWindow = vi.fn();
+    window.addEventListener("keydown", onWindow);
+    const { unmount } = renderWithIntl(<KeyboardShortcutsOverlay onClose={() => {}} />);
+    unmount();
+
+    fireEvent.keyDown(document.body, { key: "1" });
+
+    expect(onWindow).toHaveBeenCalledOnce();
+    window.removeEventListener("keydown", onWindow);
+  });
+
   it("renders shortcut action text in Japanese when using the ja locale", () => {
     // ja.json: keyboardShortcuts.revealCard = "カードをめくる"
     renderJa(<KeyboardShortcutsOverlay onClose={() => {}} />);
@@ -185,6 +263,26 @@ describe("GradeButtons", () => {
     expect(onOpenShortcuts).toHaveBeenCalledOnce();
     // Overlay still not in DOM - parent controls rendering.
     expect(screen.queryByRole("dialog", { name: /keyboard shortcuts/i })).not.toBeInTheDocument();
+  });
+
+  it("uses the shared grade palette", () => {
+    renderWithIntl(<GradeButtons onGrade={() => {}} />);
+
+    for (const [name, key] of [["Again", "again"], ["Hard", "hard"], ["Good", "good"], ["Easy", "easy"]]) {
+      expect(screen.getByRole("button", { name })).toHaveClass(`bg-grade-${key}`, `text-grade-${key}-fg`);
+    }
+  });
+
+  it("shows a hover-only, aria-hidden keycap on each button", () => {
+    renderWithIntl(<GradeButtons onGrade={() => {}} previews={{ 4: "3d" }} />);
+
+    for (const [name, keycap] of [["Again", "1"], ["Hard", "2"], [/^Good/, "4"], ["Easy", "5"]]) {
+      const kbd = screen.getByRole("button", { name }).querySelector("kbd");
+      expect(kbd).toHaveTextContent(keycap);
+      expect(kbd).toHaveAttribute("aria-hidden", "true");
+      expect(kbd).toHaveClass("hidden", "[@media(hover:hover)]:inline-block");
+    }
+    expect(screen.getByText("3d")).toHaveClass("opacity-90", "tabular-nums");
   });
 
   it("renders grade button labels in Japanese when using the ja locale", () => {
