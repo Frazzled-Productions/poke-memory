@@ -298,6 +298,10 @@ describe("idbGet failure - error-flip on db.get throw", () => {
     vi.doMock("idb", () => ({
       openDB: vi.fn().mockResolvedValue({
         objectStoreNames: { contains: () => true },
+        transaction: vi.fn(() => ({
+          store: { get: vi.fn().mockRejectedValue(new DOMException("UnknownError")) },
+          done: Promise.resolve(),
+        })),
         get: vi.fn().mockRejectedValue(new DOMException("UnknownError")),
         put: vi.fn().mockResolvedValue(undefined),
         delete: vi.fn().mockResolvedValue(undefined),
@@ -440,6 +444,10 @@ describe("__resetForTests", () => {
     vi.doMock("idb", () => ({
       openDB: vi.fn().mockResolvedValue({
         objectStoreNames: { contains: () => true },
+        transaction: vi.fn(() => ({
+          store: { get: vi.fn().mockRejectedValue(new DOMException("UnknownError")) },
+          done: Promise.resolve(),
+        })),
         get: vi.fn().mockRejectedValue(new DOMException("UnknownError")),
         put: vi.fn().mockResolvedValue(undefined),
         delete: vi.fn().mockResolvedValue(undefined),
@@ -703,5 +711,174 @@ describe("idbTrySet", () => {
     await idbGet("k");
     expect(isIdbAvailable()).toBe(false);
     expect(await idbTrySet("k", "new")).toBe("unavailable");
+  });
+});
+
+// ─── aborted transaction tx.done guards (#2498, #2496) ───────────────────────
+
+describe("aborted IndexedDB transactions never emit unhandled rejections (#2498, #2496)", () => {
+  const SESSION_LS_KEY = "poke-memory:review-session:v1";
+  const GRADE_LOG_LS_KEY = "poke-memory:grade-log:v1";
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  let lsStore: Map<string, string>;
+
+  beforeEach(async () => {
+    vi.resetModules();
+    await deleteIdbDatabase();
+    unhandled.length = 0;
+    process.on("unhandledRejection", onUnhandled);
+    lsStore = new Map();
+    vi.stubGlobal("window", {
+      indexedDB: globalThis.indexedDB,
+      localStorage: {
+        getItem: (key: string) => lsStore.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          lsStore.set(key, value);
+        },
+        removeItem: (key: string) => {
+          lsStore.delete(key);
+        },
+      },
+      dispatchEvent: () => true,
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(async () => {
+    process.off("unhandledRejection", onUnhandled);
+    vi.restoreAllMocks();
+    const { __resetForTests } = await import("./db");
+    await __resetForTests();
+    vi.unstubAllGlobals();
+    await deleteIdbDatabase();
+  });
+
+  it("concurrent migrateFromLocalStorage() abort emits zero unhandled rejections (#2498)", async () => {
+    lsStore.set(SESSION_LS_KEY, '{"cards":[{"id":"1"}]}');
+    lsStore.set(GRADE_LOG_LS_KEY, '[{"grade":3}]');
+    const { migrateFromLocalStorage, idbGet } = await import("./db");
+
+    await Promise.all([migrateFromLocalStorage(), migrateFromLocalStorage()]);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(unhandled.map(String)).toEqual([]);
+    expect(await idbGet(SESSION_LS_KEY)).toBe('{"cards":[{"id":"1"}]}');
+    expect(await idbGet(GRADE_LOG_LS_KEY)).toBe('[{"grade":3}]');
+    expect(lsStore.has(SESSION_LS_KEY)).toBe(false);
+    expect(lsStore.has(GRADE_LOG_LS_KEY)).toBe(false);
+  });
+
+  it("openAppDb() upgrade exception emits zero unhandled rejections from upgrade transaction.done (#2496)", async () => {
+    const spy = vi
+      .spyOn(IDBDatabase.prototype, "createObjectStore")
+      .mockImplementationOnce(() => {
+        throw new Error("simulated upgrade failure");
+      });
+    const { openAppDb, isIdbAvailable } = await import("./db");
+
+    await expect(openAppDb()).rejects.toThrow();
+    spy.mockRestore();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(unhandled.map(String)).toEqual([]);
+    expect(isIdbAvailable()).toBe(false);
+  });
+
+  it("openAppDb() guards STORE_KV creation when kv already exists during upgrade (#2496)", async () => {
+    const createObjectStore = vi.fn();
+    vi.doMock("idb", () => ({
+      openDB: vi.fn((_name: string, _version: number, opts?: {
+        upgrade?: (
+          db: { objectStoreNames: { contains: (s: string) => boolean }; createObjectStore: typeof createObjectStore },
+          oldVersion: number,
+          newVersion: number | null,
+          transaction: { done: Promise<void> },
+        ) => void;
+      }) => {
+        const fakeDb = {
+          objectStoreNames: { contains: (name: string) => name === "kv" },
+          createObjectStore,
+          close: vi.fn(),
+        };
+        opts?.upgrade?.(fakeDb, 0, 2, { done: Promise.resolve() });
+        return Promise.resolve(fakeDb);
+      }),
+    }));
+    const { openAppDb } = await import("./db");
+
+    await openAppDb();
+    vi.doUnmock("idb");
+
+    expect(createObjectStore).not.toHaveBeenCalledWith("kv");
+    expect(createObjectStore).toHaveBeenCalledWith("offline-pack");
+  });
+
+  it("aborted readonly transaction in idbGet() emits zero unhandled rejections (#2498)", async () => {
+    const { openAppDb, idbSet, idbGet, idbReconnect, isIdbAvailable } = await import("./db");
+    await openAppDb();
+    await idbSet("k", "saved-value");
+
+    const origTx = IDBDatabase.prototype.transaction;
+    const spy = vi
+      .spyOn(IDBDatabase.prototype, "transaction")
+      .mockImplementationOnce(function (this: IDBDatabase, ...args) {
+        const tx = origTx.apply(this, args);
+        queueMicrotask(() => {
+          try {
+            tx.abort();
+          } catch {
+            // already ended
+          }
+        });
+        return tx;
+      });
+
+    expect(await idbGet("k")).toBeNull();
+    spy.mockRestore();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(unhandled.map(String)).toEqual([]);
+    expect(isIdbAvailable("k")).toBe(false);
+    idbReconnect("k");
+    expect(await idbGet("k")).toBe("saved-value");
+  });
+
+  it("aborted readonly transactions in idbTryGet() emit zero unhandled rejections (#2498)", async () => {
+    const { openAppDb, idbSet, idbTryGet } = await import("./db");
+    await openAppDb();
+    await idbSet("k", "saved-value");
+
+    const origTx = IDBDatabase.prototype.transaction;
+    const abortNextTx = () =>
+      vi
+        .spyOn(IDBDatabase.prototype, "transaction")
+        .mockImplementationOnce(function (this: IDBDatabase, ...args) {
+          const tx = origTx.apply(this, args);
+          queueMicrotask(() => {
+            try {
+              tx.abort();
+            } catch {
+              // already ended
+            }
+          });
+          return tx;
+        });
+
+    // Single abort: second attempt succeeds.
+    abortNextTx();
+    expect(await idbTryGet("k")).toEqual({ status: "ok", value: "saved-value" });
+
+    // Two aborts in a row: reports failed cleanly.
+    abortNextTx();
+    abortNextTx();
+    expect(await idbTryGet("k")).toEqual({ status: "failed" });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(unhandled.map(String)).toEqual([]);
+    expect(await idbTryGet("k")).toEqual({ status: "ok", value: "saved-value" });
   });
 });
