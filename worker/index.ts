@@ -31,7 +31,7 @@ export default {
     // Next reads this request header to nonce its generated inline scripts.
     // Replace any caller-supplied policy and use the same nonce on the response.
     const headers = securityHeaders(new URL(request.url).pathname, { nonce: crypto.randomUUID() });
-    const forwarded = new Request(request);
+    const forwarded = new Request<unknown, IncomingRequestCfProperties>(request);
     forwarded.headers.set("Content-Security-Policy", headers["Content-Security-Policy"]);
     const upstream = await handler.fetch!(forwarded, env, ctx);
     const response = new Response(upstream.body, upstream);
