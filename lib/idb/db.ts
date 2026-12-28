@@ -92,15 +92,19 @@ export function isIdbAvailable(key?: string): boolean {
 
 /**
  * Reads one key from the kv store inside an explicit readonly transaction
- * whose `tx.done` promise is observed immediately. `idb`'s shorthand `db.get()`
- * creates a readonly transaction without awaiting `tx.done`, so an aborted read
- * leaks an unhandled `AbortError` rejection (#2498).
+ * whose `tx.done` promise is observed immediately and awaited before returning.
+ * `idb`'s shorthand `db.get()` creates a readonly transaction without awaiting
+ * `tx.done`, so an aborted read leaks an unhandled `AbortError` rejection
+ * (#2498), and returning before `tx.done` settles would hide a late abort
+ * (#2500).
  */
 async function idbReadKey(db: IDBPDatabase, key: string): Promise<unknown> {
   const tx = db.transaction(STORE_NAME, "readonly");
   const done = tx.done;
   done.catch(() => {});
-  return tx.store.get(key);
+  const value = await tx.store.get(key);
+  await done;
+  return value;
 }
 
 /** Gets a value from the kv store. Returns null when unavailable or missing. */
