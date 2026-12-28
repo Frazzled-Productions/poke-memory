@@ -17,7 +17,11 @@
 export function MobileNavPaddingWrapper({ children }: { children: React.ReactNode }) {
   return (
     <div
-      className="flex flex-1 flex-col min-h-0"
+      id="main-content"
+      // Skip-link target (components/a11y/SkipLink.tsx). tabIndex -1 lets the
+      // in-page jump move focus here without adding a Tab stop.
+      tabIndex={-1}
+      className="flex flex-1 flex-col min-h-0 focus:outline-none"
       data-page-content
     >
       {children}

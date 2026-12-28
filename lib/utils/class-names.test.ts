@@ -52,7 +52,7 @@ describe("class-names constants", () => {
 
     it("matches the expected literal", () => {
       expect(sectionLabelSubtle).toBe(
-        "text-xs font-semibold uppercase tracking-widest text-zinc-400 dark:text-zinc-500",
+        "text-xs font-semibold uppercase tracking-widest text-zinc-500 dark:text-zinc-400",
       );
     });
   });
@@ -65,7 +65,7 @@ describe("class-names constants", () => {
 
     it("matches the expected literal", () => {
       expect(sectionLabelSmSubtle).toBe(
-        "text-sm font-semibold uppercase tracking-widest text-zinc-400 dark:text-zinc-500",
+        "text-sm font-semibold uppercase tracking-widest text-zinc-500 dark:text-zinc-400",
       );
     });
   });
@@ -78,7 +78,7 @@ describe("class-names constants", () => {
 
     it("matches the expected literal", () => {
       expect(dialogPanel).toBe(
-        "rounded-xl border border-zinc-200 bg-background p-6 shadow-xl backdrop:bg-black/50 dark:border-zinc-800",
+        "m-auto max-h-[90dvh] overflow-y-auto rounded-xl border border-zinc-200 bg-surface p-6 text-surface-fg shadow-xl backdrop:bg-black/50 dark:border-zinc-800",
       );
     });
   });
@@ -157,7 +157,7 @@ describe("class-names constants", () => {
 
     it("matches the expected literal", () => {
       expect(chartTooltipCard).toBe(
-        "rounded-lg border border-zinc-200 bg-background px-3 py-2 text-xs shadow-lg dark:border-zinc-700",
+        "rounded-lg border border-zinc-200 bg-surface px-3 py-2 text-xs text-surface-fg shadow-lg dark:border-zinc-700",
       );
     });
   });

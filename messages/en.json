@@ -1342,5 +1342,8 @@
       "no": "Keep my colours"
     },
     "pastureSpotAria": "{name}, your favourite"
+  },
+  "a11y": {
+    "skipToMain": "Skip to main content"
   }
 }

@@ -1342,5 +1342,8 @@
       "no": "保留当前配色"
     },
     "pastureSpotAria": "{name}，你的最爱"
+  },
+  "a11y": {
+    "skipToMain": "跳到主要内容"
   }
 }
