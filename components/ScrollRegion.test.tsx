@@ -51,7 +51,9 @@ describe("ScrollRegion", () => {
     const { container } = render(<ScrollRegion>x</ScrollRegion>);
     const el = container.querySelector("[data-scroll-region]") as HTMLElement;
     expect(el.className).toContain("overflow-hidden");
-    expect(el.className).not.toContain("overflow-y-auto");
+    // Only short (landscape-phone) viewports may scroll Practice.
+    expect(el.className).not.toMatch(/(^|\s)overflow-y-auto/);
+    expect(el.className).toContain("[@media(max-height:500px)]:overflow-y-auto");
   });
 
   it("uses overflow-y-auto on non-Practice routes (e.g. /settings)", () => {

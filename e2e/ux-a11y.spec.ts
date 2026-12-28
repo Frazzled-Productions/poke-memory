@@ -119,15 +119,38 @@ test.describe("Practice keyboard and layout", () => {
     await expect(page.getByText("All caught up!")).toBeVisible({ timeout: 10_000 });
   });
 
-  test("landscape phone keeps every grade button on screen", async ({ page, browserName }) => {
+  test("landscape phone shows the card and can reach every grade button", async ({ page, browserName }) => {
     test.skip(browserName !== "chromium", "layout check runs once");
     await page.setViewportSize({ width: 667, height: 375 });
+    // A returning user: the one-shot Practice hints are already dismissed, so
+    // the check measures the steady-state layout, not a first-run hint.
+    await page.addInitScript(() => {
+      const key = "poke-memory:settings:v1";
+      const s = JSON.parse(localStorage.getItem(key) ?? "{}");
+      s.onboarding = {
+        ...s.onboarding,
+        practiceHintDismissed: true,
+        audioHintDismissed: true,
+        cardTypesHintDismissed: true,
+        pwaInstallDismissed: true,
+        higherOrLowerNudgeDismissed: true,
+      };
+      localStorage.setItem(key, JSON.stringify(s));
+    });
     await seedAndGo(page);
     await page.getByRole("button", { name: "Reveal" }).click();
     const gradeGroup = page.getByRole("group", { name: "Grade your answer" });
     await expect(gradeGroup).toBeVisible();
+    // The card keeps a usable height instead of collapsing to 0 px.
+    const cardRegion = page.locator("[data-card-region]");
+    expect((await cardRegion.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(150);
+    // Every grade button can be scrolled fully into view and pressed.
     for (const name of [/^Again/, /^Hard/, /^Good/, /^Easy/]) {
-      await expect(gradeGroup.getByRole("button", { name })).toBeInViewport({ ratio: 1 });
+      const button = gradeGroup.getByRole("button", { name });
+      await button.scrollIntoViewIfNeeded();
+      await expect(button).toBeInViewport({ ratio: 1 });
     }
+    await gradeGroup.getByRole("button", { name: /^Good/ }).click();
+    await expect(page.getByText("All caught up!")).toBeVisible({ timeout: 10_000 });
   });
 });

@@ -315,7 +315,11 @@ export function ReviewCardLayout({
       {/* Card region: flex-1 min-h-0 absorbs leftover height; items-center
           keeps the card vertically balanced. */}
       <div
-        className={`flex flex-1 min-h-0 w-full items-center justify-center ${cardRegionOverflow}`}
+        // On very short viewports the card keeps a usable height and the
+        // Practice region scrolls instead (ScrollRegion), so the Pokémon is
+        // never squeezed to nothing on a landscape phone.
+        data-card-region
+        className={`flex flex-1 min-h-0 w-full items-center justify-center [@media(max-height:500px)]:min-h-48 ${cardRegionOverflow}`}
       >
         {cardRegion}
       </div>
