@@ -907,3 +907,10 @@ nothing otherwise.
 Source: `components/auth/AccountSwitchErrorBanner.tsx`, `app/layout.tsx`, `lib/auth/AuthContext.tsx`,
 `messages/{en,ja,zh-Hans,zh-Hant}.json`; tests `components/auth/AccountSwitchErrorBanner.test.tsx`,
 `components/auth/AccountSwitchErrorBanner.i18n-leak.test.tsx`, `components/auth/accountSwitch.test.tsx`.
+
+### Requirement: Protect additional account actions
+Username availability and password changes SHALL use the sign-in IP throttle. Production hashing SHALL fail closed without a salt.
+
+#### Scenario: Missing production salt
+- **WHEN** a throttled action lacks its production salt
+- **THEN** the request cannot proceed
