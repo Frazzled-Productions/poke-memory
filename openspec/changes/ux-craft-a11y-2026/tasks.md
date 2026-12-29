@@ -31,3 +31,8 @@
 - [x] 5.1 Locales and pseudo-locale: `npm run lint:i18n`, `npm run lint:pseudo-locale`, `npm run test:i18n-leak`.
 - [x] 5.2 `npm run pre-pr` (lint, typecheck, build, tests, coverage floor, diff coverage).
 - [x] 5.3 Before and after screenshots and contrast metrics in the PR body; README screenshots regenerated.
+
+## 6. Review fixes
+
+- [x] 6.1 Space and Enter leave a focused link or button to its own activation, so Enter on the skip link no longer reveals the card; verified red then green by `ReviewSession.test.tsx` and by the Tab then Enter test in `e2e/ux-a11y.spec.ts`.
+- [x] 6.2 The Stats visual snapshot waits for Grade distribution, Recall vs target and every lazy chart placeholder before capturing, and the baselines are regenerated; verified by the `visual` check.

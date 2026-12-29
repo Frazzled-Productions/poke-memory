@@ -3,13 +3,17 @@
 ### Requirement: Keyboard controls the session (baseline)
 
 Unless focus is in a text field or the language panel is open, `?` SHALL set the shortcut overlay open, Escape
-SHALL close it, Space or Enter SHALL reveal, and after reveal 1, 2, 4 and 5 SHALL grade with 3 as a second
-Good. Grade keys SHALL NOT check modifiers (#2349). Only the flip layouts render the overlay, so elsewhere `?`
-shows nothing until the next flip card (#2349). While the overlay is open these keys SHALL NOT reach the card.
+SHALL close it, Space or Enter SHALL reveal unless a link or button has focus, and after reveal 1, 2, 4 and 5
+SHALL grade with 3 as a second Good. Grade keys SHALL NOT check modifiers (#2349). While the overlay is open
+these keys SHALL NOT reach the card.
 
 #### Scenario: Focus in a text field
 - **WHEN** an input has focus and Space is pressed
 - **THEN** nothing is revealed
+
+#### Scenario: Enter on a focused link
+- **WHEN** the skip link has focus on an unrevealed card and Enter is pressed
+- **THEN** the skip link is followed and the card stays unrevealed
 
 #### Scenario: Grade key before reveal
 - **WHEN** 1 is pressed before reveal
@@ -17,7 +21,7 @@ shows nothing until the next flip card (#2349). While the overlay is open these 
 
 #### Scenario: Shortcut overlay on a reverse card
 - **WHEN** `?` is pressed on a reverse card
-- **THEN** no dialog opens (#2349)
+- **THEN** no dialog opens, because only the flip layouts render the overlay (#2349)
 
 #### Scenario: Modified digit
 - **WHEN** Cmd+1 is pressed on a revealed card

@@ -3995,6 +3995,37 @@ describe("Keyboard shortcuts (#1060)", () => {
     });
   });
 
+  it.each([
+    ["a focused link", () => {
+      const a = document.createElement("a");
+      a.href = "#main-content";
+      a.textContent = "Skip to main content";
+      return a;
+    }],
+    ["a focused button", () => {
+      const b = document.createElement("button");
+      b.textContent = "Elsewhere";
+      return b;
+    }],
+  ])("Enter and Space on %s do not reveal the card", async (_label, make) => {
+    renderWithIntl(<ReviewSession />);
+    await screen.findByRole("button", { name: /reveal/i });
+
+    const el = make();
+    document.body.prepend(el);
+    try {
+      el.focus();
+      expect(document.activeElement).toBe(el);
+      fireEvent.keyDown(el, { key: "Enter", bubbles: true });
+      fireEvent.keyDown(el, { key: " ", bubbles: true });
+
+      expect(screen.queryByRole("group", { name: /grade your answer/i })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /reveal/i })).toBeInTheDocument();
+    } finally {
+      el.remove();
+    }
+  });
+
   it("grade key 1 (Again) is ignored before reveal", async () => {
     renderWithIntl(<ReviewSession />);
 

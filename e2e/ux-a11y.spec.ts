@@ -119,6 +119,26 @@ test.describe("Practice keyboard and layout", () => {
     await expect(page.getByText("All caught up!")).toBeVisible({ timeout: 10_000 });
   });
 
+  test("Tab then Enter on Practice follows the skip link without revealing the card", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName === "webkit", "WebKit does not tab to links by default");
+    await seedAndGo(page);
+    await page.keyboard.press("Tab");
+    const skip = page.getByRole("link", { name: "Skip to main content" });
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Enter");
+
+    await expect(page.locator("#main-content")).toBeFocused();
+    await expect(page.getByRole("button", { name: "Reveal" })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Grade your answer" })).toHaveCount(0);
+
+    // With focus back on the page region, Enter still reveals.
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("group", { name: "Grade your answer" })).toBeVisible();
+  });
+
   test("landscape phone shows the card and can reach every grade button", async ({ page, browserName }) => {
     test.skip(browserName !== "chromium", "layout check runs once");
     await page.setViewportSize({ width: 667, height: 375 });
