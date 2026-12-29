@@ -1675,7 +1675,7 @@ test("competitive practice reveals chart damage and advances", async ({ page }) 
   await page.goto("/pokedex");
   await page.getByText("Competitive practice", { exact: true }).click();
   await page.getByRole("button", { name: "4×", exact: true }).click();
-  await expect(page.getByText("Correct! 4×")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Correct! 4×" })).toBeVisible();
   await page.getByRole("button", { name: /Next card/ }).click();
   await expect(page.getByText(/Ferrothorn.*Type chart only/)).toBeVisible();
 });

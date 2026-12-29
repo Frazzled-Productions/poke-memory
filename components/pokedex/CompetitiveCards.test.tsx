@@ -11,20 +11,24 @@ it.each(["en", "ja", "zh-Hans", "zh-Hant"] as const)(
   "reveals every deck in %s",
   (locale) => {
     renderWithIntl(<CompetitiveCards pokemon={SEED_POKEMON} />, { locale });
+    expect(document.querySelector("details")).toHaveClass("bg-surface", "text-surface-fg");
     fireEvent.click(document.querySelector("summary")!);
     const buttons = () => screen.getAllByRole("button");
     const answers = [
       ["4", "4", "4", "4", "0", "0.25", "0.5", "2"],
-      ["0", "0", "0", "0", "0", "1", "0", "0", "0", "0", "1", "0"],
+      ["0", "0", "0", "0", "0", "1", "0", "0", "0", "0", "0.5", "0"],
       ["167", "213", "194"],
     ];
     answers.forEach((deck, mode) => {
       fireEvent.click(buttons()[mode]);
       deck.forEach((answer, i) => {
         fireEvent.click(buttons()[3 + (i % 2)]);
-        expect(screen.getByRole("status").textContent).toContain(
-          mode === 2 ? answer : answer + "×",
-        );
+        const status = screen.getByRole("status");
+        if (mode === 2) {
+          expect(status.textContent).toContain(answer);
+        } else {
+          expect(status.querySelector("strong span")?.textContent).toBe(answer + "×");
+        }
         fireEvent.click(buttons().at(-1)!);
       });
     });

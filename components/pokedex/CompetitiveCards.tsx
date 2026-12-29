@@ -1,5 +1,6 @@
 "use client";
 
+import { cardPanel } from "@/lib/utils/class-names";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 import { getTypeName } from "@/lib/i18n/typeNames";
@@ -66,7 +67,7 @@ export default function CompetitiveCards({
     setPicked(undefined);
   }
   return (
-    <details className="mb-5 rounded-xl border p-4">
+    <details className={`mb-5 ${cardPanel}`}>
       <summary className="cursor-pointer font-semibold">{t("title")}</summary>
       <div className="my-4 flex flex-wrap gap-3">
         {(["traps", "abilities", "speed"] as const).map((key) => (
@@ -174,7 +175,7 @@ function Round({
       {picked !== undefined && (
         <p role="status" className="mb-4">
           <strong>
-            {t(picked === correct ? "right" : "wrong")} {options[correct]}
+            {t(picked === correct ? "right" : "wrong")} <span>{options[correct]}</span>
           </strong>{" "}
           · {reveal}
         </p>
