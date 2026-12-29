@@ -1,0 +1,1 @@
+Use curated modern matchups with explicit chart factors because the seed lacks ability assignments. Use seeded default forms for Speed. Keep answers in React state to isolate practice from scheduling.
