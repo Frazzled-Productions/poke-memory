@@ -31,6 +31,7 @@ import { useAuth } from "@/lib/auth/AuthContext";
 import { useLocalStorageKey } from "@/lib/hooks/useLocalStorageKey";
 import { useSuperuser } from "@/lib/superuser/SuperuserContext";
 import { pullSession, applyCloudAuthoritative } from "@/lib/sync/cloud";
+import { loadSyncStatus } from "@/lib/sync/persistence";
 import { seedOptsFromSettings } from "@/lib/review/seedOpts";
 import { detectTopMilestone } from "@/lib/journey/milestones";
 import { deriveCloseToMastery, type CloseToMasteryEntry } from "@/lib/journey/closeToMastery";
@@ -484,21 +485,28 @@ export default function JourneyPage() {
       let finalCards = sessionCards;
 
       if (db !== null && user !== null && !anyFlagOn) {
-        try {
-          const cloudRows = await pullSession(db, user.id);
-          if (cloudRows !== null) {
-            const opts = seedOptsFromSettings(settings);
-            const cloudCards = applyCloudAuthoritative(
-              currentSeed.seedPokemon,
-              currentSeed.seedEvolutionCards,
-              cloudRows,
-              opts,
-            );
-            setCards(cloudCards);
-            finalCards = cloudCards;
+        // Gate duplicate cloud pull behind 60s staleness so opening Journey
+        // right after SignInPull / visibility pull skips a redundant full pull.
+        const lastPullAt = loadSyncStatus().lastPullAt;
+        const lastPullMs = lastPullAt ? Date.parse(lastPullAt) : NaN;
+        const pullIsFresh = !Number.isNaN(lastPullMs) && Date.now() - lastPullMs < 60_000;
+        if (!pullIsFresh) {
+          try {
+            const cloudRows = await pullSession(db, user.id);
+            if (cloudRows !== null) {
+              const opts = seedOptsFromSettings(settings);
+              const cloudCards = applyCloudAuthoritative(
+                currentSeed.seedPokemon,
+                currentSeed.seedEvolutionCards,
+                cloudRows,
+                opts,
+              );
+              setCards(cloudCards);
+              finalCards = cloudCards;
+            }
+          } catch (err) {
+            console.warn("[journey] cloud hydration failed, falling back to local", err);
           }
-        } catch (err) {
-          console.warn("[journey] cloud hydration failed, falling back to local", err);
         }
       }
 
@@ -545,12 +553,12 @@ export default function JourneyPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageVersion, anyFlagOn, db, user, seed]);
 
-  // Provide the full snapshot input to the shared DashboardSnapshotContext.
-  // Journey reads only the mastery axis from the returned snapshot (#1139,
-  // simplified in #1151 - the include-filter abstraction was dropped).
+  // Scope DashboardSnapshotProvider to only the mastery axis on Journey,
+  // avoiding computing and discarding 6 unused FSRS/forecast/difficulty axes.
   const snapshotOptions = useMemo(() => ({
     forceAllMastered: flags.pretendAllMastered,
     locale: pokemonNameLocale,
+    include: ["mastery" as const],
   }), [flags.pretendAllMastered, pokemonNameLocale]);
 
   const snapshotInput = useMemo(() => {
@@ -570,39 +578,42 @@ export default function JourneyPage() {
   const dashboardSnapshot = useDashboardSnapshot();
   const masterySnapshot: MasterySnapshot | null = dashboardSnapshot?.mastery ?? null;
 
-  const badgesToShow: readonly BadgeDefinition[] = flags.pretendAllMastered
-    ? BADGE_CATALOG
-    : (() => {
-        const byId = new Map(BADGE_CATALOG.map((b) => [b.id, b]));
-        const out: BadgeDefinition[] = [];
-        for (const id of earnedBadgeIds) {
-          const def = byId.get(id);
-          if (def) out.push(def);
-        }
-        return out;
-      })();
+  const badgesToShow: readonly BadgeDefinition[] = useMemo(() => {
+    if (flags.pretendAllMastered) return BADGE_CATALOG;
+    const byId = new Map(BADGE_CATALOG.map((b) => [b.id, b]));
+    const out: BadgeDefinition[] = [];
+    for (const id of earnedBadgeIds) {
+      const def = byId.get(id);
+      if (def) out.push(def);
+    }
+    return out;
+  }, [flags.pretendAllMastered, earnedBadgeIds]);
 
   // Mastered species IDs for the proximity hint in BadgeGallery, scoped to
   // the active pokemonNameLocale (#1851).
-  // When forceAllMastered is on, every badge is earned and no hint is needed
-  // (BadgeGallery skips the hint when forceAllMastered is true).
-  const masteredIds: ReadonlySet<number> | undefined =
-    cards !== null
-      ? masteredSpeciesIds(cards, flags.pretendAllMastered, pokemonNameLocale)
-      : undefined;
+  const masteredIds: ReadonlySet<number> | undefined = useMemo(
+    () =>
+      cards !== null
+        ? masteredSpeciesIds(cards, flags.pretendAllMastered, pokemonNameLocale)
+        : undefined,
+    [cards, flags.pretendAllMastered, pokemonNameLocale],
+  );
 
   // Pass the full card array so computeRecords can apply species-level
   // (both-legs) mastery counting (#1448).
-  const records: Records | null =
-    cards !== null
-      ? computeRecords(
-          cards,
-          gradeLog,
-          streakDates,
-          flags.pretendAllMastered,
-          pokemonNameLocale,
-        )
-      : null;
+  const records: Records | null = useMemo(
+    () =>
+      cards !== null
+        ? computeRecords(
+            cards,
+            gradeLog,
+            streakDates,
+            flags.pretendAllMastered,
+            pokemonNameLocale,
+          )
+        : null,
+    [cards, gradeLog, streakDates, flags.pretendAllMastered, pokemonNameLocale],
+  );
 
   return (
     <PageShell width="reading">

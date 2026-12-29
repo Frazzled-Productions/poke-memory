@@ -23,13 +23,24 @@ import type { DataClient } from "@/lib/db/client";
 // round-trip tests. Those round-trip tests import from persistence directly
 // without going through the hook, so there is no conflict.
 
-vi.mock("@/lib/sync/cloud", () => ({
-  pushSingleCard: vi.fn(),
-  isSyncSafe: vi.fn(() => true),
-  // popStructuralErrorCode returns null by default so drainQueue does not
-  // call markStructuralSyncError in tests not testing that path.
-  popStructuralErrorCode: vi.fn(() => null),
-}));
+vi.mock("@/lib/sync/cloud", () => {
+  const pushSingleCard = vi.fn();
+  return {
+    pushSingleCard,
+    pushCardBatch: vi.fn(async (client: unknown, userId: string, cards: unknown[]) =>
+      Promise.all(
+        cards.map(async (card) => ({
+          card,
+          result: await pushSingleCard(client, userId, card),
+        })),
+      ),
+    ),
+    isSyncSafe: vi.fn(() => true),
+    // popStructuralErrorCode returns null by default so drainQueue does not
+    // call markStructuralSyncError in tests not testing that path.
+    popStructuralErrorCode: vi.fn(() => null),
+  };
+});
 
 vi.mock("@/lib/sync/persistence", () => ({
   markPushSucceeded: vi.fn(),

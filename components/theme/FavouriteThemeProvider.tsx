@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   loadFavourite,
 } from "@/lib/theme/persistence";
@@ -56,11 +56,11 @@ export function FavouriteThemeProvider({
   // a newer one (or an explicit update) is ignored.
   const latest = useRef(0);
 
-  const updateFavourite = (f: StoredFavourite | null) => {
+  const updateFavourite = useCallback((f: StoredFavourite | null) => {
     latest.current += 1;
     setFavourite(f);
     applyTheme(f?.colors ?? null);
-  };
+  }, []);
 
   useEffect(() => {
     // Apply intensity synchronously from localStorage so the DOM attribute is
@@ -120,8 +120,13 @@ export function FavouriteThemeProvider({
     };
   }, []);
 
+  const value = useMemo<FavouriteContextValue>(
+    () => ({ favourite, updateFavourite }),
+    [favourite, updateFavourite],
+  );
+
   return (
-    <FavouriteContext.Provider value={{ favourite, updateFavourite }}>
+    <FavouriteContext.Provider value={value}>
       {children}
     </FavouriteContext.Provider>
   );

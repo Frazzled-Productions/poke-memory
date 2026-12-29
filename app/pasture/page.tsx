@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback } from "react";
 import { useTranslations } from "next-intl";
 import { loadSession, saveSession, STORAGE_KEY as SESSION_STORAGE_KEY } from "@/lib/review/persistence";
 import type { SavedSession } from "@/lib/review/persistence";
@@ -220,36 +220,77 @@ export default function PasturePage() {
     void load();
   }, [storageVersion, seed]);
 
-  // Re-read settings on settingsVersion bump so a locale change re-derives
-  // the filtered pasture immediately.
-  void settingsVersion;
-  // The favourite gets a highlighted spot once it is mastered (#2187): it is
-  // only in masteredCards then (or under pretendAllMastered).
-  const { pokemonNameLocale, favouritePokemonId } = loadSettings();
+  // Memoise settings read on settingsVersion so keystrokes in the search bar
+  // never synchronously call localStorage.getItem + JSON.parse.
+  const { pokemonNameLocale, favouritePokemonId } = useMemo(() => {
+    void settingsVersion;
+    const s = loadSettings();
+    return {
+      pokemonNameLocale: s.pokemonNameLocale,
+      favouritePokemonId: s.favouritePokemonId,
+    };
+  }, [settingsVersion]);
 
-  // Derive mastered count so the reset-on-empty effect below can read it
-  // without duplicating the full derivation logic.
-  const masteredCount = !loaded
-    ? null
-    : flags.pretendAllMastered
-      ? (seed?.seedPokemon.length ?? 0)
-      : session
-        ? filterMastered(session.cards, false, pokemonNameLocale).length
-        : 0;
+  // Single memoised masteredCards derivation (avoids calling filterMastered twice
+  // per render and avoids rebuilding 1,025 synthetic cards on every keystroke).
+  const masteredCards: NameReviewCard[] = useMemo(() => {
+    if (!loaded) return [];
+    if (flags.pretendAllMastered) {
+      const now = new Date();
+      return (seed?.seedPokemon ?? []).map((p) => ({
+        ...p,
+        cardType: "name" as const,
+        subjectKey: String(p.id),
+        state: { ...initialReviewState(now), seenInPasture: true },
+      }));
+    }
+    return session
+      ? (filterMastered(
+          session.cards,
+          false,
+          pokemonNameLocale,
+        ) as NameReviewCard[])
+      : [];
+  }, [loaded, flags.pretendAllMastered, seed, session, pokemonNameLocale]);
 
-  // Reset filters whenever the mastered set transitions to empty
-  // (e.g. storage clear, sign-out triggering a reload). Guard on `loaded` so
-  // we never clear filters on the initial render before data arrives, and
-  // guard on `isFiltered` so we skip the effect when there is nothing to
-  // clear (avoids unnecessary state updates).
+  const masteredCount = loaded ? masteredCards.length : null;
+
+  // Reset filters whenever the mastered set transitions to empty.
   useEffect(() => {
     if (loaded && masteredCount === 0 && isFiltered(filters)) {
       setFilters(PASTURE_FILTERS_DEFAULT);
     }
-    // masteredCount and loaded are the meaningful signals; filters is read
-    // for the guard but should not re-trigger the effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, masteredCount]);
+
+  // Compute next arrivals from the full raw session once per session/locale change.
+  const arrivals = useMemo(
+    () =>
+      loaded
+        ? nextArrivals(
+            session?.cards ?? [],
+            flags.pretendAllMastered,
+            pokemonNameLocale,
+          )
+        : [],
+    [loaded, session, flags.pretendAllMastered, pokemonNameLocale],
+  );
+
+  const visibleCards = useMemo(
+    () => applyFilters(masteredCards, filters, pokemonNameLocale),
+    [masteredCards, filters, pokemonNameLocale],
+  );
+
+  const zones = useMemo(
+    () =>
+      buildZoneData(
+        visibleCards,
+        masteredCards,
+        flags.pretendAllMastered,
+        favouritePokemonId,
+      ),
+    [visibleCards, masteredCards, flags.pretendAllMastered, favouritePokemonId],
+  );
 
   const handleQueryChange = useCallback((q: string) => {
     setFilters((prev) => ({ ...prev, query: q }));
@@ -304,37 +345,6 @@ export default function PasturePage() {
     return null;
   }
 
-  // Superuser pretendAllMastered: source every species from the seed
-  // directly so the pasture is fully populated even on a fresh or sparse
-  // localStorage session. seenInPasture is forced true so the synthesized
-  // cards don't sparkle as "new arrivals" in QA mode. Persisted state is left
-  // untouched - markSeenInPasture is a no-op for ids not in session.cards.
-  const masteredCards: NameReviewCard[] = flags.pretendAllMastered
-    ? (seed?.seedPokemon ?? []).map((p) => ({
-        ...p,
-        cardType: "name" as const,
-        subjectKey: String(p.id),
-        state: { ...initialReviewState(new Date()), seenInPasture: true },
-      }))
-    : session
-      ? (filterMastered(
-          session.cards,
-          false,
-          pokemonNameLocale,
-        ) as NameReviewCard[])
-      : [];
-
-  // Compute next arrivals from the full raw session (all card types, all
-  // species - not just the mastered subset). Computed before the early-return
-  // so the strip can show upcoming arrivals even when the Pasture is empty.
-  // When pretendAllMastered is on, nextArrivals returns [] and the strip shows
-  // an all-caught-up message.
-  const arrivals = nextArrivals(
-    session?.cards ?? [],
-    flags.pretendAllMastered,
-    pokemonNameLocale,
-  );
-
   if (masteredCards.length === 0) {
     return (
       <PageShell width="wide">
@@ -353,15 +363,6 @@ export default function PasturePage() {
       </PageShell>
     );
   }
-
-  const visibleCards = applyFilters(masteredCards, filters, pokemonNameLocale);
-
-  const zones = buildZoneData(
-    visibleCards,
-    masteredCards,
-    flags.pretendAllMastered,
-    favouritePokemonId,
-  );
 
   const filtered = isFiltered(filters);
 

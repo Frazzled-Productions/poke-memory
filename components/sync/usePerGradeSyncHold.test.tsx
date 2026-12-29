@@ -4,14 +4,25 @@
  * push + undo expiry) by the documented triggers. Hook tests live under
  * components/ (jsdom project).
  */
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, cleanup } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { DataClient } from "@/lib/db/client";
 
-vi.mock("@/lib/sync/cloud", () => ({
-  pushSingleCard: vi.fn(async () => "ok"),
-  isSyncSafe: vi.fn(() => true),
-}));
+vi.mock("@/lib/sync/cloud", () => {
+  const pushSingleCard = vi.fn(async (..._args: unknown[]) => "ok");
+  return {
+    pushSingleCard,
+    pushCardBatch: vi.fn(async (client: unknown, userId: string, cards: unknown[]) =>
+      Promise.all(
+        cards.map(async (card) => ({
+          card,
+          result: await pushSingleCard(client, userId, card),
+        })),
+      ),
+    ),
+    isSyncSafe: vi.fn(() => true),
+  };
+});
 
 vi.mock("@/lib/sync/persistence", () => ({
   markPushSucceeded: vi.fn(),
@@ -94,6 +105,8 @@ describe("usePerGradeSync - undo hold (#2052)", () => {
   });
 
   afterEach(() => {
+    cleanup();
+    vi.clearAllTimers();
     setVisibility("visible");
     vi.useRealTimers();
   });
@@ -518,6 +531,8 @@ describe("usePerGradeSync - mount seeding (#2052)", () => {
   });
 
   afterEach(() => {
+    cleanup();
+    vi.clearAllTimers();
     vi.useRealTimers();
   });
 

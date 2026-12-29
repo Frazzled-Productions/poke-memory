@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, Suspense } from "react";
+import { useEffect, useMemo, useState, Suspense } from "react";
 import { useTranslations, useFormatter } from "next-intl";
 import { mutedText, pageTitle } from "@/lib/utils/class-names";
 import { PageShell } from "@/components/ui/PageShell";
@@ -44,42 +44,46 @@ export default function PokedexPage() {
     void load();
   }, [storageVersion, seed]);
 
-  const cardClassById = new Map<number, CardClass>();
-  const masteryProgressById = new Map<number, MasteryProgress>();
-  if (cards !== null) {
-    for (const card of cards) {
-      if (card.cardType !== "name") continue;
-      cardClassById.set(card.id, classifyCard(card));
-      // Populate the mastery-progress snapshot used by "closest to mastery" sort.
-      if (card.state.lastReview !== null) {
-        masteryProgressById.set(card.id, {
-          reps: card.state.reps,
-          scheduledDays: card.state.scheduledDays,
-        });
-      }
-    }
-  }
-
-  // Default forms only - one tile per species. Falls back to all entries when
-  // the seed hasn't been re-run yet (isDefaultForm will be undefined on older
-  // generated.json) to avoid an empty grid.
-  const defaultFormPokemon = (seed?.seedPokemon ?? []).filter(
-    (p) => p.isDefaultForm === undefined || p.isDefaultForm,
+  // Default forms only - one tile per species. Memoised so unrelated re-renders
+  // do not rebuild all 1,025 PokemonCellData objects and defeat downstream memoisation.
+  const defaultFormPokemon = useMemo(
+    () =>
+      (seed?.seedPokemon ?? []).filter(
+        (p) => p.isDefaultForm === undefined || p.isDefaultForm,
+      ),
+    [seed],
   );
 
-  const introduced =
-    cards !== null
-      ? cards.filter((c) => c.cardType === "name" && c.state.lastReview !== null).length
-      : 0;
+  const { introduced, enrichedPokemon } = useMemo(() => {
+    const cardClassById = new Map<number, CardClass>();
+    const masteryProgressById = new Map<number, MasteryProgress>();
+    let introducedCount = 0;
 
-  const enrichedPokemon: PokemonCellData[] = defaultFormPokemon.map((p) => {
-    const progress = masteryProgressById.get(p.id);
-    return {
-      ...p,
-      cardClass: cardClassById.get(p.id) ?? "locked",
-      ...(progress !== undefined ? { masteryProgress: progress } : {}),
-    };
-  });
+    if (cards !== null) {
+      for (const card of cards) {
+        if (card.cardType !== "name") continue;
+        cardClassById.set(card.id, classifyCard(card));
+        if (card.state.lastReview !== null) {
+          introducedCount += 1;
+          masteryProgressById.set(card.id, {
+            reps: card.state.reps,
+            scheduledDays: card.state.scheduledDays,
+          });
+        }
+      }
+    }
+
+    const enriched: PokemonCellData[] = defaultFormPokemon.map((p) => {
+      const progress = masteryProgressById.get(p.id);
+      return {
+        ...p,
+        cardClass: cardClassById.get(p.id) ?? "locked",
+        ...(progress !== undefined ? { masteryProgress: progress } : {}),
+      };
+    });
+
+    return { introduced: introducedCount, enrichedPokemon: enriched };
+  }, [cards, defaultFormPokemon]);
 
   return (
     <PageShell width="wide">

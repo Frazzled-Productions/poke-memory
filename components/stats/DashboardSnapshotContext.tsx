@@ -76,8 +76,13 @@ export function DashboardSnapshotProvider({ children }: { children: ReactNode })
     [input],
   );
 
+  const value = useMemo<ContextValue>(
+    () => ({ snapshot, setInput }),
+    [snapshot],
+  );
+
   return (
-    <DashboardSnapshotContext.Provider value={{ snapshot, setInput }}>
+    <DashboardSnapshotContext.Provider value={value}>
       {children}
     </DashboardSnapshotContext.Provider>
   );

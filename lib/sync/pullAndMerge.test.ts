@@ -111,11 +111,36 @@ vi.mock("@/lib/sync/gradeLog", async () => {
   };
 });
 
-vi.mock("@/lib/gradelog/persistence", () => ({
-  loadGradeLog: vi.fn(async () => []),
-  saveGradeLog: vi.fn(async () => {}),
-  isCloudPushHeld: vi.fn(() => false),
-}));
+vi.mock("@/lib/gradelog/persistence", () => {
+  const loadGradeLog = vi.fn(async () => [] as import("@/lib/gradelog/persistence").GradeLog);
+  const saveGradeLog = vi.fn(
+    async (_log: import("@/lib/gradelog/persistence").GradeLog) => {},
+  );
+  const mergeGradeLogAtomic = vi.fn(
+    async (
+      merge: (
+        current: import("@/lib/gradelog/persistence").GradeLog,
+      ) => import("@/lib/gradelog/persistence").GradeLog,
+    ) => {
+      const localLog = await loadGradeLog();
+      const mergedLog = merge(localLog);
+      const existingKeys = new Set(localLog.map((e) => e.occurredAt));
+      const changed =
+        mergedLog.length !== localLog.length ||
+        mergedLog.some((e) => !existingKeys.has(e.occurredAt));
+      if (changed) {
+        await saveGradeLog(mergedLog);
+      }
+      return { localLog, mergedLog, changed };
+    },
+  );
+  return {
+    loadGradeLog,
+    saveGradeLog,
+    mergeGradeLogAtomic,
+    isCloudPushHeld: vi.fn(() => false),
+  };
+});
 
 const mockPullSession = vi.mocked(pullSession);
 const mockPullUserSettingsRow = vi.mocked(pullUserSettingsRow);
@@ -610,15 +635,21 @@ describe("pullAndMerge", () => {
       dateFormat: null,
       pushNotificationHour: null,
     } as unknown as ReturnType<typeof loadSettings>);
-    mockPullRegionalPrefs.mockResolvedValue({
-      timezone: "Europe/London",
-      dateFormat: null,
-      pushNotificationHour: null,
+    mockPullUserSettingsRow.mockResolvedValue({
+      settings: null,
+      updatedAt: null,
+      lastResetAt: null,
+      regionalPrefs: {
+        timezone: "Europe/London",
+        dateFormat: null,
+        pushNotificationHour: null,
+      },
     });
 
     const result = await pullAndMerge(fakeClient, fakeUserId);
 
     expect(result).toBe("ok");
+    expect(mockPullRegionalPrefs).not.toHaveBeenCalled();
     expect(mockSaveSettings).toHaveBeenCalledWith(
       expect.objectContaining({ timezone: "Europe/London" }),
     );
@@ -636,31 +667,32 @@ describe("pullAndMerge", () => {
       dateFormat: null,
       pushNotificationHour: null,
     } as unknown as ReturnType<typeof loadSettings>);
-    mockPullRegionalPrefs.mockResolvedValue({
-      timezone: null,
-      dateFormat: null,
-      pushNotificationHour: null,
+    mockPullUserSettingsRow.mockResolvedValue({
+      settings: null,
+      updatedAt: null,
+      lastResetAt: null,
+      regionalPrefs: {
+        timezone: null,
+        dateFormat: null,
+        pushNotificationHour: null,
+      },
     });
 
     await pullAndMerge(fakeClient, fakeUserId);
 
-    // Cloud returned all-null regional prefs - no fields changed, saveSettings must not fire.
-    // This assertion is sound because mockPullUserSettingsRow defaults to null (set in
-    // beforeEach), which suppresses the LWW/locale-merge saveSettings path entirely - 
-    // only the regional-prefs leg is active here.
     expect(mockSaveSettings).not.toHaveBeenCalled();
   });
 
-  it("does not write settings when pullRegionalPrefs returns null (not signed in / error)", async () => {
-    mockPullRegionalPrefs.mockResolvedValue(null);
+  it("does not write settings when pullUserSettingsRow returns null (not signed in / error)", async () => {
+    mockPullUserSettingsRow.mockResolvedValue(null);
 
     await pullAndMerge(fakeClient, fakeUserId);
 
     expect(mockSaveSettings).not.toHaveBeenCalled();
   });
 
-  it("does not throw when regional prefs pull fails - sync stays 'ok'", async () => {
-    mockPullRegionalPrefs.mockRejectedValue(new Error("network blip"));
+  it("does not throw when settings/regional prefs pull fails - sync stays 'ok'", async () => {
+    mockPullUserSettingsRow.mockRejectedValue(new Error("network blip"));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     const result = await pullAndMerge(fakeClient, fakeUserId);
@@ -682,20 +714,137 @@ describe("pullAndMerge", () => {
       dateFormat: null,
       pushNotificationHour: null,
     } as unknown as ReturnType<typeof loadSettings>);
-    mockPullRegionalPrefs.mockResolvedValue({
-      timezone: "Asia/Tokyo",
-      dateFormat: "dmy",
-      pushNotificationHour: 8,
+    mockPullUserSettingsRow.mockResolvedValue({
+      settings: null,
+      updatedAt: null,
+      lastResetAt: null,
+      regionalPrefs: {
+        timezone: "Asia/Tokyo",
+        dateFormat: "dmy",
+        pushNotificationHour: 8,
+      },
     });
 
     await pullAndMerge(fakeClient, fakeUserId);
 
+    expect(mockPullRegionalPrefs).not.toHaveBeenCalled();
     expect(mockSaveSettings).toHaveBeenCalledWith(
       expect.objectContaining({
         timezone: "Asia/Tokyo",
         dateFormat: "dmy",
         pushNotificationHour: 8,
       }),
+    );
+  });
+
+  it("uses incremental card_reviews cursor on warm devices and falls back to full pull on tombstone reset while always pulling full grade_log", async () => {
+    mockLoadSyncStatus.mockReturnValue({
+      ...baseSyncStatus,
+      lastPullAt: "2026-05-12T10:00:00.000Z",
+      lastSeenResetAt: "2026-05-01T00:00:00.000Z",
+    });
+    vi.mocked(loadSession).mockResolvedValue({
+      cards: [],
+      limits: {
+        name: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        evolution: { maxNewPerDay: 5, maxReviewsPerDay: 50 },
+        reverse: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        cry: { maxNewPerDay: 5, maxReviewsPerDay: 50 },
+      },
+    });
+    vi.mocked(loadGradeLog).mockResolvedValue([
+      { date: "2026-05-12", grade: 4, cardType: "name", occurredAt: 1747044000000 },
+    ]);
+    mockPullSession.mockResolvedValue([]);
+    vi.mocked(pullGradeLog).mockResolvedValue([]);
+    mockPullUserSettingsRow.mockResolvedValue({
+      settings: null,
+      updatedAt: null,
+      lastResetAt: "2026-05-13T00:00:00.000Z",
+    });
+
+    const result = await pullAndMerge(fakeClient, fakeUserId);
+
+    expect(result).toBe("ok");
+    // Wave 1 used incremental cursor for card_reviews, full pull for grade_log.
+    expect(mockPullSession).toHaveBeenNthCalledWith(1, fakeClient, fakeUserId, {
+      sinceUpdatedAt: "2026-05-12T10:00:00.000Z",
+    });
+    expect(vi.mocked(pullGradeLog)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(pullGradeLog)).toHaveBeenCalledWith(fakeClient, fakeUserId);
+    // Tombstone fired -> full card_reviews re-fetch with no cursor!
+    expect(mockPullSession).toHaveBeenNthCalledWith(2, fakeClient, fakeUserId);
+  });
+
+  it("reconciles late offline cloud grades below local max AND retries older failed local grades below lastPullAt", async () => {
+    const oldFailedLocalAt = Date.parse("2026-05-10T08:00:00.000Z");
+    const lateOfflineCloudAt = Date.parse("2026-05-11T09:00:00.000Z");
+    const newestLocalAt = Date.parse("2026-05-12T12:00:00.000Z");
+
+    mockLoadSyncStatus.mockReturnValue({
+      ...baseSyncStatus,
+      lastPullAt: "2026-05-12T10:00:00.000Z",
+      lastSeenResetAt: null,
+    });
+    vi.mocked(loadSession).mockResolvedValue({
+      cards: [],
+      limits: {
+        name: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        evolution: { maxNewPerDay: 5, maxReviewsPerDay: 50 },
+        reverse: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        cry: { maxNewPerDay: 5, maxReviewsPerDay: 50 },
+      },
+    });
+    vi.mocked(loadGradeLog).mockResolvedValue([
+      {
+        date: "2026-05-10",
+        grade: 4,
+        cardType: "name",
+        subjectKey: "25",
+        occurredAt: oldFailedLocalAt,
+      },
+      {
+        date: "2026-05-12",
+        grade: 5,
+        cardType: "name",
+        subjectKey: "1",
+        occurredAt: newestLocalAt,
+      },
+    ]);
+    vi.mocked(pullGradeLog).mockResolvedValue([
+      {
+        date: "2026-05-11",
+        grade: 2,
+        cardType: "name",
+        subjectKey: "7",
+        occurredAt: lateOfflineCloudAt,
+      },
+      {
+        date: "2026-05-12",
+        grade: 5,
+        cardType: "name",
+        subjectKey: "1",
+        occurredAt: newestLocalAt,
+      },
+    ]);
+    mockPullSession.mockResolvedValue([]);
+
+    const result = await pullAndMerge(fakeClient, fakeUserId);
+
+    expect(result).toBe("ok");
+    // Late offline cloud grade (below newestLocalAt) was merged and saved locally.
+    expect(vi.mocked(saveGradeLog)).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ occurredAt: oldFailedLocalAt }),
+        expect.objectContaining({ occurredAt: lateOfflineCloudAt }),
+        expect.objectContaining({ occurredAt: newestLocalAt }),
+      ]),
+    );
+    // Older failed local grade (below lastPullAt) was retried to cloud!
+    expect(vi.mocked(pushGradeLogDetailed)).toHaveBeenCalledWith(
+      fakeClient,
+      fakeUserId,
+      [expect.objectContaining({ occurredAt: oldFailedLocalAt, subjectKey: "25" })],
     );
   });
 

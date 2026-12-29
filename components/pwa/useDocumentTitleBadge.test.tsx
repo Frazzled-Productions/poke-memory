@@ -344,4 +344,61 @@ describe("useDocumentTitleBadge", () => {
       expect(document.title).toBe("(5) Poké Memory");
     });
   });
+
+  it("uses detail.session for paired same-tab saves, yet still refreshes on later storage-only resets and cross-tab updates with unchanged epoch", async () => {
+    mockLoadSession.mockResolvedValue(null);
+    const { rerender } = renderHook(() => useDocumentTitleBadge());
+
+    await waitFor(() => {
+      expect(document.title).toBe("Poké Memory");
+    });
+    mockLoadSession.mockClear();
+
+    const preloadedSession = { cards: [{ id: 1 }], limits: {} };
+    stubQueueCount(11);
+    (window as Window & { __pokeMemorySessionWriteEpoch?: number }).__pokeMemorySessionWriteEpoch = 77;
+
+    // Real saveSession dispatches StorageEvent synchronously followed by SESSION_CHANGED_EVENT.
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "poke-memory:review-session:v1" }));
+      window.dispatchEvent(
+        new CustomEvent("poke-memory:session-changed", {
+          detail: { session: preloadedSession, epoch: 77 },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(document.title).toBe("(11) Poké Memory");
+    });
+    expect(mockLoadSession).not.toHaveBeenCalled();
+
+    // Paired synthetic StorageEvent is skipped once.
+    sessionVersion = 1;
+    rerender();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(mockLoadSession).not.toHaveBeenCalled();
+
+    // Later storage-only reset leaves window epoch unchanged at 77 -> must clear title prefix.
+    mockLoadSession.mockResolvedValue(null);
+    sessionVersion = 2;
+    rerender();
+    await waitFor(() => {
+      expect(mockLoadSession).toHaveBeenCalledTimes(1);
+      expect(document.title).toBe("Poké Memory");
+    });
+
+    // Later cross-tab refresh leaves window epoch unchanged at 77 -> must update title prefix.
+    mockLoadSession.mockResolvedValue({ cards: [{ id: 2 }], limits: {} });
+    stubQueueCount(3);
+    sessionVersion = 3;
+    rerender();
+    await waitFor(() => {
+      expect(mockLoadSession).toHaveBeenCalledTimes(2);
+      expect(document.title).toBe("(3) Poké Memory");
+    });
+    (window as Window & { __pokeMemorySessionWriteEpoch?: number }).__pokeMemorySessionWriteEpoch = 0;
+  });
 });

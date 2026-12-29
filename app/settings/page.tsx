@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -19,10 +20,23 @@ import { loadSession, saveSession } from "@/lib/review/persistence";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { clearLocalProgress } from "@/lib/storage/reset";
 import { resetAllProgressEverywhere } from "@/lib/sync/reset";
-import { ResetProgressDialog } from "@/components/settings/ResetProgressDialog";
-import { DeleteAccountDialog } from "@/components/settings/DeleteAccountDialog";
-import { FeedbackModal } from "@/components/feedback/FeedbackModal";
-import { ReenableCardTypeDialog, type ReenableChoice } from "@/components/settings/ReenableCardTypeDialog";
+import type { ReenableChoice } from "@/components/settings/ReenableCardTypeDialog";
+const ResetProgressDialog = dynamic(
+  () => import("@/components/settings/ResetProgressDialog").then((m) => m.ResetProgressDialog),
+  { ssr: false },
+);
+const DeleteAccountDialog = dynamic(
+  () => import("@/components/settings/DeleteAccountDialog").then((m) => m.DeleteAccountDialog),
+  { ssr: false },
+);
+const FeedbackModal = dynamic(
+  () => import("@/components/feedback/FeedbackModal").then((m) => m.FeedbackModal),
+  { ssr: false },
+);
+const ReenableCardTypeDialog = dynamic(
+  () => import("@/components/settings/ReenableCardTypeDialog").then((m) => m.ReenableCardTypeDialog),
+  { ssr: false },
+);
 import { deleteAccountEverywhere } from "@/lib/sync/deleteAccount";
 import { signOut } from "@/lib/auth/actions";
 import { FavouritePokemonSection, ThemeSection } from "@/components/favourite/FavouriteSettings";
@@ -35,10 +49,16 @@ import { countOptimizableReviews } from "@/lib/srs/optimizer";
 import { FsrsOptimizerSection } from "@/components/settings/FsrsOptimizerSection";
 import { ForcePullSection } from "@/components/settings/ForcePullSection";
 import { IntensityPicker } from "@/components/settings/IntensityPicker";
-import { KnownPokemonQuiz } from "@/components/onboarding/KnownPokemonQuiz";
+const KnownPokemonQuiz = dynamic(
+  () => import("@/components/onboarding/KnownPokemonQuiz").then((m) => m.KnownPokemonQuiz),
+  { ssr: false },
+);
 import { OnboardingHint } from "@/components/onboarding/OnboardingHint";
 import { TtsControls } from "@/components/settings/TtsControls";
-import { QaSeedSection } from "@/components/settings/QaSeedSection";
+const QaSeedSection = dynamic(
+  () => import("@/components/settings/QaSeedSection").then((m) => m.QaSeedSection),
+  { ssr: false },
+);
 import { CollapsibleSection } from "@/components/settings/CollapsibleSection";
 import { SettingsSearch } from "@/components/settings/SettingsSearch";
 import {
@@ -53,13 +73,18 @@ import {
 } from "@/lib/utils/format-date";
 import { pushRegionalPrefs } from "@/lib/sync/settings";
 import { LinkIdentitiesSection } from "@/components/auth/LinkIdentitiesSection";
-import { SignInSheet } from "@/components/auth/SignInSheet";
+const SignInSheet = dynamic(
+  () => import("@/components/auth/SignInSheet").then((m) => m.SignInSheet),
+  { ssr: false },
+);
 import { PushOptIn } from "@/components/pwa/PushOptIn";
 import { OfflineSection } from "@/components/settings/OfflineSection";
 import { SyncStatusLine } from "@/components/stats/SyncStatusLine";
 import { useServiceWorkerVersion } from "@/lib/pwa/useServiceWorkerVersion";
 import { useRetryPush } from "@/lib/sync/useRetryPush";
 import { loadSyncStatus } from "@/lib/sync/persistence";
+import { useLocalStorageKey } from "@/lib/hooks/useLocalStorageKey";
+import { KEY_SYNC_STATUS } from "@/lib/storage/keys";
 import { cn } from "@/lib/utils/cn";
 import { cardPanelPadded, colStack, colStackLg, mutedText, mutedTextXs, pageTitle, sectionLabel } from "@/lib/utils/class-names";
 import { CompanyDisclosure } from "@/components/CompanyDisclosure";
@@ -476,11 +501,11 @@ export default function SettingsPage() {
   // for its baked-in version so stale-SW mismatches are surfaced in About.
   const swVersionState = useServiceWorkerVersion();
 
-  // Derive whether sync is in a failed state for the amber border.
-  // Mirrors the isFailed / schemaError logic in SyncStatusLine - uses the
-  // same loadSyncStatus() read that SyncStatusLine already performs, so no
-  // new data source is introduced.
-  const syncHasFailed = (() => {
+  // Subscribe to KEY_SYNC_STATUS so loadSyncStatus() is memoised instead of
+  // running localStorage.getItem + JSON.parse synchronously on every keystroke.
+  const syncStatusVersion = useLocalStorageKey(KEY_SYNC_STATUS);
+  const syncHasFailed = useMemo(() => {
+    void syncStatusVersion;
     if (retryState === "error") return true;
     const status = loadSyncStatus();
     if (status.structuralSyncError !== null) return true;
@@ -488,7 +513,7 @@ export default function SettingsPage() {
     // failedCardCount === 0 is the edge case SyncStatusLine treats as success
     // (the push flag cleared between the write and the .then() read).
     return status.failedCardCount !== 0;
-  })();
+  }, [retryState, syncStatusVersion]);
 
   // Open the quiz and dismiss the discovery nudge (#1443).
   function openKnownQuiz() {

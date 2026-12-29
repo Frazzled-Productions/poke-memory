@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   isoDate,
   todayInTimezone,
@@ -250,6 +250,27 @@ describe("detectTimezone", () => {
     const tz = detectTimezone();
     expect(typeof tz).toBe("string");
     expect(tz.length).toBeGreaterThan(0);
+  });
+});
+
+describe("formatDate Intl.DateTimeFormat caching", () => {
+  it("reuses cached static formatters across 1,025 calls with zero extra allocations", () => {
+    // Warm all 5 format variants once.
+    const formats: DateFormat[] = ["iso", "dmy", "mdy", "dmy-year", "mdy-year"];
+    for (const fmt of formats) {
+      formatDate("2026-05-14", fmt, "UTC");
+    }
+
+    const ctorSpy = vi.spyOn(Intl, "DateTimeFormat");
+    try {
+      for (let i = 0; i < 1025; i++) {
+        const res = formatDate("2026-05-14", "dmy-year", "UTC");
+        expect(res).toBe("14 May 2026");
+      }
+      expect(ctorSpy).not.toHaveBeenCalled();
+    } finally {
+      ctorSpy.mockRestore();
+    }
   });
 });
 

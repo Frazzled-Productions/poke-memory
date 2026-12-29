@@ -14,10 +14,21 @@ import { renderHook, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { DataClient } from "@/lib/db/client";
 
-vi.mock("@/lib/sync/cloud", () => ({
-  pushSingleCard: vi.fn(async () => "ok"),
-  isSyncSafe: vi.fn(() => true),
-}));
+vi.mock("@/lib/sync/cloud", () => {
+  const pushSingleCard = vi.fn(async (..._args: unknown[]) => "ok");
+  return {
+    pushSingleCard,
+    pushCardBatch: vi.fn(async (client: unknown, userId: string, cards: unknown[]) =>
+      Promise.all(
+        cards.map(async (card) => ({
+          card,
+          result: await pushSingleCard(client, userId, card),
+        })),
+      ),
+    ),
+    isSyncSafe: vi.fn(() => true),
+  };
+});
 vi.mock("@/lib/sync/persistence", () => ({
   markPushSucceeded: vi.fn(),
   markPushFailed: vi.fn(),

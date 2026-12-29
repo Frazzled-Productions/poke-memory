@@ -137,6 +137,26 @@ describe("usePastureMasteryState - KEY_HAS_MASTERED fast path", () => {
     // The fast path means loadSession is never called.
     expect(mockLoadSession).not.toHaveBeenCalled();
   });
+
+  it("caches 'false' after confirming an unmastered session and skips IDB on subsequent mounts", async () => {
+    mockLoadSession.mockResolvedValue({ cards: [{ id: 1 }] });
+    mockFilterMastered.mockReturnValue([]);
+
+    const { unmount } = renderHook(() => usePastureMasteryState());
+
+    await waitFor(() => {
+      expect(localStorage.getItem(KEY_HAS_MASTERED)).toBe("false");
+    });
+    unmount();
+
+    mockLoadSession.mockClear();
+    const { result } = renderHook(() => usePastureMasteryState());
+
+    await waitFor(() => {
+      expect(result.current.showPasture).toBe(false);
+    });
+    expect(mockLoadSession).not.toHaveBeenCalled();
+  });
 });
 
 describe("usePastureMasteryState - superuser flag", () => {
