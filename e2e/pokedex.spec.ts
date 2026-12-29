@@ -1670,3 +1670,12 @@ test.describe("Pokédex detail - journey line (#1948)", () => {
     await expect(page.getByText(/初回学習/)).toBeVisible();
   });
 });
+
+test("competitive practice reveals chart damage and advances", async ({ page }) => {
+  await page.goto("/pokedex");
+  await page.getByText("Competitive practice", { exact: true }).click();
+  await page.getByRole("button", { name: "4×", exact: true }).click();
+  await expect(page.getByText("Correct! 4×")).toBeVisible();
+  await page.getByRole("button", { name: /Next card/ }).click();
+  await expect(page.getByText(/Ferrothorn.*Type chart only/)).toBeVisible();
+});
