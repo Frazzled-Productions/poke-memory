@@ -170,4 +170,16 @@ describe("D1 migration 0005 performance indexes and incremental/batched sync", (
     expect(byKey.get("2")?.reps).toBe(2);
     expect(byKey.get("3")?.reps).toBe(3);
   });
+
+  it("chunks pushCardBatch queues larger than the 500-row gateway limit into <= 200-row batches", async () => {
+    const client = createGatewayTestClient(d1, userId);
+    const largeBatch = Array.from({ length: 520 }, (_, i) => makeCard(i + 1, { reps: 1 }));
+
+    const results = await pushCardBatch(client, userId, largeBatch);
+    expect(results).toHaveLength(520);
+    expect(results.every((r) => r.result === "ok")).toBe(true);
+
+    const all = await pullSession(client, userId);
+    expect(all).toHaveLength(520);
+  });
 });

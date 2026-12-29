@@ -19,16 +19,22 @@ import type { AppLocale } from "@/i18n/locales";
  * prefix when no cards are due.
  *
  * On same-tab `SESSION_CHANGED_EVENT` updates emitted by `saveSession`, the
- * event carries the already-in-memory `SavedSession` and write epoch so this
- * hook updates the title directly without re-reading or re-parsing IndexedDB,
- * and skips the paired synthetic `storage` event for the same epoch.
+ * event carries the already-in-memory `SavedSession` so this hook updates the
+ * title directly without re-reading or re-parsing IndexedDB.
+ *
+ * Paired-event deduplication is strictly one-shot: only when a `storage` event
+ * for `SESSION_STORAGE_KEY` fired in the same synchronous tick immediately
+ * before `SESSION_CHANGED_EVENT` do we skip that single `sessionVersion`
+ * increment. Later storage-only resets and cross-tab refreshes always trigger
+ * a fresh `loadSession()`.
  *
  * Superuser flags are deliberately not plumbed here - the title badge should
  * reflect the user's real card state, consistent with `usePwaBadge`.
  */
 export function useDocumentTitleBadge(): void {
   const sessionVersion = useLocalStorageKey(SESSION_STORAGE_KEY);
-  const lastHandledEpochRef = useRef<number>(0);
+  const sawSessionStorageInTickRef = useRef<boolean>(false);
+  const skipNextPairedVersionRef = useRef<boolean>(false);
   const syncRef = useRef<((preloaded?: SavedSession | null) => Promise<void>) | null>(null);
   const mountedVersionRef = useRef<number>(sessionVersion);
 
@@ -87,11 +93,20 @@ export function useDocumentTitleBadge(): void {
       void sync();
     }
 
+    function onStorage(event: StorageEvent) {
+      if (event.key !== SESSION_STORAGE_KEY) return;
+      skipNextPairedVersionRef.current = false;
+      sawSessionStorageInTickRef.current = true;
+      queueMicrotask(() => {
+        sawSessionStorageInTickRef.current = false;
+      });
+    }
+
     function onSessionChanged(event: Event) {
       const detail = (event as CustomEvent<SessionChangedDetail | undefined>).detail;
-      const epoch = detail?.epoch ?? window.__pokeMemorySessionWriteEpoch ?? 0;
-      if (epoch > 0) {
-        lastHandledEpochRef.current = epoch;
+      if (sawSessionStorageInTickRef.current) {
+        sawSessionStorageInTickRef.current = false;
+        skipNextPairedVersionRef.current = true;
       }
       if (detail?.session !== undefined) {
         void sync(detail.session);
@@ -101,6 +116,7 @@ export function useDocumentTitleBadge(): void {
     }
 
     window.addEventListener(SETTINGS_SAVED_EVENT, onSettingsSaved);
+    window.addEventListener("storage", onStorage);
     window.addEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
 
     // Re-apply the prefix when Next.js updates document.title on navigation.
@@ -119,20 +135,24 @@ export function useDocumentTitleBadge(): void {
     return () => {
       cancelled = true;
       syncRef.current = null;
+      sawSessionStorageInTickRef.current = false;
+      skipNextPairedVersionRef.current = false;
       window.removeEventListener(SETTINGS_SAVED_EVENT, onSettingsSaved);
+      window.removeEventListener("storage", onStorage);
       window.removeEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
       observer?.disconnect();
     };
   }, []);
 
-  // Re-sync on cross-tab StorageEvent (or mocked useLocalStorageKey bumps in tests),
-  // skipping same-tab synthetic StorageEvents already handled by SESSION_CHANGED_EVENT.
+  // Re-sync on cross-tab StorageEvent, storage-only resets, or mocked
+  // useLocalStorageKey bumps in tests; skip ONLY the one paired synthetic
+  // StorageEvent already handled by SESSION_CHANGED_EVENT in the same tick.
   useEffect(() => {
     if (sessionVersion === mountedVersionRef.current) return;
     mountedVersionRef.current = sessionVersion;
 
-    const currentEpoch = typeof window !== "undefined" ? (window.__pokeMemorySessionWriteEpoch ?? 0) : 0;
-    if (currentEpoch > 0 && currentEpoch === lastHandledEpochRef.current) {
+    if (skipNextPairedVersionRef.current) {
+      skipNextPairedVersionRef.current = false;
       return;
     }
 

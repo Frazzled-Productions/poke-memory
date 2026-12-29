@@ -151,12 +151,9 @@ export async function pullAndMerge(
 
   try {
     let syncStatus = loadSyncStatus();
-    // Read local session and local grade log up front so we can decide whether
-    // incremental cloud cursors are safe before launching our parallel pull wave.
-    const [local, initialLocalLog] = await Promise.all([
-      readSession(),
-      loadGradeLog(),
-    ]);
+    // Read local session up front so we can decide whether an incremental
+    // card_reviews cursor is safe before launching our parallel pull wave.
+    const local = await readSession();
     // Merging into "no session" would build a new device's session and move the
     // cursors past rows the real one never got, so hidden progress stops the pull.
     if (!local.ok) return "error";
@@ -164,16 +161,17 @@ export async function pullAndMerge(
 
     const prevLastPullAt = syncStatus.lastPullAt;
     const canIncrementalCards = localSession !== null && prevLastPullAt !== null;
-    const maxLocalOccurredAt =
-      initialLocalLog.length > 0
-        ? initialLocalLog.reduce((max, e) => (e.occurredAt > max ? e.occurredAt : max), -Infinity)
-        : null;
-    const canIncrementalGradeLog = canIncrementalCards && maxLocalOccurredAt !== null;
 
     // Parallelise all independent cloud reads + seed load in a single wave.
     // Every auxiliary leg catches its own errors so only `pullSession` can flip
     // the sync outcome to `"error"`. Regional prefs are folded into
     // `pullUserSettingsRow`, eliminating a duplicate `user_settings` RTT.
+    //
+    // `card_reviews` uses server-stamped `updated_at` for incremental pulls
+    // (late offline writes get server NOW() on arrival). `grade_log` has only
+    // client-side `occurred_at`, so it always pulls in full (concurrently in
+    // this wave) to ensure late offline cloud grades below the local maximum
+    // download and older failed local grades can always retry.
     const [initialCloudRows, pulledRow, seedData, cloudDates, initialCloudLog, pushCount] = await Promise.all([
       pullSession(
         client,
@@ -189,11 +187,7 @@ export async function pullAndMerge(
         console.warn("[pullAndMerge] streak pull failed (non-fatal)", e);
         return null;
       }),
-      pullGradeLog(
-        client,
-        userId,
-        canIncrementalGradeLog ? { sinceOccurredAt: maxLocalOccurredAt } : undefined,
-      ).catch((e) => {
+      pullGradeLog(client, userId).catch((e) => {
         console.warn("[pullAndMerge] grade-log pull failed (non-fatal)", e);
         return null;
       }),
@@ -203,15 +197,14 @@ export async function pullAndMerge(
       }),
     ]);
     let cloudRows = initialCloudRows;
-    let cloudLog = initialCloudLog;
+    const cloudLog = initialCloudLog;
     if (cloudRows === null) return "error";
 
     // Tombstone check (#576). Verify BEFORE any local write. If cloud's
     // `last_reset_at` has advanced past what this device has reconciled, wipe
-    // local state first. If we used incremental cursors in the wave above,
-    // re-fetch the full post-reset corpora in parallel so nothing is missed.
+    // local state first. If we used an incremental cursor for `card_reviews`
+    // in the wave above, re-fetch the full post-reset corpus so nothing is missed.
     let usedIncrementalCards = canIncrementalCards;
-    let usedIncrementalGradeLog = canIncrementalGradeLog;
     if (
       pulledRow?.lastResetAt &&
       (syncStatus.lastSeenResetAt === null ||
@@ -220,21 +213,11 @@ export async function pullAndMerge(
       await clearLocalProgress({ keepOwner: true });
       syncStatus = loadSyncStatus();
       localSession = null;
-      if (usedIncrementalCards || usedIncrementalGradeLog) {
-        const [fullRows, fullLog] = await Promise.all([
-          usedIncrementalCards ? pullSession(client, userId) : Promise.resolve(cloudRows),
-          usedIncrementalGradeLog
-            ? pullGradeLog(client, userId).catch((e) => {
-                console.warn("[pullAndMerge] grade-log pull failed (non-fatal)", e);
-                return null;
-              })
-            : Promise.resolve(cloudLog),
-        ]);
+      if (usedIncrementalCards) {
+        const fullRows = await pullSession(client, userId);
         if (fullRows === null) return "error";
         cloudRows = fullRows;
-        cloudLog = fullLog;
         usedIncrementalCards = false;
-        usedIncrementalGradeLog = false;
       }
     }
 
@@ -590,24 +573,9 @@ export async function pullAndMerge(
           bumpSessionStorageKey();
         }
         if (!superuserPaused) {
-          // On an incremental pull, cloudLog only contains rows newer than
-          // maxLocalOccurredAt, so only consider local entries created after
-          // the previous pull window for re-push (avoiding re-pushing already-
-          // synced historical entries). Full pulls diff the full local log.
-          const repushCandidates =
-            usedIncrementalGradeLog && prevLastPullAt !== null
-              ? (() => {
-                  const cutoffMs = Date.parse(prevLastPullAt);
-                  return Number.isNaN(cutoffMs)
-                    ? []
-                    : localLog.filter((e) => e.occurredAt > cutoffMs);
-                })()
-              : localLog;
-          if (repushCandidates.length > 0 || !usedIncrementalGradeLog) {
-            await repushLocalGradeLog(client, userId, repushCandidates, cloudLog, {
-              lastResetAt: pulledRow?.lastResetAt ?? null,
-            });
-          }
+          await repushLocalGradeLog(client, userId, localLog, cloudLog, {
+            lastResetAt: pulledRow?.lastResetAt ?? null,
+          });
         }
       }
     } catch (e) {

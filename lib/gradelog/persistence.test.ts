@@ -498,4 +498,45 @@ describe("in-memory grade log cache", () => {
     expect(getSpy).toHaveBeenCalledTimes(1);
     getSpy.mockRestore();
   });
+
+  it("never clobbers another tab's IDB write during appendGradeEntry even when read cache is stale and no storage event fired", async () => {
+    // Tab A appends entry 1 and warms its in-memory read cache.
+    const first = await appendGradeEntry({ date: "2026-05-09", grade: 4, cardType: "name", subjectKey: "1" });
+    expect(await loadGradeLog()).toHaveLength(1);
+
+    // Simulate Tab B writing entry 2 directly to IndexedDB (no storage event!).
+    const { openAppDb, STORE_KV } = await import("@/lib/idb/db");
+    const db = await openAppDb();
+    const tabBEntry: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 5,
+      cardType: "name",
+      subjectKey: "25",
+      occurredAt: (first?.occurredAt ?? 0) + 10,
+    };
+    await db.put(STORE_KV, JSON.stringify([first, tabBEntry]), "poke-memory:grade-log:v1");
+
+    // Tab A appends entry 3 without ever seeing a storage event.
+    // Atomic readwrite IDB transaction must read fresh IDB state and keep Tab B's entry.
+    await appendGradeEntry({ date: "2026-05-09", grade: 2, cardType: "name", subjectKey: "7" });
+
+    const finalLog = await loadGradeLog();
+    expect(finalLog).toHaveLength(3);
+    expect(finalLog.map((e) => e.subjectKey)).toEqual(["1", "25", "7"]);
+  });
+
+  it("serialises concurrent same-tab appendGradeEntry calls without dropping entries", async () => {
+    const [a, b, c] = await Promise.all([
+      appendGradeEntry({ date: "2026-05-09", grade: 4, cardType: "name", subjectKey: "1" }),
+      appendGradeEntry({ date: "2026-05-09", grade: 5, cardType: "name", subjectKey: "4" }),
+      appendGradeEntry({ date: "2026-05-09", grade: 2, cardType: "name", subjectKey: "7" }),
+    ]);
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    expect(c).not.toBeNull();
+
+    const finalLog = await loadGradeLog();
+    expect(finalLog).toHaveLength(3);
+    expect(finalLog.map((e) => e.subjectKey)).toEqual(["1", "4", "7"]);
+  });
 });

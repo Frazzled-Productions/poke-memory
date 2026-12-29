@@ -19,21 +19,27 @@ import type { AppLocale } from "@/i18n/locales";
  *
  * On same-tab `SESSION_CHANGED_EVENT` updates emitted by `saveSession`, the
  * event carries the already-in-memory `SavedSession` and write epoch so this
- * hook computes the count directly without re-reading or re-parsing IndexedDB,
- * and skips the paired synthetic `storage` event for the same epoch.
+ * hook computes the count directly without re-reading or re-parsing IndexedDB.
  *
- * Cross-tab storage events and `SETTINGS_SAVED_EVENT` still trigger a fresh
- * `loadSession()` read.
+ * Paired-event deduplication is strictly one-shot: `dispatchStorageEvent()`
+ * fires a synthetic `storage` event immediately before `SESSION_CHANGED_EVENT`
+ * in the same synchronous tick. Only when that paired `storage` event was
+ * observed in the same tick do we arm a one-shot skip (consumed on the next
+ * `sessionVersion` effect), so later storage-only resets (`clearLocalProgress`,
+ * `exitCleanup`) and cross-tab refreshes always trigger a fresh `loadSession()`
+ * even though `window.__pokeMemorySessionWriteEpoch` has not changed.
  *
  * Superuser flags are deliberately not plumbed here: the badge should reflect
  * the user's real card state, not a QA override.
  */
 export function usePwaBadge(): void {
   const sessionVersion = useLocalStorageKey(SESSION_STORAGE_KEY);
-  // Tracks the last write epoch already applied via SESSION_CHANGED_EVENT so
-  // the paired synthetic StorageEvent (which bumps sessionVersion) does not
-  // fire a duplicate IndexedDB read on every card grade.
-  const lastHandledEpochRef = useRef<number>(0);
+  // Set synchronously when a `storage` event for SESSION_STORAGE_KEY fires;
+  // paired with the immediately following SESSION_CHANGED_EVENT in the same tick.
+  const sawSessionStorageInTickRef = useRef<boolean>(false);
+  // One-shot skip token: true ONLY for the single `sessionVersion` increment
+  // triggered by the paired synthetic `storage` event of a same-tab save.
+  const skipNextPairedVersionRef = useRef<boolean>(false);
   const syncRef = useRef<((preloaded?: SavedSession | null) => Promise<void>) | null>(null);
   const mountedVersionRef = useRef<number>(sessionVersion);
 
@@ -96,11 +102,25 @@ export function usePwaBadge(): void {
       void sync();
     }
 
+    function onStorage(event: StorageEvent) {
+      if (event.key !== SESSION_STORAGE_KEY) return;
+      // Clear any armed one-shot skip so a same-batch storage-only reset after
+      // saveSession is never suppressed.
+      skipNextPairedVersionRef.current = false;
+      sawSessionStorageInTickRef.current = true;
+      // Clear at microtask boundary so an unpaired storage-only event (reset
+      // or cross-tab update) can never be misclassified as paired with a later
+      // SESSION_CHANGED_EVENT.
+      queueMicrotask(() => {
+        sawSessionStorageInTickRef.current = false;
+      });
+    }
+
     function onSessionChanged(event: Event) {
       const detail = (event as CustomEvent<SessionChangedDetail | undefined>).detail;
-      const epoch = detail?.epoch ?? window.__pokeMemorySessionWriteEpoch ?? 0;
-      if (epoch > 0) {
-        lastHandledEpochRef.current = epoch;
+      if (sawSessionStorageInTickRef.current) {
+        sawSessionStorageInTickRef.current = false;
+        skipNextPairedVersionRef.current = true;
       }
       if (detail?.session !== undefined) {
         void sync(detail.session);
@@ -110,24 +130,29 @@ export function usePwaBadge(): void {
     }
 
     window.addEventListener(SETTINGS_SAVED_EVENT, onSettingsSaved);
+    window.addEventListener("storage", onStorage);
     window.addEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
 
     return () => {
       cancelled = true;
       syncRef.current = null;
+      sawSessionStorageInTickRef.current = false;
+      skipNextPairedVersionRef.current = false;
       window.removeEventListener(SETTINGS_SAVED_EVENT, onSettingsSaved);
+      window.removeEventListener("storage", onStorage);
       window.removeEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
     };
   }, []);
 
-  // Re-sync on cross-tab StorageEvent (or mocked useLocalStorageKey bumps in tests),
-  // skipping same-tab synthetic StorageEvents already handled by SESSION_CHANGED_EVENT.
+  // Re-sync on cross-tab StorageEvent, storage-only resets, or mocked
+  // useLocalStorageKey bumps in tests; skip ONLY the one paired synthetic
+  // StorageEvent already handled by SESSION_CHANGED_EVENT in the same tick.
   useEffect(() => {
     if (sessionVersion === mountedVersionRef.current) return;
     mountedVersionRef.current = sessionVersion;
 
-    const currentEpoch = typeof window !== "undefined" ? (window.__pokeMemorySessionWriteEpoch ?? 0) : 0;
-    if (currentEpoch > 0 && currentEpoch === lastHandledEpochRef.current) {
+    if (skipNextPairedVersionRef.current) {
+      skipNextPairedVersionRef.current = false;
       return;
     }
 

@@ -331,7 +331,7 @@ describe("usePwaBadge", () => {
     });
   });
 
-  it("uses detail.session from same-tab SESSION_CHANGED_EVENT without calling loadSession or duplicating on paired storage bump", async () => {
+  it("uses detail.session for paired same-tab saves, yet still refreshes on later storage-only resets and cross-tab updates with unchanged epoch", async () => {
     mockLoadSession.mockResolvedValue(null);
     const { rerender } = renderHook(() => usePwaBadge());
 
@@ -340,12 +340,15 @@ describe("usePwaBadge", () => {
     });
     mockLoadSession.mockClear();
     mockSetAppBadge.mockClear();
+    mockClearAppBadge.mockClear();
 
     const preloadedSession = { cards: [{ id: 1 }], limits: {} };
     stubQueueCount(9);
     (window as Window & { __pokeMemorySessionWriteEpoch?: number }).__pokeMemorySessionWriteEpoch = 42;
 
+    // Real saveSession dispatches StorageEvent synchronously followed by SESSION_CHANGED_EVENT.
     act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: "poke-memory:review-session:v1" }));
       window.dispatchEvent(
         new CustomEvent("poke-memory:session-changed", {
           detail: { session: preloadedSession, epoch: 42 },
@@ -359,7 +362,7 @@ describe("usePwaBadge", () => {
     // Zero IDB reads on same-tab saveSession.
     expect(mockLoadSession).not.toHaveBeenCalled();
 
-    // Simulate the paired synthetic StorageEvent bumping sessionVersion for the same epoch.
+    // Paired synthetic StorageEvent bumps sessionVersion -> consumed once, zero duplicate IDB read.
     sessionVersion = 1;
     rerender();
     await act(async () => {
@@ -367,6 +370,27 @@ describe("usePwaBadge", () => {
     });
     expect(mockLoadSession).not.toHaveBeenCalled();
     expect(mockSetAppBadge).toHaveBeenCalledTimes(1);
+
+    // Later storage-only reset (e.g. clearLocalProgress) leaves window epoch unchanged at 42:
+    // must NOT be suppressed - must read IDB and clear the badge.
+    mockLoadSession.mockResolvedValue(null);
+    sessionVersion = 2;
+    rerender();
+    await waitFor(() => {
+      expect(mockLoadSession).toHaveBeenCalledTimes(1);
+      expect(mockClearAppBadge).toHaveBeenCalledTimes(1);
+    });
+
+    // Later cross-tab refresh also leaves window epoch unchanged at 42:
+    // must read IDB and update badge to new count.
+    mockLoadSession.mockResolvedValue({ cards: [{ id: 2 }], limits: {} });
+    stubQueueCount(4);
+    sessionVersion = 3;
+    rerender();
+    await waitFor(() => {
+      expect(mockLoadSession).toHaveBeenCalledTimes(2);
+      expect(mockSetAppBadge).toHaveBeenCalledWith(4);
+    });
     (window as Window & { __pokeMemorySessionWriteEpoch?: number }).__pokeMemorySessionWriteEpoch = 0;
   });
 });

@@ -82,15 +82,20 @@ Source: `app/sw.ts`, `lib/pwa/swIdb.ts`.
 ### Requirement: App icon due count (baseline)
 
 Where `setAppBadge` exists, `usePwaBadge` SHALL set the badge to `computeQueueCount`'s total and clear it
-at zero, with no session, and on unmount. On same-tab `SESSION_CHANGED_EVENT` updates it SHALL read the
-cached due count instead of re-parsing IndexedDB and ignore synthetic same-tab session `storage` events.
-It SHALL resync on settings changes and cross-tab storage events, swallow API errors, and ignore superuser
-flags.
+at zero, with no session, and on unmount. On same-tab `SESSION_CHANGED_EVENT` updates it SHALL use the
+in-memory session payload instead of re-parsing IndexedDB and skip only the single paired `storage` event
+from the same tick. Later storage-only resets, cross-tab storage events, and settings changes SHALL always
+resync from IndexedDB.
 
 #### Scenario: Same-tab card grade fires session change
 
-- **WHEN** a card is graded and `saveSession` dispatches session change notifications with a cached due count
-- **THEN** `usePwaBadge` updates the badge once from the cached count without calling `loadSession()`
+- **WHEN** a card is graded and `saveSession` dispatches paired `storage` and `SESSION_CHANGED_EVENT` notifications
+- **THEN** `usePwaBadge` updates the badge once from the in-memory session without calling `loadSession()`
+
+#### Scenario: Storage-only reset or cross-tab update after a same-tab grade
+
+- **WHEN** a storage-only reset or cross-tab `storage` event fires later with an unchanged window epoch
+- **THEN** `usePwaBadge` reads IndexedDB and updates or clears the badge
 
 #### Scenario: Cards due
 
@@ -108,13 +113,19 @@ Source: `components/pwa/usePwaBadge.ts`, `lib/review/persistence.ts`, `component
 
 `useDocumentTitleBadge` SHALL prefix the title with `(N)` from the same count, strip it at zero and on
 unmount, and reapply it when a route changes the `<title>`. On same-tab `SESSION_CHANGED_EVENT` updates
-with a cached due count available, it SHALL update the title once from the cached count without calling
-`loadSession()` and without double-handling synthetic same-tab session `storage` events.
+it SHALL update the title once from the in-memory session without calling `loadSession()` and skip only
+the single paired `storage` event from the same tick so later storage-only resets and cross-tab refreshes
+always resync.
 
 #### Scenario: Same-tab card grade updates document title
 
-- **WHEN** a card is graded and `saveSession` updates the cached due count
+- **WHEN** a card is graded and `saveSession` dispatches paired `storage` and `SESSION_CHANGED_EVENT` notifications
 - **THEN** `useDocumentTitleBadge` updates `document.title` once without re-reading IndexedDB
+
+#### Scenario: Storage-only reset or cross-tab update after a same-tab grade
+
+- **WHEN** a storage-only reset or cross-tab `storage` event fires later with an unchanged window epoch
+- **THEN** `useDocumentTitleBadge` reads IndexedDB and updates or clears the title prefix
 
 #### Scenario: Route change
 

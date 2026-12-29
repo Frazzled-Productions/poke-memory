@@ -356,10 +356,17 @@ export async function pushSingleCard(
 }
 
 /**
- * Upserts a batch of cards into `card_reviews` in a single request instead of
- * N concurrent HTTP round-trips. If the batch triggers the regression guard
- * (`23514`), falls back to per-row `pushSingleCard` calls so stale rows are
- * evicted while valid rows in the same batch still land.
+ * Max rows per `card_reviews` batch upsert inside `pushCardBatch`.
+ * Kept well below the 500-row gateway cap (matching `pushSession` and `/api/sync`).
+ */
+export const CARD_BATCH_CHUNK_SIZE = 200;
+
+/**
+ * Upserts a batch of cards into `card_reviews` in chunks of at most
+ * `CARD_BATCH_CHUNK_SIZE` (200) rows instead of N concurrent HTTP round-trips.
+ * If a chunk triggers the regression guard (`23514`), falls back to per-row
+ * `pushSingleCard` calls for that chunk so stale rows are evicted while valid
+ * rows still land.
  */
 export async function pushCardBatch(
   client: DataClient,
@@ -384,10 +391,24 @@ export async function pushCardBatch(
     }
   }
 
-  if (safeCards.length === 1) {
-    results.set(safeCards[0], await pushSingleCard(client, userId, safeCards[0]));
-  } else if (safeCards.length > 1) {
-    const rows = safeCards.map((card) => ({
+  let anyChunkOk = false;
+  let hitStructural = false;
+
+  for (let i = 0; i < safeCards.length; i += CARD_BATCH_CHUNK_SIZE) {
+    const chunk = safeCards.slice(i, i + CARD_BATCH_CHUNK_SIZE);
+    if (hitStructural) {
+      for (const card of chunk) results.set(card, "failed");
+      continue;
+    }
+
+    if (chunk.length === 1) {
+      const res = await pushSingleCard(client, userId, chunk[0]);
+      results.set(chunk[0], res);
+      if (res === "ok") anyChunkOk = true;
+      continue;
+    }
+
+    const rows = chunk.map((card) => ({
       user_id: userId,
       card_type: appTypeToDbType(card.cardType),
       subject_key: card.subjectKey,
@@ -411,30 +432,38 @@ export async function pushCardBatch(
         .from("card_reviews")
         .upsert(rows, { onConflict: CARD_REVIEWS_CONFLICT_COLS });
       if (!error) {
-        clearStructuralSyncError();
-        for (const card of safeCards) results.set(card, "ok");
+        anyChunkOk = true;
+        for (const card of chunk) results.set(card, "ok");
       } else if (error.code === "23514") {
         // One or more rows hit the regression trigger; isolate per row so
         // valid cards still succeed and only stale rows are evicted.
         const perRow = await Promise.all(
-          safeCards.map(async (card) => ({
+          chunk.map(async (card) => ({
             card,
             result: await pushSingleCard(client, userId, card),
           })),
         );
-        for (const entry of perRow) results.set(entry.card, entry.result);
+        for (const entry of perRow) {
+          results.set(entry.card, entry.result);
+          if (entry.result === "ok") anyChunkOk = true;
+        }
       } else {
         if (isStructuralError(error)) {
           console.error(
             `[sync] structural error on card_reviews batch upsert (SQLSTATE ${error.code}): ${error.message}`,
           );
           markStructuralSyncError(error.code);
+          hitStructural = true;
         }
-        for (const card of safeCards) results.set(card, "failed");
+        for (const card of chunk) results.set(card, "failed");
       }
     } catch {
-      for (const card of safeCards) results.set(card, "failed");
+      for (const card of chunk) results.set(card, "failed");
     }
+  }
+
+  if (anyChunkOk && !hitStructural) {
+    clearStructuralSyncError();
   }
 
   return cards.map((card) => ({ card, result: results.get(card) ?? "failed" }));

@@ -10,8 +10,8 @@
 
 ## 3. Eliminate per-grade IDB and parse storm
 
-- [x] 3.1 Update `lib/review/persistence.ts`, `components/pwa/usePwaBadge.ts`, and `components/pwa/useDocumentTitleBadge.ts` to deduplicate `storage` + `SESSION_CHANGED_EVENT` handling and use same-tab in-memory session payloads; verified by `components/pwa/usePwaBadge.test.tsx` and `components/pwa/useDocumentTitleBadge.test.tsx`.
-- [x] 3.2 Cache `"false"` as well as `"true"` in `lib/pasture/usePastureMasteryState.ts` and add an in-memory cache (invalidated on cross-tab `storage` events) in `lib/gradelog/persistence.ts`; verified by unit tests in `lib/gradelog/persistence.test.ts` and `components/usePastureMasteryState.test.tsx`.
+- [x] 3.1 Update `lib/review/persistence.ts`, `components/pwa/usePwaBadge.ts`, and `components/pwa/useDocumentTitleBadge.ts` to deduplicate genuinely paired same-tab `storage` + `SESSION_CHANGED_EVENT` handling (while never suppressing storage-only resets or cross-tab refreshes) and use same-tab in-memory session payloads; verified by `components/pwa/usePwaBadge.test.tsx` and `components/pwa/useDocumentTitleBadge.test.tsx`.
+- [x] 3.2 Cache `"false"` as well as `"true"` in `lib/pasture/usePastureMasteryState.ts` and add a read cache in `lib/gradelog/persistence.ts` with `BroadcastChannel` + `storage` invalidation and atomic IDB `readwrite` mutations so concurrent tabs never clobber each other; verified by unit tests in `lib/gradelog/persistence.test.ts` and `components/usePastureMasteryState.test.tsx`.
 
 ## 4. Service Worker IDB bypass and precache slimming
 
@@ -20,8 +20,8 @@
 
 ## 5. Sync waterfall, incremental pulls, and batched per-grade pushes
 
-- [x] 5.1 Fold regional prefs into `pullUserSettingsRow` in `lib/sync/settings.ts`, add optional `sinceUpdatedAt` to `pullSession` (`lib/sync/cloud.ts`) and `sinceOccurredAt` to `pullGradeLog` (`lib/sync/gradeLog.ts`), and parallelise independent reads in `lib/sync/pullAndMerge.ts` with `Promise.all` and safe incremental cursors; verified by `lib/sync/pullAndMerge.test.ts` and `lib/sync/d1PerfIndexes.test.ts`.
-- [x] 5.2 Batch multi-card drains in `lib/sync/usePerGradeSync.ts` via `pushCardBatch` with `23514` per-row fallback; verified by `components/sync/usePerGradeSync.test.tsx` and `lib/sync/d1PerfIndexes.test.ts`.
+- [x] 5.1 Fold regional prefs into `pullUserSettingsRow` in `lib/sync/settings.ts`, add optional `sinceUpdatedAt` to `pullSession` (`lib/sync/cloud.ts`), and parallelise independent reads in `lib/sync/pullAndMerge.ts` with `Promise.all` (using safe incremental `card_reviews` cursors and full parallel `grade_log` reconciliation); verified by `lib/sync/pullAndMerge.test.ts` and `lib/db/perfIndexes.test.ts`.
+- [x] 5.2 Batch multi-card drains in `lib/sync/usePerGradeSync.ts` via `pushCardBatch` chunked into `<= 200`-row batches with `23514` per-row fallback; verified by `components/sync/usePerGradeSync.test.tsx` and `lib/db/perfIndexes.test.ts`.
 
 ## 6. Page/component memoisation, Pasture rAF cleanup, CLS, and root contexts
 

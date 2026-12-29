@@ -712,7 +712,7 @@ describe("pullAndMerge", () => {
     );
   });
 
-  it("uses incremental cursors on warm devices and falls back to full pulls on tombstone reset", async () => {
+  it("uses incremental card_reviews cursor on warm devices and falls back to full pull on tombstone reset while always pulling full grade_log", async () => {
     mockLoadSyncStatus.mockReturnValue({
       ...baseSyncStatus,
       lastPullAt: "2026-05-12T10:00:00.000Z",
@@ -741,16 +741,86 @@ describe("pullAndMerge", () => {
     const result = await pullAndMerge(fakeClient, fakeUserId);
 
     expect(result).toBe("ok");
-    // Wave 1 used incremental cursors.
+    // Wave 1 used incremental cursor for card_reviews, full pull for grade_log.
     expect(mockPullSession).toHaveBeenNthCalledWith(1, fakeClient, fakeUserId, {
       sinceUpdatedAt: "2026-05-12T10:00:00.000Z",
     });
-    expect(vi.mocked(pullGradeLog)).toHaveBeenNthCalledWith(1, fakeClient, fakeUserId, {
-      sinceOccurredAt: 1747044000000,
-    });
-    // Tombstone fired -> full re-fetch with no cursor!
+    expect(vi.mocked(pullGradeLog)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(pullGradeLog)).toHaveBeenCalledWith(fakeClient, fakeUserId);
+    // Tombstone fired -> full card_reviews re-fetch with no cursor!
     expect(mockPullSession).toHaveBeenNthCalledWith(2, fakeClient, fakeUserId);
-    expect(vi.mocked(pullGradeLog)).toHaveBeenNthCalledWith(2, fakeClient, fakeUserId);
+  });
+
+  it("reconciles late offline cloud grades below local max AND retries older failed local grades below lastPullAt", async () => {
+    const oldFailedLocalAt = Date.parse("2026-05-10T08:00:00.000Z");
+    const lateOfflineCloudAt = Date.parse("2026-05-11T09:00:00.000Z");
+    const newestLocalAt = Date.parse("2026-05-12T12:00:00.000Z");
+
+    mockLoadSyncStatus.mockReturnValue({
+      ...baseSyncStatus,
+      lastPullAt: "2026-05-12T10:00:00.000Z",
+      lastSeenResetAt: null,
+    });
+    vi.mocked(loadSession).mockResolvedValue({
+      cards: [],
+      limits: {
+        name: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        evolution: { maxNewPerDay: 5, maxReviewsPerDay: 50 },
+        reverse: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        cry: { maxNewPerDay: 5, maxReviewsPerDay: 50 },
+      },
+    });
+    vi.mocked(loadGradeLog).mockResolvedValue([
+      {
+        date: "2026-05-10",
+        grade: 4,
+        cardType: "name",
+        subjectKey: "25",
+        occurredAt: oldFailedLocalAt,
+      },
+      {
+        date: "2026-05-12",
+        grade: 5,
+        cardType: "name",
+        subjectKey: "1",
+        occurredAt: newestLocalAt,
+      },
+    ]);
+    vi.mocked(pullGradeLog).mockResolvedValue([
+      {
+        date: "2026-05-11",
+        grade: 2,
+        cardType: "name",
+        subjectKey: "7",
+        occurredAt: lateOfflineCloudAt,
+      },
+      {
+        date: "2026-05-12",
+        grade: 5,
+        cardType: "name",
+        subjectKey: "1",
+        occurredAt: newestLocalAt,
+      },
+    ]);
+    mockPullSession.mockResolvedValue([]);
+
+    const result = await pullAndMerge(fakeClient, fakeUserId);
+
+    expect(result).toBe("ok");
+    // Late offline cloud grade (below newestLocalAt) was merged and saved locally.
+    expect(vi.mocked(saveGradeLog)).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ occurredAt: oldFailedLocalAt }),
+        expect.objectContaining({ occurredAt: lateOfflineCloudAt }),
+        expect.objectContaining({ occurredAt: newestLocalAt }),
+      ]),
+    );
+    // Older failed local grade (below lastPullAt) was retried to cloud!
+    expect(vi.mocked(pushGradeLogDetailed)).toHaveBeenCalledWith(
+      fakeClient,
+      fakeUserId,
+      [expect.objectContaining({ occurredAt: oldFailedLocalAt, subjectKey: "25" })],
+    );
   });
 
   // ─── tombstone / last_reset_at (#576) ─────────────────────────────────────

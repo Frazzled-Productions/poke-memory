@@ -91,7 +91,7 @@ SHALL apply over `DEFAULT_SETTINGS` when local has no settings, `lastSettingsPul
 #### Scenario: Incremental pull falls back to full pull on reset or cold device
 
 - **WHEN** a pull detects a newer `last_reset_at` or has no local session or no `lastPullAt`
-- **THEN** full `card_reviews` and `grade_log` rows are fetched before merging
+- **THEN** full `card_reviews` rows are fetched before merging, while `grade_log` always pulls in full concurrently so late offline cloud grades and older failed local grades are reconciled completely
 
 Source: `lib/sync/settings.ts`, `lib/sync/pullAndMerge.ts`, `lib/settings/lastPushedSnapshot.ts`.
 
@@ -99,14 +99,19 @@ Source: `lib/sync/settings.ts`, `lib/sync/pullAndMerge.ts`, `lib/settings/lastPu
 
 `enqueueGrade` SHALL coalesce by card id and locale, push on a 200 ms debounce and persist on a 500 ms
 debounce, skipping in-step cards. With no client or user it SHALL clear the persisted queue. A drain
-SHALL batch multiple cards into one upsert (falling back to per-row `pushSingleCard` on `23514`), keep
-failed or newer cards, and stamp `lastPushAt` on any success. On mount the hook SHALL seed from the
-persisted queue and drain.
+SHALL batch multiple cards into chunks of at most 200 rows per upsert (falling back to per-row
+`pushSingleCard` on `23514`), keep failed or newer cards, and stamp `lastPushAt` on any success. On mount
+the hook SHALL seed from the persisted queue and drain.
 
 #### Scenario: Multiple cards queued in one drain
 
 - **WHEN** three graded cards are queued when the debounce timer fires
 - **THEN** they are sent in one batched upsert instead of three separate HTTP requests
+
+#### Scenario: More than 500 cards queued in one drain
+
+- **WHEN** 520 graded cards are drained together
+- **THEN** they are chunked into batches of at most 200 rows so no request exceeds the 500-row gateway limit
 
 #### Scenario: Multi-card batch hits regression trigger
 
