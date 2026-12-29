@@ -53,10 +53,13 @@ export default function Home({
       `min-h-0` prevents the flex child from overflowing its parent when the
       session content is taller than the available space (flex's default is
       min-height: auto which lets children overflow).
-      On sm+ (>= 640 px) the layout reverts to a scrollable centred column
-      with `sm:items-center sm:py-16`.
+      On md+ (>= 768 px) the layout reverts to a scrollable centred column
+      with `md:items-center md:py-16`. The breakpoint matches the body's own
+      md: switch from the fixed app shell to document scroll; at sm: the body
+      was still a fixed 100lvh box, so the extra 128 px of padding clipped the
+      grade buttons off landscape phones (640-767 px wide).
     */
-    <div className="flex flex-1 flex-col min-h-0 bg-background px-4 pt-2 sm:items-center sm:py-16">
+    <div className="flex flex-1 flex-col min-h-0 bg-background px-4 pt-2 md:items-center md:py-16">
       <Suspense fallback={null}>
         {/*
           AuthErrorBanner needs the full viewport width at the top - render it

@@ -35,6 +35,7 @@ import {
   KEY_DUE_COUNT_BY_LOCALE,
   KEY_HAS_HISTORY_BY_LOCALE,
 } from "@/lib/storage/keys";
+import { useViewportClamp } from "@/components/profile/StatusChips";
 import { isCardRevealed } from "@/lib/review/sessionActive";
 
 // ─── Icons (lucide-style) ──────────────────────────────────────────────────────
@@ -87,6 +88,7 @@ export function LanguageSwitcher() {
   const [cardRevealed, setCardRevealed] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const shift = useViewportClamp(panelRef, open);
 
   const close = useCallback(() => {
     setOpen(false);
@@ -106,9 +108,28 @@ export function LanguageSwitcher() {
         close();
         return;
       }
-      if (e.key !== "Tab") return;
       const panel = panelRef.current;
       if (!panel) return;
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        // Arrows move focus only. Selecting closes the panel, so the usual
+        // "arrow also checks" radio behaviour would end the interaction.
+        const radios = Array.from(
+          panel.querySelectorAll<HTMLElement>('[role="radio"]'),
+        );
+        if (radios.length === 0) return;
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        const current = radios.indexOf(document.activeElement as HTMLElement);
+        const next =
+          current === -1
+            ? step === 1
+              ? 0
+              : radios.length - 1
+            : (current + step + radios.length) % radios.length;
+        radios[next]?.focus();
+        return;
+      }
+      if (e.key !== "Tab") return;
       const focusable = panel.querySelectorAll<HTMLElement>(
         'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
       );
@@ -206,8 +227,10 @@ export function LanguageSwitcher() {
         <div
           ref={panelRef}
           role="dialog"
+          aria-modal="true"
           aria-labelledby="language-switcher-heading"
-          className="absolute right-0 top-full z-50 mt-1 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-zinc-200 bg-background p-2 shadow-xl dark:border-zinc-700"
+          style={shift ? { transform: `translateX(${shift}px)` } : undefined}
+          className="absolute right-0 top-full z-50 mt-1 w-64 max-w-[calc(100vw-1rem)] rounded-xl border border-zinc-200 bg-background p-2 shadow-xl dark:border-zinc-700"
         >
           <h2
             id="language-switcher-heading"

@@ -469,7 +469,14 @@
       "clearAriaLabel": "Clear QA seed data"
     },
     "deleteAccount": {
-      "inputAriaLabel": "Type DELETE to confirm account deletion"
+      "inputAriaLabel": "Type DELETE to confirm account deletion",
+      "title": "Delete your account?",
+      "body": "This permanently erases your account and all of its data (review history, streaks, settings, and your sign-in identity) from the cloud and this device. It cannot be undone. Type <strong>DELETE</strong> to confirm.",
+      "placeholder": "Type DELETE to confirm",
+      "genericError": "Something went wrong. Please try again.",
+      "cancel": "Cancel",
+      "confirm": "Delete account",
+      "deleting": "Deleting…"
     },
     "language": {
       "label": "Languages",
@@ -622,7 +629,10 @@
       "noAlternateForms": "No alternate forms in the current seed.",
       "matchCount": "{match} of {total} Pokémon match",
       "hiddenCardsPaused": "Hidden cards are paused: their review dates shift forward by the time they're hidden, so removing the scope won't flood your queue with overdue reviews.",
-      "presetFavourites": "Favourites"
+      "presetFavourites": "Favourites",
+      "generationAriaLabel": "Generation {roman}",
+      "selectAll": "Select all",
+      "clearAll": "Clear all"
     },
     "direction": {
       "name": "Name this Pokémon",
@@ -676,7 +686,8 @@
       "infoAriaLabel": "About queue states",
       "infoNew": "New: you have not reviewed this card yet.",
       "infoLearning": "Learning: the card is in short-interval learning steps. You will see it several times in quick succession before it enters long-term review.",
-      "infoReview": "Review: the card has graduated into long-term review. The scheduler spaces out repetitions over days or weeks based on your recall."
+      "infoReview": "Review: the card has graduated into long-term review. The scheduler spaces out repetitions over days or weeks based on your recall.",
+      "badgeAriaLabel": "Card queue state: {label}"
     },
     "storageFullBanner": "Progress saving is disabled: storage is full.",
     "storageFullDismiss": "Dismiss",
@@ -689,7 +700,10 @@
     "multipleChoice": {
       "groupAriaLabel": "Choose the Pokémon name",
       "correctSuffix": " (correct)",
-      "incorrectSuffix": " (incorrect)"
+      "incorrectSuffix": " (incorrect)",
+      "spriteAlt": "A Pokémon sprite, choose the name below",
+      "instruction": "Choose the correct name for this Pokémon.",
+      "notQuite": "Not quite. {name}"
     },
     "higherOrLower": {
       "sectionAriaLabel": "Higher or Lower mini-game",
@@ -705,7 +719,14 @@
       "barDueAndNewTomorrow": "{count} + {newCount} tomorrow",
       "barDueAndNewTomorrowAriaLabel": "{count, plural, one {# review} other {# reviews}} and {newCount, plural, one {# new card} other {# new cards}} due tomorrow",
       "barNewTomorrow": "+{newCount} new tomorrow",
-      "barNewTomorrowAriaLabel": "{newCount, plural, one {# new card} other {# new cards}} due tomorrow"
+      "barNewTomorrowAriaLabel": "{newCount, plural, one {# new card} other {# new cards}} due tomorrow",
+      "streak": "Streak: <value>{count}</value>",
+      "best": "Best: <value>{count}</value>",
+      "prompt": "Which has higher <value>{stat}</value>?",
+      "tie": "Equal, both count.",
+      "gameOver": "Game over! Streak of {count}.",
+      "playAgain": "Play again",
+      "nextPair": "Next pair"
     },
     "typedEntry": {
       "inputAriaLabel": "Type the Pokémon name",
@@ -714,7 +735,12 @@
       "dontKnow": "I don't know",
       "correct": "Correct!",
       "close": "Close!",
-      "notQuite": "Not quite."
+      "notQuite": "Not quite.",
+      "spriteAlt": "A Pokémon sprite, type the name below"
+    },
+    "hiddenSpriteAlt": "A Pokémon sprite, answer hidden",
+    "spritePicker": {
+      "optionLabel": "Option {n} of {total}"
     }
   },
   "pokedex": {
@@ -773,7 +799,11 @@
     "firstReviewed": "First reviewed {date}",
     "mastered": "Mastered",
     "masteredAround": "Mastered around {date}",
-    "heartedBadge": "Hearted"
+    "heartedBadge": "Hearted",
+    "tileLockedAriaLabel": "Pokémon #{number}, locked",
+    "tileLearningAriaLabel": "{name}, learning",
+    "tileMasteredAriaLabel": "{name}, mastered",
+    "playCryAriaLabel": "Play {name} cry"
   },
   "pasture": {
     "title": "Pasture",
@@ -1208,6 +1238,10 @@
       "iosBodyThen": "then",
       "iosBodyAddAction": "Add to Home Screen",
       "iosBodySuffix": "to install."
+    },
+    "steps": {
+      "see": "See a Pokémon",
+      "reveal": "Say its name, then reveal"
     }
   },
   "profileStatus": {
@@ -1278,7 +1312,8 @@
     "water": "Water"
   },
   "badges": {
-    "dismissToastAriaLabel": "Dismiss new badge: {name}"
+    "dismissToastAriaLabel": "Dismiss new badge: {name}",
+    "earnedLabel": "Badge earned"
   },
   "pushDaily": {
     "title": "Time to practise",
@@ -1342,5 +1377,20 @@
       "no": "Keep my colours"
     },
     "pastureSpotAria": "{name}, your favourite"
+  },
+  "a11y": {
+    "skipToMain": "Skip to main content"
+  },
+  "streakCelebration": {
+    "headline": "{count, number}-day streak!",
+    "headlineYear": "One year.",
+    "ariaLabel": "{count, number}-day streak reached",
+    "sub365": "One full year of practice.",
+    "sub465": "Over a year and counting.",
+    "sub565": "Nearly nineteen months.",
+    "subLight": "Keep it up!",
+    "subStandard": "You are on a roll.",
+    "subMajor": "That is seriously impressive.",
+    "dismiss": "Dismiss"
   }
 }

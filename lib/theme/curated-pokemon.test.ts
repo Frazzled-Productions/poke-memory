@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { CURATED_POKEMON, BRAND_DEFAULT_COLORS } from "./curated-pokemon";
+import { passesPaletteChecks } from "./contrast";
 
 // ---------------------------------------------------------------------------
 // CURATED_POKEMON
@@ -95,5 +96,18 @@ describe("BRAND_DEFAULT_COLORS", () => {
 
   it("accent is the deeper red (#C2162A)", () => {
     expect(BRAND_DEFAULT_COLORS.accent).toBe("#C2162A");
+  });
+});
+
+describe("curated palette contrast", () => {
+  it.each(CURATED_POKEMON.map((p) => [p.name, p] as const))(
+    "%s passes the same palette checks as the generated palettes",
+    (_name, p) => {
+      expect(passesPaletteChecks(p.colors)).toBe(true);
+    },
+  );
+
+  it("the brand default passes the palette checks", () => {
+    expect(passesPaletteChecks(BRAND_DEFAULT_COLORS)).toBe(true);
   });
 });

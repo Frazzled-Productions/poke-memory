@@ -445,3 +445,52 @@ describe("FeedbackModal - locale coverage", () => {
     expect(screen.getByRole("note").textContent).toMatch(/個人情報/);
   });
 });
+
+describe("FeedbackModal - backdrop and mobile inputs", () => {
+  function open() {
+    const onClose = vi.fn();
+    renderWithIntl(<FeedbackModal open onClose={onClose} />);
+    const dialog = screen.getByRole("dialog");
+    vi.spyOn(dialog, "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      right: 200,
+      top: 100,
+      bottom: 200,
+    } as DOMRect);
+    return { onClose, dialog };
+  }
+  const outside = { clientX: 10, clientY: 10 };
+  const inside = { clientX: 150, clientY: 150 };
+
+  it("closes on a backdrop click", () => {
+    const { onClose, dialog } = open();
+    fireEvent.pointerDown(dialog, outside);
+    fireEvent.click(dialog, outside);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays open for clicks on the panel padding or its content", () => {
+    const { onClose, dialog } = open();
+    fireEvent.pointerDown(dialog, inside);
+    fireEvent.click(dialog, inside);
+    fireEvent.pointerDown(screen.getByRole("textbox"), outside);
+    fireEvent.click(screen.getByRole("textbox"), outside);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("stays open when a drag starts inside and ends on the backdrop", () => {
+    const { onClose, dialog } = open();
+    fireEvent.pointerDown(screen.getByRole("textbox"), inside);
+    fireEvent.click(dialog, outside);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("does not announce the counter on each keystroke and uses 16px fields", () => {
+    open();
+    expect(screen.getByText("0/2,000")).not.toHaveAttribute("aria-live");
+    expect(screen.getByRole("textbox").className).toContain("text-base");
+    for (const select of screen.getAllByRole("combobox")) {
+      expect(select.className).toContain("text-base");
+    }
+  });
+});

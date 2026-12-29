@@ -17,7 +17,7 @@ const NAV_LINKS_HREFS = [
 ] as const;
 
 const LINK_BASE =
-  "block rounded px-4 py-3 text-base font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 [@media(hover:hover)]:hover:bg-white/20";
+  "block rounded px-4 py-3 text-base font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-fg-on-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-theme-primary [@media(hover:hover)]:hover:bg-white/20";
 
 /** Hamburger icon - three horizontal bars. */
 function HamburgerIcon({ className }: { className?: string }) {
@@ -76,6 +76,7 @@ export function NavDrawer() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const { showPasture } = usePastureMasteryState();
+  const pastureActive = pathname.startsWith("/pasture");
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
@@ -189,7 +190,7 @@ export function NavDrawer() {
         aria-expanded={open}
         aria-controls="mobile-nav-drawer"
         onClick={() => setOpen((v) => !v)}
-        className="flex items-center justify-center rounded p-2 text-theme-fg-on-primary transition-colors [@media(hover:hover)]:hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 md:hidden"
+        className="flex h-11 w-11 items-center justify-center rounded text-theme-fg-on-primary transition-colors [@media(hover:hover)]:hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-fg-on-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-theme-primary md:hidden"
       >
         {open ? <CloseIcon /> : <HamburgerIcon />}
       </button>
@@ -217,7 +218,7 @@ export function NavDrawer() {
         // transition actually paint.
         {...(!open ? { inert: true } : {})}
         className={[
-          "fixed inset-y-0 right-0 z-40 flex w-72 max-w-[calc(100vw-3rem)] flex-col",
+          "fixed inset-y-0 right-0 z-40 flex w-72 max-w-[calc(100vw-3rem)] flex-col overflow-y-auto",
           "border-l border-theme-secondary bg-theme-primary shadow-xl",
           "md:hidden",
           open ? "translate-x-0" : "translate-x-full",
@@ -225,15 +226,15 @@ export function NavDrawer() {
         ].join(" ")}
       >
         {/* Drawer header */}
-        <div className="flex items-center justify-between border-b border-theme-secondary px-4 py-3">
-          <span className="text-sm font-semibold text-theme-fg-on-primary opacity-60">
+        <div className="flex items-center justify-between border-b border-theme-secondary px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))]">
+          <span className="text-sm font-semibold text-theme-fg-on-primary">
             {tNav("menuLabel")}
           </span>
           <button
             type="button"
             aria-label={tNav("closeMenu")}
             onClick={close}
-            className="flex items-center justify-center rounded p-2 text-theme-fg-on-primary transition-colors [@media(hover:hover)]:hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2"
+            className="flex h-11 w-11 items-center justify-center rounded text-theme-fg-on-primary transition-colors [@media(hover:hover)]:hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-fg-on-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-theme-primary"
           >
             <CloseIcon />
           </button>
@@ -256,7 +257,7 @@ export function NavDrawer() {
                       LINK_BASE,
                       isActive
                         ? "bg-theme-fg-on-primary text-theme-primary"
-                        : "text-theme-fg-on-primary opacity-75 [@media(hover:hover)]:hover:opacity-100",
+                        : "text-theme-fg-on-primary underline-offset-4 [@media(hover:hover)]:hover:underline",
                     ].join(" ")}
                   >
                     {tNav(key)}
@@ -269,12 +270,12 @@ export function NavDrawer() {
                 <Link
                   href="/pasture"
                   prefetch={false}
-                  aria-current={pathname === "/pasture" ? "page" : undefined}
+                  aria-current={pastureActive ? "page" : undefined}
                   className={[
                     LINK_BASE,
-                    pathname === "/pasture"
+                    pastureActive
                       ? "bg-theme-fg-on-primary text-theme-primary"
-                      : "text-theme-fg-on-primary opacity-75 hover:opacity-100",
+                      : "text-theme-fg-on-primary underline-offset-4 [@media(hover:hover)]:hover:underline",
                   ].join(" ")}
                 >
                   {tNav("pasture")}
@@ -285,7 +286,7 @@ export function NavDrawer() {
         </nav>
 
         {/* Secondary items at the bottom of the drawer */}
-        <div className="mt-auto flex flex-col gap-3 border-t border-theme-secondary p-4">
+        <div className="mt-auto flex flex-col gap-3 border-t border-theme-secondary px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))]">
           <WhatsNewIndicator />
           <AuthButton />
         </div>
@@ -307,7 +308,7 @@ export function NavDrawerFallback() {
       aria-label={tNav("openMenu")}
       aria-expanded={false}
       disabled
-      className="flex items-center justify-center rounded p-2 text-theme-fg-on-primary opacity-60 md:hidden"
+      className="flex h-11 w-11 items-center justify-center rounded text-theme-fg-on-primary opacity-60 md:hidden"
     >
       <svg
         aria-hidden="true"

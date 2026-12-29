@@ -12,6 +12,7 @@
 import { setRequestLocale, getMessages } from "next-intl/server";
 import { NextIntlClientProvider } from "next-intl";
 import { resolveLocale } from "@/i18n/request";
+import { HtmlLangSync } from "./HtmlLangSync";
 
 export async function LocaleProvider({
   children,
@@ -24,6 +25,7 @@ export async function LocaleProvider({
 
   return (
     <NextIntlClientProvider locale={locale} messages={messages}>
+      <HtmlLangSync />
       {children}
     </NextIntlClientProvider>
   );

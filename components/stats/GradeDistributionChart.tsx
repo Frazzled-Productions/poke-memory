@@ -9,6 +9,7 @@ import {
   YAxis,
 } from "recharts";
 import { useTranslations, useFormatter } from "next-intl";
+import { GRADE_CLASSES, GRADE_PALETTE } from "@/lib/theme/grade-palette";
 import type { GradeDistribution, GradeTrendPoint } from "@/lib/stats/grade-distribution";
 import { cardPanel, chartTickText, chartTooltipCard, mutedText, mutedTextXs, statValue, sectionHeadingSm } from "@/lib/utils/class-names";
 
@@ -17,10 +18,10 @@ import { cardPanel, chartTickText, chartTooltipCard, mutedText, mutedTextXs, sta
 // ---------------------------------------------------------------------------
 
 const GRADE_COLOURS = {
-  again: "#f43f5e", // rose-500
-  hard:  "#f59e0b", // amber-500
-  good:  "#3b82f6", // blue-500
-  easy:  "#10b981", // emerald-500
+  again: GRADE_PALETTE.again.fill,
+  hard: GRADE_PALETTE.hard.fill,
+  good: GRADE_PALETTE.good.fill,
+  easy: GRADE_PALETTE.easy.fill,
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -97,10 +98,10 @@ function OverallBar({ distribution }: { distribution: GradeDistribution }) {
   if (total === 0) return null;
 
   const segments = [
-    { key: "again" as const, label: tPractice("again"), count: again, color: "bg-rose-500" },
-    { key: "hard" as const,  label: tPractice("hard"),  count: hard,  color: "bg-amber-500" },
-    { key: "good" as const,  label: tPractice("good"),  count: good,  color: "bg-blue-500"  },
-    { key: "easy" as const,  label: tPractice("easy"),  count: easy,  color: "bg-emerald-500" },
+    { key: "again" as const, label: tPractice("again"), count: again, color: GRADE_CLASSES.again.dot },
+    { key: "hard" as const,  label: tPractice("hard"),  count: hard,  color: GRADE_CLASSES.hard.dot },
+    { key: "good" as const,  label: tPractice("good"),  count: good,  color: GRADE_CLASSES.good.dot },
+    { key: "easy" as const,  label: tPractice("easy"),  count: easy,  color: GRADE_CLASSES.easy.dot },
   ];
 
   return (

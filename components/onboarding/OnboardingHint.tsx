@@ -10,7 +10,6 @@ import {
   saveSettings,
   type OnboardingFlags,
 } from "@/lib/settings/persistence";
-import { sectionHeadingSm } from "@/lib/utils/class-names";
 
 type Tone = "hint" | "callout";
 
@@ -95,11 +94,11 @@ export function OnboardingHint({
   const padding = tone === "callout" ? "px-5 py-4" : "px-4 py-3";
   const titleClass =
     tone === "callout"
-      ? sectionHeadingSm
-      : "text-sm font-semibold text-foreground";
+      ? "text-base font-semibold text-surface-fg"
+      : "text-sm font-semibold text-zinc-900 dark:text-zinc-100";
   const bodyClass =
     tone === "callout"
-      ? "mt-1 text-sm text-zinc-600 dark:text-zinc-300"
+      ? "mt-1 text-sm text-surface-muted"
       : "mt-0.5 text-xs text-zinc-600 dark:text-zinc-400";
 
   return (
@@ -112,11 +111,16 @@ export function OnboardingHint({
         type="button"
         onClick={handleDismiss}
         aria-label={t("dismissHintAriaLabel")}
-        className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-200 hover:text-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+        className="group absolute right-0 top-0 inline-flex h-11 w-11 items-center justify-center rounded-lg focus-visible:outline-none"
       >
-        <span aria-hidden="true">×</span>
+        <span
+          aria-hidden="true"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition-colors group-hover:bg-zinc-200 group-hover:text-zinc-700 group-focus-visible:ring-2 group-focus-visible:ring-zinc-500 dark:text-zinc-400 dark:group-hover:bg-zinc-800 dark:group-hover:text-zinc-200"
+        >
+          ×
+        </span>
       </button>
-      <div className="pr-8">
+      <div className="pr-9">
         {title && <p className={titleClass}>{title}</p>}
         <div className={bodyClass}>{children}</div>
         {ctaOnClick && ctaLabel ? (

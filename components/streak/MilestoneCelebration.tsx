@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { useTranslations } from "next-intl";
 import { tierForMilestone, type MilestoneTier } from "@/lib/streak/milestones";
 import styles from "./MilestoneCelebration.module.css";
 
@@ -44,33 +45,21 @@ const MAJOR_COLORS = [
 
 const DISMISS_MS = 4500;
 
-// Sub-copy keyed by milestone value; falls back to the tier default.
-const MILESTONE_SUB: Partial<Record<number, string>> = {
-  365: "One full year of practice.",
-  465: "Over a year and counting.",
-  565: "Nearly nineteen months.",
+// Sub-copy keys by milestone value; falls back to the tier default.
+const MILESTONE_SUB_KEY: Partial<Record<number, "sub365" | "sub465" | "sub565">> = {
+  365: "sub365",
+  465: "sub465",
+  565: "sub565",
 };
 
-const TIER_SUB: Record<MilestoneTier, string> = {
-  light: "Keep it up!",
-  standard: "You are on a roll.",
-  major: "That is seriously impressive.",
-};
-
-// Headline copy - majors get a custom line; others use the numeric default.
-const MILESTONE_HEADLINE: Partial<Record<number, string>> = {
-  365: "One year.",
-};
-
-function headline(milestone: number): string {
-  return MILESTONE_HEADLINE[milestone] ?? `${milestone}-day streak!`;
-}
-
-function subCopy(milestone: number, tier: MilestoneTier): string {
-  return MILESTONE_SUB[milestone] ?? TIER_SUB[tier];
-}
+const TIER_SUB_KEY = {
+  light: "subLight",
+  standard: "subStandard",
+  major: "subMajor",
+} as const satisfies Record<MilestoneTier, string>;
 
 export function MilestoneCelebration({ milestone, onDismiss }: Props) {
+  const t = useTranslations("streakCelebration");
   const tier = tierForMilestone(milestone);
   const count = CONFETTI_COUNT[tier];
   const radius = BURST_RADIUS[tier];
@@ -81,13 +70,22 @@ export function MilestoneCelebration({ milestone, onDismiss }: Props) {
     return () => window.clearTimeout(id);
   }, [onDismiss]);
 
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      onDismiss();
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [onDismiss]);
+
   return (
     <div
       className={`${styles.overlay} ${styles[`overlay--${tier}`]}`}
       role="status"
       aria-live="polite"
-      aria-label={`${milestone}-day streak reached`}
-      onClick={onDismiss}
+      aria-label={t("ariaLabel", { count: milestone })}
     >
       {Array.from({ length: count }, (_, i) => {
         const angle = (i / count) * Math.PI * 2;
@@ -111,10 +109,21 @@ export function MilestoneCelebration({ milestone, onDismiss }: Props) {
           />
         );
       })}
-      <div className={`${styles.banner} ${styles[`banner--${tier}`]}`}>
-        <span className={styles.headline}>{headline(milestone)}</span>
-        <span className={styles.sub}>{subCopy(milestone, tier)}</span>
-      </div>
+      <button
+        type="button"
+        onClick={onDismiss}
+        className={`${styles.banner} ${styles[`banner--${tier}`]}`}
+      >
+        <span className={styles.headline}>
+          {milestone === 365
+            ? t("headlineYear")
+            : t("headline", { count: milestone })}
+        </span>
+        <span className={styles.sub}>
+          {t(MILESTONE_SUB_KEY[milestone] ?? TIER_SUB_KEY[tier])}
+        </span>
+        <span className="sr-only">{t("dismiss")}</span>
+      </button>
     </div>
   );
 }

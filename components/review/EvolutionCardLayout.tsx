@@ -7,18 +7,23 @@ import { DirectionBadge } from "@/components/review/DirectionBadge";
 import { NameTtsButton } from "@/components/pokedex/NameTtsButton";
 import type { CardDirection } from "@/components/review/DirectionBadge";
 import { useLocalePokemonName } from "@/lib/i18n/useLocalePokemonName";
-import { sectionLabelSubtle, sectionHeadingSm } from "@/lib/utils/class-names";
+import { usePokemonLocaleContext } from "@/lib/i18n/PokemonLocaleContext";
+import {
+  CARD_FACT_LABEL,
+  CardSpotlight,
+  FLASHCARD_SHELL,
+} from "@/components/review/ReviewCardLayout";
 import { PRACTICE_SPRITE_SIZE } from "@/lib/sprites/sizes";
 
 // Intrinsic size is PRACTICE_SPRITE_SIZE so the loader serves the right WebP
 // variant; explicit square dimensions match PLACEHOLDER_CLASS so neither side
 // shifts before decode or on reveal (#1839 followup).
 export const SPRITE_CLASS =
-  "aspect-square h-24 w-24 max-h-24 object-contain sm:h-48 sm:w-48 sm:max-h-48";
+  "aspect-square h-24 w-24 max-h-24 object-contain md:h-48 md:w-48 md:max-h-48";
 export const ARROW_CLASS =
-  "text-2xl font-semibold text-zinc-400 dark:text-zinc-500 sm:text-5xl";
+  "text-2xl font-semibold text-zinc-400 dark:text-zinc-500 md:text-5xl";
 export const PLACEHOLDER_CLASS =
-  "flex h-24 w-24 items-center justify-center rounded-2xl border-2 border-dashed border-zinc-300 text-2xl font-semibold text-zinc-400 sm:h-48 sm:w-48 sm:text-5xl dark:border-zinc-700 dark:text-zinc-600";
+  "flex h-24 w-24 items-center justify-center rounded-2xl border-2 border-dashed border-zinc-300 text-2xl font-semibold text-zinc-400 md:h-48 md:w-48 md:text-5xl dark:border-zinc-700 dark:text-zinc-600";
 
 type Props = {
   /** Badge direction - determines which `DirectionBadge` label is shown. */
@@ -89,11 +94,12 @@ export function EvolutionCardLayout({
   // Resolve locale-aware names at render time so locale changes take effect
   // immediately without a session rebuild. The English name is always used as
   // a synchronous fallback.
-  const { name: resolvedPreEvoName } = useLocalePokemonName(
+  const { locale } = usePokemonLocaleContext();
+  const { name: resolvedPreEvoName, transliteration: preTransliteration } = useLocalePokemonName(
     preEvoId ?? undefined,
     preEvoName,
   );
-  const { name: resolvedPostEvoName } = useLocalePokemonName(
+  const { name: resolvedPostEvoName, transliteration: postTransliteration } = useLocalePokemonName(
     postEvoId ?? undefined,
     postEvoName,
   );
@@ -106,6 +112,12 @@ export function EvolutionCardLayout({
       : answerId != null && answerId === postEvoId
         ? resolvedPostEvoName
         : answerName;
+  const answerTransliteration =
+    answerId != null && answerId === preEvoId
+      ? preTransliteration
+      : answerId != null && answerId === postEvoId
+        ? postTransliteration
+        : null;
 
   // The always-visible sprite gets `preload` for LCP; the hidden/revealed
   // sprite does not - preserving the original per-card behaviour.
@@ -138,51 +150,65 @@ export function EvolutionCardLayout({
   );
 
   return (
-    <div className="flex flex-col items-center gap-2 sm:gap-4">
+    <div className={`flex flex-col items-center gap-2 md:gap-4 ${FLASHCARD_SHELL}`}>
       <DirectionBadge direction={direction} />
-      <p className={`${sectionHeadingSm} sm:text-lg`}>
+      <p className="text-base font-semibold text-surface-fg sm:text-lg">
         {prompt}
       </p>
       {note}
-      <div
-        className="flex items-center justify-center gap-3 sm:gap-6"
-        aria-live="polite"
-        aria-atomic="true"
-      >
-        {/* Left side: hidden when hiddenSide === "pre" and not yet revealed */}
-        {hiddenSide === "pre" ? (revealed ? preEvoImg : placeholder) : preEvoImg}
-        <span aria-hidden="true" className={ARROW_CLASS}>
-          →
-        </span>
-        {/* Right side: hidden when hiddenSide === "post" and not yet revealed */}
-        {hiddenSide === "post" ? (revealed ? postEvoImg : placeholder) : postEvoImg}
-      </div>
+      <CardSpotlight>
+        <div
+          className="flex items-center justify-center gap-3 sm:gap-6"
+        >
+          {/* Left side: hidden when hiddenSide === "pre" and not yet revealed */}
+          {hiddenSide === "pre" ? (revealed ? preEvoImg : placeholder) : preEvoImg}
+          <span aria-hidden="true" className={ARROW_CLASS}>
+            →
+          </span>
+          {/* Right side: hidden when hiddenSide === "post" and not yet revealed */}
+          {hiddenSide === "post" ? (revealed ? postEvoImg : placeholder) : postEvoImg}
+        </div>
+      </CardSpotlight>
       {/*
         Reserve the revealed-state height (name row + fact, ~7rem worst case)
         in the unrevealed state too, so the card's bounding box is constant
         across reveal. Lets the parent region keep the card centred without
         the sprite drifting upward when Reveal grows the answer area (#1104).
       */}
-      <div className="min-h-[7rem] flex flex-col items-center justify-center">
+      <div
+        className="min-h-[7rem] flex flex-col items-center justify-center"
+        aria-live="polite"
+        aria-atomic="true"
+      >
         {revealed ? (
-          <>
+          <div className="flex w-full flex-col items-center motion-safe:animate-card-rise">
             <div className="flex items-center gap-2">
-              <span className="text-2xl font-semibold tracking-wide capitalize text-foreground sm:text-3xl">
-                {resolvedAnswerName}
-              </span>
+              <div className="flex flex-col items-center">
+                <span
+                  lang={answerTransliteration ? locale : undefined}
+                  className="text-2xl font-semibold tracking-wide capitalize text-surface-fg sm:text-3xl"
+                >
+                  {resolvedAnswerName}
+                </span>
+                {answerTransliteration && (
+                  <span lang={`${locale.split("-")[0]}-Latn`} className="text-sm text-surface-muted">
+                    {answerTransliteration}
+                  </span>
+                )}
+              </div>
               <NameTtsButton name={resolvedAnswerName} id={answerId} size="reveal" />
             </div>
             {fact && (
-              <div className="w-full mt-1 text-center sm:mt-2">
-                <span className={sectionLabelSubtle}>
+              <div className="w-full mt-1 text-center md:mt-2">
+                <span className={CARD_FACT_LABEL}>
                   {fact.label}
                 </span>
-                <p className="mt-0.5 text-sm text-zinc-600 dark:text-zinc-300 max-w-xs mx-auto">
+                <p className="mt-0.5 text-sm text-surface-muted max-w-xs mx-auto">
                   {fact.value}
                 </p>
               </div>
             )}
-          </>
+          </div>
         ) : (
           <p
             className="text-3xl font-semibold tracking-wide text-zinc-300 dark:text-zinc-600 select-none"

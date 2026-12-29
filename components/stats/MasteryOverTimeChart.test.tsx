@@ -65,10 +65,10 @@ describe("MasteryOverTimeChart", () => {
     // Recharts mock renders the axes with the className prop from the component.
     const xAxis = screen.getByTestId("x-axis");
     const yAxis = screen.getByTestId("y-axis");
-    // The component passes chartTickText ("text-zinc-400 dark:text-zinc-500")
+    // The component passes chartTickText ("text-zinc-500 dark:text-zinc-400")
     // to both axes - verify the prop reaches the DOM stub.
-    expect(xAxis.className).toContain("text-zinc-400");
-    expect(yAxis.className).toContain("text-zinc-400");
+    expect(xAxis.className).toContain("text-zinc-500");
+    expect(yAxis.className).toContain("text-zinc-500");
   });
 
   it("renders the AreaChart stub when series has multiple points", () => {

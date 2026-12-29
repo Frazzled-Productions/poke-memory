@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, act } from "@testing-library/react";
+import { screen, act, fireEvent } from "@testing-library/react";
+import {
+  renderWithIntl as render,
+  renderJa,
+  renderZhHans,
+  renderZhHant,
+} from "@/components/test-utils/renderWithIntl";
 import { MilestoneCelebration } from "./MilestoneCelebration";
 
 beforeEach(() => {
@@ -125,5 +131,40 @@ describe("MilestoneCelebration - timing", () => {
       vi.advanceTimersByTime(4000);
     });
     expect(onDismiss).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Dismissal and locales
+// ---------------------------------------------------------------------------
+
+describe("MilestoneCelebration - dismissal", () => {
+  it("dismisses once from a focusable button", () => {
+    const onDismiss = vi.fn();
+    render(<MilestoneCelebration milestone={30} onDismiss={onDismiss} />);
+    const button = screen.getByRole("button", { name: /30-day streak!.*Dismiss/ });
+    button.focus();
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("dismisses on Escape and ignores other keys", () => {
+    const onDismiss = vi.fn();
+    render(<MilestoneCelebration milestone={30} onDismiss={onDismiss} />);
+    fireEvent.keyDown(document, { key: "a" });
+    expect(onDismiss).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["ja", renderJa, "30日連続を達成", "30日連続！"],
+    ["zh-Hans", renderZhHans, "达成连续30天", "连续30天！"],
+    ["zh-Hant", renderZhHant, "達成連續30天", "連續30天！"],
+  ])("renders localised copy in %s", (_locale, renderLocale, label, headline) => {
+    renderLocale(<MilestoneCelebration milestone={30} onDismiss={() => {}} />);
+    expect(screen.getByRole("status", { name: label })).toBeInTheDocument();
+    expect(screen.getByText(headline)).toBeInTheDocument();
   });
 });

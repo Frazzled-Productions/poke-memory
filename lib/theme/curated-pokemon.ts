@@ -11,6 +11,11 @@ export type CuratedPokemon = {
   colors: ThemeColors;
 };
 
+// Every curated primary passes the same `passesPaletteChecks` gate as the
+// 1,025 generated palettes (lib/theme/contrast.ts): fgOnPrimary >= 4.5:1 on
+// the primary, and the primary >= 3:1 against both page backgrounds, so a
+// mascot-coloured nav bar never dissolves into the canvas (Umbreon was
+// 1.11:1 on the dark body, Pikachu 2.14:1 on the light one).
 export const CURATED_POKEMON: readonly CuratedPokemon[] = [
   {
     id: 6,
@@ -26,7 +31,7 @@ export const CURATED_POKEMON: readonly CuratedPokemon[] = [
     id: 25,
     name: "Pikachu",
     colors: {
-      primary: "#D4A800",
+      primary: "#B08A00",
       secondary: "#FFE066",
       accent: "#E25C4C", // red cheeks
       fgOnPrimary: "#1A1200",
@@ -36,7 +41,7 @@ export const CURATED_POKEMON: readonly CuratedPokemon[] = [
     id: 94,
     name: "Gengar",
     colors: {
-      primary: "#5A3E78",
+      primary: "#715790",
       secondary: "#8B6EAE",
       accent: "#E23B3B", // red eyes
       fgOnPrimary: "#FFFFFF",
@@ -66,7 +71,7 @@ export const CURATED_POKEMON: readonly CuratedPokemon[] = [
     id: 150,
     name: "Mewtwo",
     colors: {
-      primary: "#6848A8",
+      primary: "#6F50AC",
       secondary: "#A882D8",
       accent: "#4A2E7A", // deep-purple tail
       fgOnPrimary: "#FFFFFF",
@@ -76,7 +81,7 @@ export const CURATED_POKEMON: readonly CuratedPokemon[] = [
     id: 197,
     name: "Umbreon",
     colors: {
-      primary: "#1A1A2E",
+      primary: "#5E5E96",
       secondary: "#2D2D4F",
       accent: "#FFD700",
       fgOnPrimary: "#FFFFFF",
@@ -86,7 +91,7 @@ export const CURATED_POKEMON: readonly CuratedPokemon[] = [
     id: 282,
     name: "Gardevoir",
     colors: {
-      primary: "#3FA98C", // green hair/arms
+      primary: "#3BA085", // green hair/arms
       secondary: "#7FCBB5",
       accent: "#E0556B", // red chest fin
       // White body fails AA on this teal-green primary (2.9:1); dark fg needed.
@@ -97,7 +102,7 @@ export const CURATED_POKEMON: readonly CuratedPokemon[] = [
     id: 445,
     name: "Garchomp",
     colors: {
-      primary: "#425E8C",
+      primary: "#47628F",
       secondary: "#6888B8",
       accent: "#D8443C", // belly red
       fgOnPrimary: "#FFFFFF",
@@ -107,7 +112,7 @@ export const CURATED_POKEMON: readonly CuratedPokemon[] = [
     id: 448,
     name: "Lucario",
     colors: {
-      primary: "#1E4A8C",
+      primary: "#3D649E",
       secondary: "#4A7ABD",
       accent: "#E6D6B0", // cream chest
       fgOnPrimary: "#FFFFFF",

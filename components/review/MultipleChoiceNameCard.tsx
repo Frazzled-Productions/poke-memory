@@ -4,6 +4,14 @@ import React, { useRef, useState } from "react";
 import Image from "next/image";
 import { useTranslations } from "next-intl";
 import { DirectionBadge } from "@/components/review/DirectionBadge";
+import {
+  CardSpotlight,
+  FLASHCARD_SHELL,
+  PROMPT_SPRITE_CLASS,
+  handleCardKey,
+  useCardShortcuts,
+  useFeedbackHold,
+} from "@/components/review/ReviewCardLayout";
 import { PRACTICE_SPRITE_SIZE } from "@/lib/sprites/sizes";
 import type { Grade } from "@/lib/review/session";
 import type { SeedPokemon } from "@/lib/pokemon/seed";
@@ -124,6 +132,7 @@ export function MultipleChoiceNameCard({
   const [chosenIndex, setChosenIndex] = useState<number | null>(null);
   // Tracks whether onGrade has already been called so we never double-fire.
   const gradedRef = useRef(false);
+  const hold = useFeedbackHold(FEEDBACK_HOLD_MS);
 
   // Resolve the locale-aware name for the "Not quite" feedback reveal.
   // The `id` prop is the species ID for name cards (#1260 followup).
@@ -139,37 +148,41 @@ export function MultipleChoiceNameCard({
     gradedRef.current = true;
     // Hold feedback visible before notifying the parent, matching the pattern
     // in TypedEntryNameCard so the parent's advance races the render commit.
-    setTimeout(() => {
-      onGrade(grade);
-    }, FEEDBACK_HOLD_MS);
+    // A tap or Enter skips the rest of the hold.
+    hold.start(() => onGrade(grade));
   }
 
   const submitted = chosenIndex !== null;
   const chosenOption = submitted ? options[chosenIndex] : null;
   const isCorrect = chosenOption?.isCorrect ?? false;
 
-  // Feedback copy for screen-reader announcement.
-  const feedbackText = submitted
-    ? isCorrect
-      ? "Correct!"
-      : `Not quite. ${localeCanonicalName}`
-    : "";
+  useCardShortcuts((e) =>
+    handleCardKey(e, {
+      onDigit: (index) => {
+        const option = options[index];
+        if (option) handleChoice(index, option.isCorrect);
+      },
+      onEnter: hold.flush,
+    }),
+  );
 
   return (
-    <div className="flex flex-col items-center gap-1 sm:gap-4">
+    <div
+      className={`flex flex-col items-center gap-1 md:gap-4 ${FLASHCARD_SHELL}`}
+      // Attached only once submitted, so the choosing click cannot skip the hold.
+      onClick={submitted ? hold.flush : undefined}
+    >
       <DirectionBadge direction="name" />
-      <Image
-        src={spriteUrl}
-        alt={
-          id !== undefined && id !== null
-            ? `Sprite for Pokémon #${id}`
-            : "A Pokémon sprite, choose the name below"
-        }
-        width={PRACTICE_SPRITE_SIZE}
-        height={PRACTICE_SPRITE_SIZE}
-        preload
-        className="aspect-square h-36 w-36 max-h-36 object-contain sm:h-80 sm:w-80 sm:max-h-80"
-      />
+      <CardSpotlight>
+        <Image
+          src={spriteUrl}
+          alt={t("multipleChoice.spriteAlt")}
+          width={PRACTICE_SPRITE_SIZE}
+          height={PRACTICE_SPRITE_SIZE}
+          preload
+          className={PROMPT_SPRITE_CLASS}
+        />
+      </CardSpotlight>
 
       {/*
         Always-present aria-live region. Empty pre-choice; populated with
@@ -179,18 +192,20 @@ export function MultipleChoiceNameCard({
       <div aria-live="polite" role="status" aria-atomic="true">
         {submitted && (
           <p
-            className={`text-base font-semibold text-center ${
+            className={`text-base font-semibold text-center motion-safe:animate-card-rise ${
               isCorrect
-                ? "text-emerald-600 dark:text-emerald-400"
-                : "text-red-600 dark:text-red-400"
+                ? "text-emerald-800 dark:text-emerald-300"
+                : "text-red-800 dark:text-red-300"
             }`}
           >
-            {isCorrect ? "Correct!" : `Not quite. ${localeCanonicalName}`}
+            {isCorrect
+              ? t("typedEntry.correct")
+              : t("multipleChoice.notQuite", { name: localeCanonicalName })}
           </p>
         )}
         {/* Visually hidden fallback text for environments that ignore the above */}
         {!submitted && (
-          <span className="sr-only">Choose the correct name for this Pokémon.</span>
+          <span className="sr-only">{t("multipleChoice.instruction")}</span>
         )}
       </div>
 
@@ -217,9 +232,6 @@ export function MultipleChoiceNameCard({
           />
         ))}
       </div>
-
-      {/* Screen-reader-only summary consumed after the aria-live announces */}
-      <span className="sr-only" aria-live="off">{feedbackText}</span>
     </div>
   );
 }

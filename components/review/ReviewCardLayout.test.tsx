@@ -77,3 +77,10 @@ describe("ReviewCardLayout - out-of-scope hint", () => {
     expect(screen.getByText("進行中のカードを仕上げています")).toBeInTheDocument();
   });
 });
+
+describe("UndoButton hit target", () => {
+  it("is at least 44px in both directions", () => {
+    renderWithIntl(<UndoButton onClick={vi.fn()} />);
+    expect(screen.getByRole("button")).toHaveClass("min-h-11", "min-w-11");
+  });
+});

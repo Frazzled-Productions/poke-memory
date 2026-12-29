@@ -55,8 +55,8 @@ describe("FilterChip", () => {
       </FilterChip>,
     );
     const btn = screen.getByRole("button", { name: "Grass" });
-    expect(btn.className).toContain("bg-zinc-100");
-    expect(btn.className).toContain("text-zinc-700");
+    expect(btn.firstElementChild?.className).toContain("bg-zinc-100");
+    expect(btn.firstElementChild?.className).toContain("text-zinc-700");
   });
 
   // -------------------------------------------------------------------------
@@ -82,8 +82,8 @@ describe("FilterChip", () => {
       </FilterChip>,
     );
     const btn = screen.getByRole("button", { name: "Ice" });
-    expect(btn.className).toContain("bg-zinc-800");
-    expect(btn.className).toContain("text-white");
+    expect(btn.firstElementChild?.className).toContain("bg-zinc-800");
+    expect(btn.firstElementChild?.className).toContain("text-white");
   });
 
   it("applies custom activeClassName instead of default zinc when active=true", () => {
@@ -93,8 +93,8 @@ describe("FilterChip", () => {
       </FilterChip>,
     );
     const btn = screen.getByRole("button", { name: "Fire" });
-    expect(btn.className).toContain("bg-red-500");
-    expect(btn.className).not.toContain("bg-zinc-800");
+    expect(btn.firstElementChild?.className).toContain("bg-red-500");
+    expect(btn.firstElementChild?.className).not.toContain("bg-zinc-800");
   });
 
   it("does not apply activeClassName when active=false", () => {
@@ -104,8 +104,8 @@ describe("FilterChip", () => {
       </FilterChip>,
     );
     const btn = screen.getByRole("button", { name: "Fire" });
-    expect(btn.className).not.toContain("bg-red-500");
-    expect(btn.className).toContain("bg-zinc-100");
+    expect(btn.firstElementChild?.className).not.toContain("bg-red-500");
+    expect(btn.firstElementChild?.className).toContain("bg-zinc-100");
   });
 
   // -------------------------------------------------------------------------
@@ -119,8 +119,8 @@ describe("FilterChip", () => {
       </FilterChip>,
     );
     const btn = screen.getByRole("button", { name: "Normal" });
-    expect(btn.className).toContain("focus-visible:ring-2");
-    expect(btn.className).toContain("focus-visible:ring-[var(--theme-accent)]");
+    expect(btn.firstElementChild?.className).toContain("group-focus-visible:ring-2");
+    expect(btn.firstElementChild?.className).toContain("group-focus-visible:ring-[var(--theme-accent)]");
   });
 
   // -------------------------------------------------------------------------
@@ -181,8 +181,8 @@ describe("FilterChip", () => {
       </FilterChip>,
     );
     const btn = screen.getByRole("button", { name: "Fairy" });
-    expect(btn.className).toContain("px-3");
-    expect(btn.className).toContain("py-0.5");
+    expect(btn.firstElementChild?.className).toContain("px-3");
+    expect(btn.firstElementChild?.className).toContain("py-0.5");
   });
 
   it("uses the provided padding prop", () => {
@@ -192,7 +192,30 @@ describe("FilterChip", () => {
       </FilterChip>,
     );
     const btn = screen.getByRole("button", { name: "Electric" });
-    expect(btn.className).toContain("px-2.5");
-    expect(btn.className).not.toContain("px-3");
+    expect(btn.firstElementChild?.className).toContain("px-2.5");
+    expect(btn.firstElementChild?.className).not.toContain("px-3");
+  });
+
+  it("gives the button a 44px hit box that relaxes on fine pointers", () => {
+    render(
+      <FilterChip active={false} onClick={noop}>
+        Bug
+      </FilterChip>,
+    );
+    const btn = screen.getByRole("button", { name: "Bug" });
+    expect(btn.className).toContain("min-h-11");
+    expect(btn.className).toContain("min-w-11");
+    expect(btn.className).toContain("[@media(pointer:fine)]:min-h-0");
+  });
+
+  it("marks a disabled chip as not allowed on the hit box", () => {
+    render(
+      <FilterChip active={false} onClick={noop} disabled>
+        Ice
+      </FilterChip>,
+    );
+    expect(screen.getByRole("button", { name: "Ice" }).className).toContain(
+      "cursor-not-allowed",
+    );
   });
 });

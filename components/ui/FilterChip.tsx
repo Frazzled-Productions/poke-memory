@@ -63,9 +63,15 @@ type FilterChipProps = {
 // Constants
 // ---------------------------------------------------------------------------
 
-/** Structural classes that are always present, independent of state. */
+/**
+ * The button is the hit box: at least 44x44 for touch, shrinking to the pill on
+ * fine pointers so desktop density is unchanged.
+ */
+const HIT_AREA =
+  "group inline-flex min-h-11 min-w-11 items-center justify-center rounded-full focus-visible:outline-none [@media(pointer:fine)]:min-h-0 [@media(pointer:fine)]:min-w-0";
+/** Structural classes of the visible pill, independent of state. */
 const BASE =
-  "rounded-full text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-1";
+  "rounded-full text-xs font-semibold transition-colors group-focus-visible:ring-2 group-focus-visible:ring-[var(--theme-accent)] group-focus-visible:ring-offset-1";
 /** Inactive state - muted zinc tone. */
 const INACTIVE = "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300";
 /** Default active state - inverted zinc (dark background). */
@@ -97,11 +103,17 @@ export function FilterChip({
       aria-label={ariaLabel}
       disabled={disabled}
       title={title}
-      className={[BASE, padding, stateClasses, className]
+      className={[HIT_AREA, disabled ? "cursor-not-allowed" : undefined]
         .filter(Boolean)
         .join(" ")}
     >
-      {children}
+      <span
+        className={[BASE, padding, stateClasses, className]
+          .filter(Boolean)
+          .join(" ")}
+      >
+        {children}
+      </span>
     </button>
   );
 }

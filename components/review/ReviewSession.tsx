@@ -1726,6 +1726,14 @@ export function ReviewSession() {
       return false;
     }
 
+    function isActivatableFocused(): boolean {
+      const el = document.activeElement;
+      if (!el || el === document.body) return false;
+      return (
+        el.closest('a[href], button, summary, [role="button"], [role="link"]') !== null
+      );
+    }
+
     function onKey(e: KeyboardEvent) {
       // Never fire while a text field is focused (superuser chord, sign-in
       // fields, search boxes, etc.).
@@ -1751,7 +1759,15 @@ export function ReviewSession() {
       }
 
       // Space / Enter → reveal the current card (only when not yet revealed).
-      if ((e.key === " " || e.key === "Enter") && !revealed && !revealing) {
+      // A focused link or button keeps its own activation: Enter on the skip
+      // link must follow it, not spoil the card (the Reveal button itself
+      // still reveals through its native click).
+      if (
+        (e.key === " " || e.key === "Enter") &&
+        !revealed &&
+        !revealing &&
+        !isActivatableFocused()
+      ) {
         // Prevent the default scroll-on-space behaviour.
         e.preventDefault();
         void handleRevealRef.current();

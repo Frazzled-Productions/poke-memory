@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { Suspense } from "react";
 import { splashStartupImages } from "@/lib/pwa/splashDevices";
 import { LocaleProvider } from "@/components/i18n/LocaleProvider";
+import { SkipLink } from "@/components/a11y/SkipLink";
 import { PokemonLocaleProvider } from "@/lib/i18n/PokemonLocaleContext";
 import { SeedProvider } from "@/lib/pokemon/SeedContext";
 import "./globals.css";
@@ -71,11 +72,13 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#fafafa" },
-    { media: "(prefers-color-scheme: dark)", color: "#0a0a0a" },
+    // Matches the dark --background in app/globals.css.
+    { media: "(prefers-color-scheme: dark)", color: "#111113" },
   ],
   colorScheme: "light dark",
-  maximumScale: 1,
-  userScalable: false,
+  // No maximumScale / userScalable: pinch-to-zoom stays available (WCAG 1.4.4).
+  // iOS focus auto-zoom is avoided instead by 16px (text-base) form controls
+  // on mobile.
   // Required for env(safe-area-inset-*) to resolve to non-zero values on iOS.
   // Without this, safe-area insets in BottomTabBar and MobileNavPaddingWrapper
   // collapse to zero, and the status-bar overlay set by black-translucent has
@@ -97,10 +100,9 @@ export default function RootLayout({
   // statically-generated routes (e.g. /pokedex/[id]) can prerender without
   // hitting "Uncached data accessed outside of <Suspense>" (#1260).
   //
-  // We default lang="en" on the <html> element here. The actual locale is
-  // available to Server Components via setRequestLocale() inside LocaleProvider,
-  // and to Client Components via NextIntlClientProvider. The lang attribute is
-  // an accessibility hint only - it does not need to be dynamic at the shell level.
+  // We default lang="en" on the <html> element here so the shell stays static.
+  // HtmlLangSync (rendered by LocaleProvider) then writes the active locale onto
+  // <html lang> so screen readers and CJK glyph selection follow the locale.
 
   return (
     <html
@@ -178,6 +180,9 @@ export default function RootLayout({
               listeners, costing O(N) subscriptions for N cards on screen and
               pushing practice-page hydration past the WebKit CI timeout.
             */}
+            {/* Skip link: first focusable element, visible only on keyboard
+                focus. Inside LocaleProvider so its label is localised. */}
+            <SkipLink />
             <PokemonLocaleProvider>
             {/*
               SeedProvider kicks off the async fetch of generated-core.json and

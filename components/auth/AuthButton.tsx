@@ -6,8 +6,11 @@ import { useAuth } from "@/lib/auth/AuthContext";
 import { signOut } from "@/lib/auth/actions";
 import { SignInSheet } from "@/components/auth/SignInSheet";
 
+// Every placement (desktop nav, mobile nav slot, nav drawer) sits on the
+// mascot-coloured bar, so the label uses the bar's own foreground: zinc-600 on
+// the brand red was 1.9:1 and near-invisible.
 const TRIGGER_CLASS =
-  "rounded px-3 py-1.5 text-sm font-medium text-zinc-600 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 disabled:opacity-50 dark:text-zinc-400 dark:hover:text-foreground";
+  "rounded px-3 py-1.5 text-sm font-semibold text-theme-fg-on-primary underline-offset-4 transition-colors [@media(hover:hover)]:hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-fg-on-primary)] disabled:opacity-50";
 
 export function AuthButton() {
   const t = useTranslations("auth");

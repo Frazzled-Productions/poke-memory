@@ -17,7 +17,7 @@ export async function Nav() {
         <Link
           href="/"
           prefetch={false}
-          className="flex min-h-8 items-center gap-2 text-sm font-bold tracking-tight text-theme-fg-on-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 rounded"
+          className="flex min-h-8 items-center gap-2 text-sm font-bold tracking-tight text-theme-fg-on-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-fg-on-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-theme-primary rounded"
           data-superuser-tap="true"
         >
           <span aria-hidden="true">

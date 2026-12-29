@@ -2,9 +2,8 @@
 // lib/i18n/useLocalePokemonName.ts
 // Hook for resolving a Pokémon's locale-appropriate display name (#1260).
 //
-// Returns the English name immediately (synchronously from props), then
-// replaces it with the locale-appropriate name once the locale-names sidecar
-// has loaded. Falls back to the English name if the sidecar is unavailable.
+// Reads the sidecar cache during render, so a warm cache gives the locale name
+// on the first frame. A cold cache shows English until the sidecar loads. Falls back to the English name if the sidecar is unavailable.
 //
 // The Pokémon-name locale is independent of the app UI locale (#1260 follow-up).
 // It is read from `UserSettings.pokemonNameLocale` (localStorage) via
@@ -12,7 +11,7 @@
 // means all N call sites on a page share one subscription instead of N - the
 // structural fix for the hydration timeout on WebKit CI (#1329).
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useReducer } from "react";
 import { loadLocaleNames, getLocaleName, getTransliteration } from "@/lib/pokemon/localeNames";
 import { DEFAULT_LOCALE } from "@/i18n/locales";
 import { usePokemonLocaleContext } from "@/lib/i18n/PokemonLocaleContext";
@@ -42,8 +41,8 @@ export type LocalePokemonName = {
  * @param speciesId  PokéAPI species ID (matches SeedPokemon.speciesId).
  * @param englishName  The English name - used immediately and as a fallback.
  *
- * Returns synchronously on first render (English name, no transliteration),
- * then updates once the locale-names sidecar resolves.
+ * With a warm sidecar cache the first render is already localised; otherwise it
+ * is the English name, updated once the sidecar resolves.
  */
 export function useLocalePokemonName(
   speciesId: number | undefined,
@@ -52,32 +51,27 @@ export function useLocalePokemonName(
   // O(1) context read - the subscription is owned by PokemonLocaleProvider.
   const { locale } = usePokemonLocaleContext();
 
-  const [localeName, setLocaleName] = useState<LocalePokemonName>({
-    name: englishName,
-    transliteration: null,
-  });
+  // Derived during render (not held in state) so a warm cache never flashes
+  // English, and a reused card never flashes the previous species' name.
+  const needsLookup = Boolean(speciesId) && locale !== DEFAULT_LOCALE;
+  const found = needsLookup ? getLocaleName(speciesId as number, locale) : undefined;
+  const transliteration =
+    found !== undefined
+      ? (getTransliteration(speciesId as number, locale as TransliterationLocale) ?? null)
+      : null;
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
 
   useEffect(() => {
-    if (!speciesId || locale === DEFAULT_LOCALE) {
-      setLocaleName({ name: englishName, transliteration: null });
-      return;
-    }
-
+    if (!needsLookup || found !== undefined) return;
     let cancelled = false;
     void loadLocaleNames().then(() => {
-      if (cancelled) return;
-      const name = getLocaleName(speciesId, locale) ?? englishName;
-      const transliteration =
-        locale !== "en"
-          ? (getTransliteration(speciesId, locale as TransliterationLocale) ?? null)
-          : null;
-      setLocaleName({ name, transliteration });
+      if (!cancelled) rerender();
     });
-
     return () => {
       cancelled = true;
     };
-  }, [speciesId, englishName, locale]);
+  }, [needsLookup, found, speciesId, locale]);
 
-  return localeName;
+  const name = found ?? englishName;
+  return useMemo(() => ({ name, transliteration }), [name, transliteration]);
 }
