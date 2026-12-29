@@ -69,3 +69,29 @@ export function snapToGeneratedWidth(requested: number): number {
   // requested > largest available - cap at the maximum.
   return GENERATED_SPRITE_WIDTHS[GENERATED_SPRITE_WIDTHS.length - 1]!;
 }
+
+/**
+ * Resolve the effective pre-generated WebP width that `next/image` (without
+ * `sizes`) selects as `img.currentSrc` for a given CSS render width and device
+ * pixel ratio.
+ *
+ * Next.js `getWidths` emits `1x` at `width` and `2x` at `width * 2` (capped at
+ * 2x even on 3x screens), each snapped through `GENERATED_SPRITE_WIDTHS`.
+ * Mirroring that calculation keeps decode-ahead and boot sprite preloads on
+ * the exact same WebP variant `next/image` renders (e.g. `150.webp` on 1x,
+ * `320.webp` on 2x/3x Retina for `PICKER_SPRITE_SIZE`).
+ */
+export function resolveResponsiveSpriteWidth(
+  width: number,
+  dpr?: number,
+): number {
+  const resolvedDpr =
+    dpr ??
+    (typeof window !== "undefined" &&
+    typeof window.devicePixelRatio === "number" &&
+    Number.isFinite(window.devicePixelRatio)
+      ? window.devicePixelRatio
+      : 1);
+  const multiplier = resolvedDpr > 1 ? 2 : 1;
+  return snapToGeneratedWidth(width * multiplier);
+}

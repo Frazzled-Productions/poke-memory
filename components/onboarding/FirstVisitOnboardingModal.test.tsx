@@ -23,9 +23,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { FirstVisitOnboardingModal } from "@/components/onboarding/FirstVisitOnboardingModal";
 import { saveSettings, loadSettings, DEFAULT_ONBOARDING } from "@/lib/settings/persistence";
 
-// AuthContext is consumed by FirstVisitOnboardingModal. Provide a minimal stub.
+// AuthContext is consumed by FirstVisitOnboardingModal. Provide a controllable stub.
+const mockUseAuth = vi.fn(() => ({ user: null as unknown, loading: false }));
 vi.mock("@/lib/auth/AuthContext", () => ({
-  useAuth: () => ({ user: null, loading: false }),
+  useAuth: () => mockUseAuth(),
 }));
 
 // useAppLocale is consumed by MachineTranslationBanner inside the modal.
@@ -66,8 +67,9 @@ describe("FirstVisitOnboardingModal", () => {
         writable: true,
       });
     }
-    // Reset locale mock to English for each test.
+    // Reset locale and auth mocks to English guest for each test.
     vi.mocked(useAppLocale).mockReturnValue("en");
+    mockUseAuth.mockReturnValue({ user: null, loading: false });
   });
 
   afterEach(() => {
@@ -80,6 +82,24 @@ describe("FirstVisitOnboardingModal", () => {
     expect(
       await screen.findByRole("dialog", { name: /welcome to pok[eé] memory/i }),
     ).toBeInTheDocument();
+  });
+
+  it("waits until auth resolves before opening so the guest-storage section never shifts the dialog (zero CLS)", async () => {
+    mockUseAuth.mockReturnValue({ user: null, loading: true });
+    const { rerender } = renderWithIntl(<FirstVisitOnboardingModal />);
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    mockUseAuth.mockReturnValue({ user: null, loading: false });
+    rerender(<FirstVisitOnboardingModal />);
+
+    expect(
+      await screen.findByRole("dialog", { name: /welcome to pok[eé] memory/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/clear your browser data or switch devices/i)).toBeInTheDocument();
   });
 
   it("renders grading guidance content", async () => {
@@ -422,5 +442,54 @@ describe("FirstVisitOnboardingModal", () => {
       // Banner must be absent - dismissed flag is set.
       expect(screen.queryByRole("note")).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("FirstVisitOnboardingModal - three-step card", () => {
+  beforeEach(() => {
+    Object.defineProperty(window, "localStorage", {
+      value: makeLocalStorage(),
+      configurable: true,
+      writable: true,
+    });
+    vi.mocked(useAppLocale).mockReturnValue("en");
+    mockUseAuth.mockReturnValue({ user: null, loading: false });
+  });
+
+  it("shows see, reveal and grade steps with a dot per grade", async () => {
+    renderWithIntl(<FirstVisitOnboardingModal />);
+    const dialog = await screen.findByRole("dialog");
+    expect(screen.getByText("See a Pokémon")).toBeInTheDocument();
+    expect(screen.getByText("Say its name, then reveal")).toBeInTheDocument();
+    for (const grade of ["again", "hard", "good", "easy"]) {
+      expect(dialog.querySelector(`.bg-grade-${grade}`)).not.toBeNull();
+    }
+  });
+
+  it("closes and persists the flag from the audio settings link", async () => {
+    renderWithIntl(<FirstVisitOnboardingModal />);
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("link", { name: /open audio settings/i }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(loadSettings().onboarding.firstVisitOnboardingDismissed).toBe(true);
+  });
+
+  it("omits the guest storage section for a signed-in user", async () => {
+    mockUseAuth.mockReturnValue({ user: { id: "u" }, loading: false });
+    renderWithIntl(<FirstVisitOnboardingModal />);
+    await screen.findByRole("dialog");
+    expect(
+      screen.queryByText(/clear your browser data or switch devices/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["ja", renderJa, "名前を言ってから答えを表示"],
+    ["zh-Hans", renderZhHans, "先说出名字，再揭晓答案"],
+    ["zh-Hant", renderZhHant, "先說出名字，再揭曉答案"],
+  ] as const)("localises the steps in %s", async (locale, renderLocale, copy) => {
+    vi.mocked(useAppLocale).mockReturnValue(locale);
+    renderLocale(<FirstVisitOnboardingModal />);
+    expect(await screen.findByText(copy)).toBeInTheDocument();
   });
 });

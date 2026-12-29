@@ -44,8 +44,12 @@ export async function loadSeed(): Promise<SeedData> {
     let chainsRes: Response;
     try {
       [coreRes, chainsRes] = await Promise.all([
-        fetch("/pokemon-data/generated-core.json"),
-        fetch("/pokemon-data/generated-chains.json"),
+        fetch("/pokemon-data/generated-core.json", {
+          credentials: "same-origin",
+        }),
+        fetch("/pokemon-data/generated-chains.json", {
+          credentials: "same-origin",
+        }),
       ]);
     } catch (err) {
       // Network error (offline, DNS failure, etc.)

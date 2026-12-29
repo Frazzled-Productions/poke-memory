@@ -1,7 +1,13 @@
 "use client";
 
-import { useEffect } from "react";
-import { loadSession, STORAGE_KEY as SESSION_STORAGE_KEY, SESSION_CHANGED_EVENT } from "@/lib/review/persistence";
+import { useEffect, useRef } from "react";
+import {
+  loadSession,
+  STORAGE_KEY as SESSION_STORAGE_KEY,
+  SESSION_CHANGED_EVENT,
+  type SavedSession,
+  type SessionChangedDetail,
+} from "@/lib/review/persistence";
 import { loadSettings, SETTINGS_SAVED_EVENT } from "@/lib/settings/persistence";
 import { todayString } from "@/lib/review/session";
 import { useLocalStorageKey } from "@/lib/hooks/useLocalStorageKey";
@@ -11,30 +17,31 @@ import type { AppLocale } from "@/i18n/locales";
 /**
  * Syncs the Web Badging API app-icon badge with the number of cards due today.
  *
- * The badge count is the sum of new + learning + review cards across the
- * current session. It is updated whenever the session or settings change, and
- * cleared when no cards are due (or when the API is unavailable).
+ * On same-tab `SESSION_CHANGED_EVENT` updates emitted by `saveSession`, the
+ * event carries the already-in-memory `SavedSession` and write epoch so this
+ * hook computes the count directly without re-reading or re-parsing IndexedDB.
  *
- * Queue computation is delegated to `computeQueueCount` (shared with the Stats
- * dashboard), so the badge count always agrees with the Stats page (#1137).
- *
- * The hook also subscribes to `SESSION_CHANGED_EVENT` (`poke-memory:session-changed`)
- * so it updates reactively after every IDB write - including on WebKit (mobile Safari),
- * where synthetic StorageEvents are not reliably propagated to same-tab listeners
- * (#1134). The existing `useLocalStorageKey` dependency handles the desktop/non-WebKit
- * path; the CustomEvent subscription covers WebKit.
- *
- * The Web Badging API (`navigator.setAppBadge` / `navigator.clearAppBadge`) is
- * supported on Chrome/Edge desktop and Android, and Safari 16.4+. Where
- * unsupported this hook is a no-op, feature-detected via `"setAppBadge" in
- * navigator`, never throwing.
+ * Paired-event deduplication is strictly one-shot: `dispatchStorageEvent()`
+ * fires a synthetic `storage` event immediately before `SESSION_CHANGED_EVENT`
+ * in the same synchronous tick. Only when that paired `storage` event was
+ * observed in the same tick do we arm a one-shot skip (consumed on the next
+ * `sessionVersion` effect), so later storage-only resets (`clearLocalProgress`,
+ * `exitCleanup`) and cross-tab refreshes always trigger a fresh `loadSession()`
+ * even though `window.__pokeMemorySessionWriteEpoch` has not changed.
  *
  * Superuser flags are deliberately not plumbed here: the badge should reflect
- * the user's real card state, not a QA override. A QA session with
- * `pretendAllMastered` on should not pollute the installed-PWA icon.
+ * the user's real card state, not a QA override.
  */
 export function usePwaBadge(): void {
   const sessionVersion = useLocalStorageKey(SESSION_STORAGE_KEY);
+  // Set synchronously when a `storage` event for SESSION_STORAGE_KEY fires;
+  // paired with the immediately following SESSION_CHANGED_EVENT in the same tick.
+  const sawSessionStorageInTickRef = useRef<boolean>(false);
+  // One-shot skip token: true ONLY for the single `sessionVersion` increment
+  // triggered by the paired synthetic `storage` event of a same-tab save.
+  const skipNextPairedVersionRef = useRef<boolean>(false);
+  const syncRef = useRef<((preloaded?: SavedSession | null) => Promise<void>) | null>(null);
+  const mountedVersionRef = useRef<number>(sessionVersion);
 
   useEffect(() => {
     if (typeof navigator === "undefined" || !("setAppBadge" in navigator)) {
@@ -43,8 +50,7 @@ export function usePwaBadge(): void {
 
     let cancelled = false;
 
-    async function sync() {
-      const session = await loadSession();
+    async function applySession(session: SavedSession | null): Promise<void> {
       if (cancelled) return;
 
       if (session === null || session.cards.length === 0) {
@@ -59,12 +65,6 @@ export function usePwaBadge(): void {
       const settings = loadSettings();
       const tz = settings.timezone ?? "UTC";
       const today = todayString(new Date(), tz);
-      // Delegate to the shared helper so the badge count always agrees with
-      // the Stats dashboard's queue axis for identical inputs (#1137).
-      // Note: the incomplete-chains context is omitted here because the
-      // badge hook does not have access to mastery/repetition state. The
-      // preset will simply match nothing when active, which is acceptable
-      // - the badge count may be slightly conservative in that edge case.
       const { totalCount } = computeQueueCount(
         session.cards,
         {
@@ -90,26 +90,75 @@ export function usePwaBadge(): void {
       }
     }
 
+    async function sync(preloaded?: SavedSession | null): Promise<void> {
+      const session = preloaded !== undefined ? preloaded : await loadSession();
+      await applySession(session);
+    }
+
+    syncRef.current = sync;
     void sync();
 
-    // Re-sync when settings change (e.g. timezone updated).
     function onSettingsSaved() {
       void sync();
     }
-    window.addEventListener(SETTINGS_SAVED_EVENT, onSettingsSaved);
 
-    // Re-sync on every IDB write, including on WebKit (mobile Safari) where
-    // synthetic StorageEvents are not reliably propagated to same-tab listeners.
-    // This matches the canonical pattern from BottomTabBar (#1131).
-    window.addEventListener(SESSION_CHANGED_EVENT, sync);
+    function onStorage(event: StorageEvent) {
+      if (event.key !== SESSION_STORAGE_KEY) return;
+      // Clear any armed one-shot skip so a same-batch storage-only reset after
+      // saveSession is never suppressed.
+      skipNextPairedVersionRef.current = false;
+      sawSessionStorageInTickRef.current = true;
+      // Clear at microtask boundary so an unpaired storage-only event (reset
+      // or cross-tab update) can never be misclassified as paired with a later
+      // SESSION_CHANGED_EVENT.
+      queueMicrotask(() => {
+        sawSessionStorageInTickRef.current = false;
+      });
+    }
+
+    function onSessionChanged(event: Event) {
+      const detail = (event as CustomEvent<SessionChangedDetail | undefined>).detail;
+      if (sawSessionStorageInTickRef.current) {
+        sawSessionStorageInTickRef.current = false;
+        skipNextPairedVersionRef.current = true;
+      }
+      if (detail?.session !== undefined) {
+        void sync(detail.session);
+      } else {
+        void sync();
+      }
+    }
+
+    window.addEventListener(SETTINGS_SAVED_EVENT, onSettingsSaved);
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
 
     return () => {
       cancelled = true;
+      syncRef.current = null;
+      sawSessionStorageInTickRef.current = false;
+      skipNextPairedVersionRef.current = false;
       window.removeEventListener(SETTINGS_SAVED_EVENT, onSettingsSaved);
-      window.removeEventListener(SESSION_CHANGED_EVENT, sync);
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
     };
-    // sessionVersion tracks changes to the session storage key; re-run on every bump.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Re-sync on cross-tab StorageEvent, storage-only resets, or mocked
+  // useLocalStorageKey bumps in tests; skip ONLY the one paired synthetic
+  // StorageEvent already handled by SESSION_CHANGED_EVENT in the same tick.
+  useEffect(() => {
+    if (sessionVersion === mountedVersionRef.current) return;
+    mountedVersionRef.current = sessionVersion;
+
+    if (skipNextPairedVersionRef.current) {
+      skipNextPairedVersionRef.current = false;
+      return;
+    }
+
+    if (syncRef.current) {
+      void syncRef.current();
+    }
   }, [sessionVersion]);
 
   // Clear the badge on unmount (e.g. component tree torn down).

@@ -1,3 +1,5 @@
+import { parseJsonBody } from "@/lib/api/parseJsonBody";
+import { sameOrigin } from "@/lib/api/sameOrigin";
 /**
  * POST /api/db: the data gateway for the browser's data client (design D5).
  * Validation and execution live in lib/db/gateway.ts (wire format there);
@@ -24,40 +26,18 @@ function refused(status: number, code: string, message: string): NextResponse {
   return answer({ data: null, error: { code, message, details: null, hint: null } }, status);
 }
 
-function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return false;
-  try {
-    return origin === new URL(request.url).origin;
-  } catch {
-    return false;
-  }
-}
-
-/** The body as text, or null when it is larger than MAX_BODY_BYTES. */
-async function readBody(request: Request): Promise<string | null> {
-  const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > MAX_BODY_BYTES) return null;
-  const bytes = new Uint8Array(await request.arrayBuffer());
-  if (bytes.byteLength > MAX_BODY_BYTES) return null;
-  return new TextDecoder().decode(bytes);
-}
-
 export async function POST(request: Request): Promise<NextResponse> {
   if (!sameOrigin(request)) return refused(403, "42501", "cross-origin request refused");
 
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return refused(401, "PGRST301", "not signed in");
 
-  const text = await readBody(request);
-  if (text === null) return refused(413, "54000", "request body too large");
-  let query: unknown;
-  try {
-    query = JSON.parse(text);
-  } catch {
-    return refused(400, "42601", "request body is not JSON");
+  const parsed = await parseJsonBody(request, MAX_BODY_BYTES);
+  if (parsed instanceof NextResponse) {
+    if (parsed.status === 413) return refused(413, "54000", "request body too large");
+    return refused(parsed.status, "42601", "expected an application/json object");
   }
-
+  const query = parsed.data;
   const result = await handleGatewayRequest(await getDb(), auth.user.id, query);
   return answer(result.body, result.status);
 }

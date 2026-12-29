@@ -2,17 +2,20 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   loadGradeLog,
   appendGradeEntry,
+  mergeGradeLogAtomic,
   pruneGradeLog,
   computeGradeTotals,
   todayGradeSequence,
   trimToQuota,
   LS_QUOTA_BYTES,
   GRADE_LOG_APPENDED_EVENT,
+  GRADE_LOG_CHANGED_EVENT,
   isCloudPushHeld,
   releaseCloudPushHold,
   removeGradeEntry,
   type GradeLogEntry,
 } from "./persistence";
+import { mergeGradeLog } from "@/lib/sync/gradeLog";
 import { __resetForTests } from "@/lib/idb/db";
 
 // fake-indexeddb/auto is installed by vitest.setup.node.ts.
@@ -441,5 +444,217 @@ describe("cloud-push hold (#2052)", () => {
     releaseCloudPushHold(entry!.occurredAt);
     expect(isCloudPushHeld(entry!.occurredAt)).toBe(false);
     expect(await loadGradeLog()).toHaveLength(1);
+  });
+});
+
+describe("in-memory grade log cache", () => {
+  let storageListeners: Array<(e: StorageEvent) => void>;
+
+  beforeEach(async () => {
+    await resetIdb();
+    storageListeners = [];
+    vi.stubGlobal("window", {
+      indexedDB: globalThis.indexedDB,
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      dispatchEvent: () => true,
+      addEventListener: (type: string, fn: (e: StorageEvent) => void) => {
+        if (type === "storage") storageListeners.push(fn);
+      },
+    });
+    vi.stubGlobal("CustomEvent", class extends Event {
+      detail: unknown;
+      constructor(type: string, init?: { detail?: unknown }) {
+        super(type);
+        this.detail = init?.detail;
+      }
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("serves repeated loadGradeLog calls from memory and invalidates on cross-tab storage events", async () => {
+    const dbMod = await import("@/lib/idb/db");
+    const getSpy = vi.spyOn(dbMod, "idbGet");
+
+    await appendGradeEntry({ date: "2026-05-09", grade: 4, cardType: "name" });
+    getSpy.mockClear();
+
+    // Multiple reads hit the in-memory cache (0 IDB reads).
+    const first = await loadGradeLog();
+    const second = await loadGradeLog();
+    expect(first).toHaveLength(1);
+    expect(second).toHaveLength(1);
+    expect(getSpy).not.toHaveBeenCalled();
+
+    // Mutating returned array does not corrupt the cache.
+    first.push({ date: "2026-05-09", grade: 1, cardType: "name", occurredAt: 999 });
+    expect(await loadGradeLog()).toHaveLength(1);
+
+    // Cross-tab storage event invalidates cache and forces a fresh IDB read.
+    for (const listener of storageListeners) {
+      listener({ key: "poke-memory:grade-log:v1" } as StorageEvent);
+    }
+    const third = await loadGradeLog();
+    expect(third).toHaveLength(1);
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    getSpy.mockRestore();
+  });
+
+  it("never clobbers another tab's IDB write during appendGradeEntry even when read cache is stale and no storage event fired", async () => {
+    // Tab A appends entry 1 and warms its in-memory read cache.
+    const first = await appendGradeEntry({ date: "2026-05-09", grade: 4, cardType: "name", subjectKey: "1" });
+    expect(await loadGradeLog()).toHaveLength(1);
+
+    // Simulate Tab B writing entry 2 directly to IndexedDB (no storage event!).
+    const { openAppDb, STORE_KV } = await import("@/lib/idb/db");
+    const db = await openAppDb();
+    const tabBEntry: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 5,
+      cardType: "name",
+      subjectKey: "25",
+      occurredAt: (first?.occurredAt ?? 0) + 10,
+    };
+    await db.put(STORE_KV, JSON.stringify([first, tabBEntry]), "poke-memory:grade-log:v1");
+
+    // Tab A appends entry 3 without ever seeing a storage event.
+    // Atomic readwrite IDB transaction must read fresh IDB state and keep Tab B's entry.
+    await appendGradeEntry({ date: "2026-05-09", grade: 2, cardType: "name", subjectKey: "7" });
+
+    const finalLog = await loadGradeLog();
+    expect(finalLog).toHaveLength(3);
+    expect(finalLog.map((e) => e.subjectKey)).toEqual(["1", "25", "7"]);
+  });
+
+  it("serialises concurrent same-tab appendGradeEntry calls without dropping entries", async () => {
+    const [a, b, c] = await Promise.all([
+      appendGradeEntry({ date: "2026-05-09", grade: 4, cardType: "name", subjectKey: "1" }),
+      appendGradeEntry({ date: "2026-05-09", grade: 5, cardType: "name", subjectKey: "4" }),
+      appendGradeEntry({ date: "2026-05-09", grade: 2, cardType: "name", subjectKey: "7" }),
+    ]);
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    expect(c).not.toBeNull();
+
+    const finalLog = await loadGradeLog();
+    expect(finalLog).toHaveLength(3);
+    expect(finalLog.map((e) => e.subjectKey)).toEqual(["1", "4", "7"]);
+  });
+
+  it("preserves an overlapping in-flight appendGradeEntry when mergeGradeLogAtomic adds a cloud-only entry", async () => {
+    let clock = 1_750_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => {
+      clock += 100;
+      return clock;
+    });
+    try {
+      // Seed initial entry and warm the in-memory read cache.
+      const initial = await appendGradeEntry({
+        date: "2026-05-09",
+        grade: 4,
+        cardType: "name",
+        subjectKey: "1",
+      });
+      expect(await loadGradeLog()).toHaveLength(1);
+
+      const cloudOnly: GradeLogEntry = {
+        date: "2026-05-08",
+        grade: 5,
+        cardType: "name",
+        subjectKey: "150",
+        occurredAt: (initial?.occurredAt ?? 1000) - 5000,
+      };
+
+      // Start a local append AND a cloud merge concurrently while the cache still
+      // holds only [initial]. The merge must read fresh IDB contents inside the
+      // serialised readwrite transaction so neither entry is lost.
+      const [appended, mergeResult] = await Promise.all([
+        appendGradeEntry({
+          date: "2026-05-09",
+          grade: 2,
+          cardType: "name",
+          subjectKey: "25",
+        }),
+        mergeGradeLogAtomic((current) => mergeGradeLog(current, [cloudOnly])),
+      ]);
+
+      expect(appended).not.toBeNull();
+      expect(mergeResult).not.toBeNull();
+      expect(mergeResult?.changed).toBe(true);
+      // The merge transaction saw the just-committed local append as part of its
+      // fresh pre-merge snapshot (not the stale pre-append cache).
+      expect(mergeResult?.localLog.map((e) => e.subjectKey)).toEqual(["1", "25"]);
+
+      const finalLog = await loadGradeLog();
+      expect(finalLog.map((e) => e.subjectKey)).toEqual(["150", "1", "25"]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("preserves a cross-tab IDB write when mergeGradeLogAtomic runs with a stale read cache", async () => {
+    const first = await appendGradeEntry({
+      date: "2026-05-09",
+      grade: 4,
+      cardType: "name",
+      subjectKey: "1",
+    });
+    expect(await loadGradeLog()).toHaveLength(1);
+
+    // Tab B writes directly to IDB with no storage or BroadcastChannel event.
+    const { openAppDb, STORE_KV } = await import("@/lib/idb/db");
+    const db = await openAppDb();
+    const tabBEntry: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 5,
+      cardType: "name",
+      subjectKey: "25",
+      occurredAt: (first?.occurredAt ?? 0) + 10,
+    };
+    await db.put(STORE_KV, JSON.stringify([first, tabBEntry]), "poke-memory:grade-log:v1");
+
+    const cloudOnly: GradeLogEntry = {
+      date: "2026-05-08",
+      grade: 2,
+      cardType: "name",
+      subjectKey: "7",
+      occurredAt: (first?.occurredAt ?? 1000) - 2000,
+    };
+
+    const result = await mergeGradeLogAtomic((current) => mergeGradeLog(current, [cloudOnly]));
+    expect(result?.changed).toBe(true);
+    expect(result?.localLog.map((e) => e.subjectKey)).toEqual(["1", "25"]);
+
+    const finalLog = await loadGradeLog();
+    expect(finalLog.map((e) => e.subjectKey)).toEqual(["7", "1", "25"]);
+  });
+
+  it("does not emit GRADE_LOG_CHANGED_EVENT when mergeGradeLogAtomic adds no new entries", async () => {
+    const dispatched: string[] = [];
+    vi.stubGlobal("window", {
+      indexedDB: globalThis.indexedDB,
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      dispatchEvent: (e: Event) => {
+        dispatched.push(e.type);
+        return true;
+      },
+      addEventListener: () => {},
+    });
+
+    const existing = await appendGradeEntry({
+      date: "2026-05-09",
+      grade: 4,
+      cardType: "name",
+      subjectKey: "1",
+    });
+    dispatched.length = 0;
+
+    const result = await mergeGradeLogAtomic((current) =>
+      mergeGradeLog(current, existing ? [existing] : []),
+    );
+    expect(result?.changed).toBe(false);
+    expect(dispatched).not.toContain(GRADE_LOG_CHANGED_EVENT);
   });
 });

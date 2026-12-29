@@ -1,7 +1,7 @@
 // Runs the real script in a copy of the project, so what `.next` holds is the
 // only thing that changes (#2357).
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,12 +48,20 @@ describe("build-sw", () => {
     expect(wrote).toBe(false);
   }, 60_000);
 
-  it("writes the worker when the Next build is there", () => {
+  it("writes the worker when the Next build is there and excludes lazy seed JSON from precache", () => {
     mkdirSync(path.join(project, ".next/static/chunks"), { recursive: true });
     writeFileSync(path.join(project, ".next/static/chunks/main-abc123.js"), "console.log(1)");
+    mkdirSync(path.join(project, "public/pokemon-data"), { recursive: true });
+    writeFileSync(path.join(project, "public/pokemon-data/generated-core.json"), "{}");
+    writeFileSync(path.join(project, "public/pokemon-data/generated-flavor.json"), "{}");
+    writeFileSync(path.join(project, "public/pokemon-data/generated-locale-names.json"), "{}");
     const { status, output, wrote } = build();
     expect(output).toMatch(/manifest injected, OK/);
     expect(status).toBe(0);
     expect(wrote).toBe(true);
+    const swBody = readFileSync(path.join(project, "public/sw/sw.js"), "utf8");
+    expect(swBody).toContain("/pokemon-data/generated-core.json");
+    expect(swBody).not.toContain("generated-flavor.json");
+    expect(swBody).not.toContain("generated-locale-names.json");
   }, 60_000);
 });

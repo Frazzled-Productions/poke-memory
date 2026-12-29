@@ -69,22 +69,24 @@ const ROUTE_OPTIONS = {
     // Files and approximate uncompressed sizes (as of 2026-06):
     //   generated-core.json         ~932 KB  (core species data for loadSeed)
     //   generated-chains.json       ~319 KB  (evolution chains for loadSeed)
-    //   generated-locale-names.json ~219 KB  (locale-aware names for i18n)
     //   ──────────────────────────────────
-    //   Total seed addition:       ~1.47 MB  uncompressed
-    //   On-wire (gzip/brotli):     ~0.3 MB   typical JSON compression ratio
+    //   Total seed addition:       ~1.25 MB  uncompressed
     //
-    // generated-flavor.json (~1.3 MB) is excluded via globIgnores: it is
-    // lazy-loaded only when a Pokédex detail view opens, so precaching it
-    // bloats the SW install and slows cache.match on every cold launch - the
-    // opposite of what this fix achieves.
+    // generated-flavor.json (~1.3 MB) and generated-locale-names.json (~219 KB)
+    // are excluded via globIgnores: flavour text is lazy-loaded for Pokédex
+    // detail views and locale names are only needed for non-English locales
+    // (served via runtime StaleWhileRevalidate when requested).
     //
     // The glob intentionally stays broad ("*.json") so any future seed files
     // are auto-included; new large lazy-loaded files must be added to
     // globIgnores rather than narrowing this pattern.
     "public/pokemon-data/*.json",
   ],
-  globIgnores: ["**/sprites/**", "**/pokemon-data/generated-flavor.json"],
+  globIgnores: [
+    "**/sprites/**",
+    "**/pokemon-data/generated-flavor.json",
+    "**/pokemon-data/generated-locale-names.json",
+  ],
   maximumFileSizeToCacheInBytes: 2 * 1024 * 1024, // 2 MiB
 };
 

@@ -1,5 +1,12 @@
 import type { Grade } from "@/lib/srs/scheduler";
-import { idbGet, idbSet, isIdbAvailable } from "@/lib/idb/db";
+import {
+  idbGet,
+  idbSet,
+  idbTurnOff,
+  isIdbAvailable,
+  openAppDb,
+  STORE_KV,
+} from "@/lib/idb/db";
 import { KEY_GRADE_LOG } from "@/lib/storage/keys";
 import type { AppLocale } from "@/i18n/locales";
 import { readLocalStorage } from "@/lib/storage/readLocalStorage";
@@ -173,22 +180,182 @@ function loadGradeLogLS(): GradeLog {
   return readLocalStorage(STORAGE_KEY, parseGradeLog, []);
 }
 
+// In-memory grade-log read cache: avoids reading and JSON.parsing the unbounded
+// grade log from IndexedDB multiple times per card grade.
+//
+// Cross-tab safety:
+// - IndexedDB writes do NOT emit browser `storage` events. Every write notifies
+//   sibling tabs via BroadcastChannel (when available) so their read caches
+//   invalidate immediately.
+// - Mutations (`appendGradeEntry`, `removeGradeEntry`) NEVER use `cachedGradeLog`
+//   as their write base: they serialise within the tab and run a single atomic
+//   IDB `readwrite` transaction (read -> mutate -> put), which IndexedDB
+//   serialises across all tabs on the origin so concurrent tabs never clobber
+//   each other.
+const GRADE_LOG_CHANNEL = "poke-memory:grade-log";
+let cachedGradeLog: GradeLog | null = null;
+let cachedForWindow: unknown = null;
+let broadcastChannel: BroadcastChannel | null = null;
+let mutationChain: Promise<unknown> = Promise.resolve();
+
+function notifyOtherTabs(): void {
+  try {
+    broadcastChannel?.postMessage("updated");
+  } catch {
+    // Ignore closed or unsupported channel errors.
+  }
+}
+
+function enqueueMutation<T>(fn: () => Promise<T>): Promise<T> {
+  const next = mutationChain.then(fn, fn);
+  mutationChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+function ensureCacheWindow(): void {
+  if (typeof window === "undefined") {
+    cachedGradeLog = null;
+    cachedForWindow = null;
+    if (broadcastChannel) {
+      try {
+        broadcastChannel.close();
+      } catch {
+        // ignore
+      }
+      broadcastChannel = null;
+    }
+    return;
+  }
+  if (cachedForWindow !== window) {
+    cachedGradeLog = null;
+    cachedForWindow = window;
+    if (broadcastChannel) {
+      try {
+        broadcastChannel.close();
+      } catch {
+        // ignore
+      }
+      broadcastChannel = null;
+    }
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("storage", (e: StorageEvent) => {
+        if (e.key === STORAGE_KEY || e.key === null) {
+          cachedGradeLog = null;
+        }
+      });
+    }
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        broadcastChannel = new BroadcastChannel(GRADE_LOG_CHANNEL);
+        broadcastChannel.onmessage = () => {
+          cachedGradeLog = null;
+        };
+      } catch {
+        broadcastChannel = null;
+      }
+    }
+  }
+}
+
+type AtomicUpdateResult = {
+  current: GradeLog;
+  next: GradeLog;
+  written: boolean;
+};
+
+/**
+ * Runs an atomic read-modify-write against IndexedDB (single `readwrite`
+ * transaction on `STORE_KV`, serialised by IDB across all tabs) or falls back
+ * to a fresh localStorage read-modify-write when IDB is unavailable.
+ * Returns `{ current, next, written }` on success, or `null` if blocked/failed.
+ */
+async function atomicUpdateGradeLog(
+  mutate: (current: GradeLog) => { next: GradeLog; write: boolean },
+): Promise<AtomicUpdateResult | null> {
+  if (pageIsStale()) return null;
+
+  if (isIdbAvailable(STORAGE_KEY)) {
+    try {
+      const db = await openAppDb();
+      const tx = db.transaction(STORE_KV, "readwrite");
+      const done = tx.done;
+      done.catch(() => {});
+      const raw: unknown = await tx.store.get(STORAGE_KEY);
+      const current = typeof raw === "string" ? parseGradeLog(raw) : loadGradeLogLS();
+      const { next, write } = mutate(current);
+      if (write) {
+        await tx.store.put(JSON.stringify(next), STORAGE_KEY);
+      }
+      await done;
+      const finalLog = write ? next : current;
+      ensureCacheWindow();
+      cachedGradeLog = finalLog.slice();
+      if (write) {
+        notifyOtherTabs();
+      }
+      return { current, next: finalLog, written: write };
+    } catch (err) {
+      console.warn("[poke-memory] atomic grade log IDB mutation failed, falling back:", err);
+      idbTurnOff(STORAGE_KEY);
+      // Fall through to localStorage fallback below.
+    }
+  }
+
+  const current = loadGradeLogLS();
+  const { next, write } = mutate(current);
+  if (write) {
+    const ok = saveGradeLogLS(next);
+    if (!ok) return null;
+  }
+  const finalLog = write ? next : current;
+  ensureCacheWindow();
+  cachedGradeLog = finalLog.slice();
+  if (write) {
+    notifyOtherTabs();
+  }
+  return { current, next: finalLog, written: write };
+}
+
+/** Invalidate the in-memory grade-log cache (used by tests or external resets). */
+export function invalidateGradeLogCache(): void {
+  cachedGradeLog = null;
+}
+
 export async function loadGradeLog(): Promise<GradeLog> {
   if (typeof window === "undefined") return [];
+  ensureCacheWindow();
+
+  if (cachedGradeLog !== null) {
+    return cachedGradeLog.slice();
+  }
 
   if (!isIdbAvailable(STORAGE_KEY)) {
-    return loadGradeLogLS();
+    const loaded = loadGradeLogLS();
+    cachedGradeLog = loaded;
+    return loaded.slice();
   }
 
   try {
     const raw = await idbGet(STORAGE_KEY);
     if (raw === null) {
       // IDB had nothing - fall back to localStorage as last resort.
-      return loadGradeLogLS();
+      const loaded = loadGradeLogLS();
+      // Only cache when non-empty or once confirmed stored, so an early empty
+      // read before an async seed completes does not pin an empty cache.
+      if (loaded.length > 0) {
+        cachedGradeLog = loaded;
+      }
+      return loaded.slice();
     }
-    return parseGradeLog(raw);
+    const parsed = parseGradeLog(raw);
+    cachedGradeLog = parsed;
+    return parsed.slice();
   } catch {
-    return loadGradeLogLS();
+    const loaded = loadGradeLogLS();
+    return loaded.slice();
   }
 }
 
@@ -270,54 +437,46 @@ export async function appendGradeEntry(
   },
 ): Promise<GradeLogEntry | null> {
   if (typeof window === "undefined") return null;
-  let heldKey: number | null = null;
-  try {
-    const stamped: GradeLogEntry = {
-      date: entry.date,
-      grade: entry.grade,
-      cardType: entry.cardType,
-      occurredAt: Date.now(),
-      ...(typeof entry.subjectKey === "string" ? { subjectKey: entry.subjectKey } : {}),
-      // Propagate locale when present (#1562). Legacy call sites that omit it
-      // produce a stamped entry without the field, which reads back as "en" from
-      // the cloud (the grade_log.locale column defaults to "en").
-      ...(entry.locale !== undefined ? { locale: entry.locale } : {}),
-      // Propagate learningStep and stepStartedAt when present (migration 033).
-      // Both are optional on the entry - legacy call sites that omit them produce
-      // a stamped entry without the fields, which is valid and reads back as NULL
-      // from the cloud.
-      ...(entry.learningStep !== undefined ? { learningStep: entry.learningStep } : {}),
-      ...(entry.stepStartedAt !== undefined ? { stepStartedAt: entry.stepStartedAt } : {}),
-    };
-    const existing = await loadGradeLog();
-    existing.push(stamped);
+  return enqueueMutation(async () => {
+    let heldKey: number | null = null;
+    try {
+      const stamped: GradeLogEntry = {
+        date: entry.date,
+        grade: entry.grade,
+        cardType: entry.cardType,
+        occurredAt: Date.now(),
+        ...(typeof entry.subjectKey === "string" ? { subjectKey: entry.subjectKey } : {}),
+        ...(entry.locale !== undefined ? { locale: entry.locale } : {}),
+        ...(entry.learningStep !== undefined ? { learningStep: entry.learningStep } : {}),
+        ...(entry.stepStartedAt !== undefined ? { stepStartedAt: entry.stepStartedAt } : {}),
+      };
 
-    if (isIdbAvailable(STORAGE_KEY)) {
-      await idbSet(STORAGE_KEY, JSON.stringify(existing));
-    } else {
-      // localStorage fallback: apply quota-aware trim before writing.
-      const ok = saveGradeLogLS(existing);
-      if (!ok) return null;
-    }
+      const updated = await atomicUpdateGradeLog((existing) => ({
+        next: [...existing, stamped],
+        write: true,
+      }));
+      if (updated === null) return null;
 
-    if (opts?.holdCloudPush) {
-      cloudPushHeld.add(stamped.occurredAt);
-      heldKey = stamped.occurredAt;
+      if (opts?.holdCloudPush) {
+        cloudPushHeld.add(stamped.occurredAt);
+        heldKey = stamped.occurredAt;
+      }
+      window.dispatchEvent(
+        new CustomEvent(GRADE_LOG_APPENDED_EVENT, { detail: stamped }),
+      );
+      window.dispatchEvent(new CustomEvent(GRADE_LOG_CHANGED_EVENT));
+      return stamped;
+    } catch (err) {
+      cachedGradeLog = null;
+      if (heldKey !== null) cloudPushHeld.delete(heldKey);
+      if (err instanceof DOMException && err.name === "QuotaExceededError") {
+        console.warn("poke-memory: grade log write failed - localStorage quota exceeded");
+      } else {
+        console.error("poke-memory: grade log write failed", err);
+      }
+      return null;
     }
-    window.dispatchEvent(
-      new CustomEvent(GRADE_LOG_APPENDED_EVENT, { detail: stamped }),
-    );
-    window.dispatchEvent(new CustomEvent(GRADE_LOG_CHANGED_EVENT));
-    return stamped;
-  } catch (err) {
-    if (heldKey !== null) cloudPushHeld.delete(heldKey);
-    if (err instanceof DOMException && err.name === "QuotaExceededError") {
-      console.warn("poke-memory: grade log write failed - localStorage quota exceeded");
-    } else {
-      console.error("poke-memory: grade log write failed", err);
-    }
-    return null;
-  }
+  });
 }
 
 /**
@@ -329,18 +488,20 @@ export async function appendGradeEntry(
 export async function removeGradeEntry(occurredAt: number): Promise<void> {
   if (typeof window === "undefined") return;
   cloudPushHeld.delete(occurredAt);
-  try {
-    const log = (await loadGradeLog()).filter((e) => e.occurredAt !== occurredAt);
-    const json = JSON.stringify(log);
-    if (isIdbAvailable(STORAGE_KEY)) {
-      await idbSet(STORAGE_KEY, json);
-    } else {
-      saveGradeLogLS(log);
+  await enqueueMutation(async () => {
+    try {
+      const updated = await atomicUpdateGradeLog((existing) => ({
+        next: existing.filter((e) => e.occurredAt !== occurredAt),
+        write: true,
+      }));
+      if (updated !== null) {
+        window.dispatchEvent(new CustomEvent(GRADE_LOG_CHANGED_EVENT));
+      }
+    } catch (err) {
+      cachedGradeLog = null;
+      console.error("poke-memory: grade log remove failed", err);
     }
-    window.dispatchEvent(new CustomEvent(GRADE_LOG_CHANGED_EVENT));
-  } catch (err) {
-    console.error("poke-memory: grade log remove failed", err);
-  }
+  });
 }
 
 export function pruneGradeLog(log: GradeLog, keepDays: number, today: string): GradeLog {
@@ -381,22 +542,70 @@ export function todayGradeSequence(log: GradeLog, today: string): Grade[] {
     .map((entry) => entry.grade);
 }
 
-/** Overwrites the grade log store with the given log. Used by sync after merging. */
+/**
+ * Atomically merges incoming entries (e.g. cloud grade-log rows during
+ * `pullAndMerge`) against fresh persisted contents inside the same serialised
+ * mutation queue and IDB `readwrite` transaction used by `appendGradeEntry`
+ * and `removeGradeEntry`.
+ *
+ * Never merges against `cachedGradeLog` or replaces the store with a stale
+ * pre-transaction snapshot, so an overlapping same-tab or cross-tab append or
+ * undo that commits beforehand is always preserved.
+ */
+export async function mergeGradeLogAtomic(
+  merge: (current: GradeLog) => GradeLog,
+): Promise<{ localLog: GradeLog; mergedLog: GradeLog; changed: boolean } | null> {
+  if (typeof window === "undefined") return null;
+  return enqueueMutation(async () => {
+    try {
+      const result = await atomicUpdateGradeLog((current) => {
+        const merged = merge(current);
+        const existingKeys = new Set(current.map((e) => e.occurredAt));
+        const changed =
+          merged.length !== current.length ||
+          merged.some((e) => !existingKeys.has(e.occurredAt));
+        return { next: merged, write: changed };
+      });
+      if (result === null) return null;
+      if (result.written) {
+        window.dispatchEvent(new CustomEvent(GRADE_LOG_CHANGED_EVENT));
+      }
+      return {
+        localLog: result.current,
+        mergedLog: result.next,
+        changed: result.written,
+      };
+    } catch (err) {
+      cachedGradeLog = null;
+      console.error("poke-memory: grade log merge failed", err);
+      return null;
+    }
+  });
+}
+
+/** Overwrites the grade log store with the given log. Used for deliberate full replacements (restore/reset/QA seed). */
 export async function saveGradeLog(log: GradeLog): Promise<void> {
   if (typeof window === "undefined") return;
-  const json = JSON.stringify(log);
-  try {
-    if (isIdbAvailable(STORAGE_KEY)) {
-      await idbSet(STORAGE_KEY, json);
-    } else {
-      saveGradeLogLS(log);
+  await enqueueMutation(async () => {
+    if (pageIsStale()) return;
+    const json = JSON.stringify(log);
+    try {
+      if (isIdbAvailable(STORAGE_KEY)) {
+        await idbSet(STORAGE_KEY, json);
+      } else if (!saveGradeLogLS(log)) {
+        return;
+      }
+      ensureCacheWindow();
+      cachedGradeLog = log.slice();
+      notifyOtherTabs();
+      window.dispatchEvent(new CustomEvent(GRADE_LOG_CHANGED_EVENT));
+    } catch (err) {
+      cachedGradeLog = null;
+      if (err instanceof DOMException && err.name === "QuotaExceededError") {
+        console.warn("poke-memory: grade log write failed - localStorage quota exceeded");
+      } else {
+        console.error("poke-memory: grade log write failed", err);
+      }
     }
-    window.dispatchEvent(new CustomEvent(GRADE_LOG_CHANGED_EVENT));
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "QuotaExceededError") {
-      console.warn("poke-memory: grade log write failed - localStorage quota exceeded");
-    } else {
-      console.error("poke-memory: grade log write failed", err);
-    }
-  }
+  });
 }

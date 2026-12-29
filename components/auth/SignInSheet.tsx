@@ -31,7 +31,7 @@ import { useTranslations } from "next-intl";
 import { signIn, signUpWithUsername, signInWithUsername } from "@/lib/auth/actions";
 import type { AuthProvider } from "@/lib/auth/types";
 import { normaliseUsername, validateUsername, MIN_PASSWORD_LENGTH } from "@/lib/auth/username";
-import { colStack, sectionHeadingSm } from "@/lib/utils/class-names";
+import { colStack } from "@/lib/utils/class-names";
 
 type Props = {
   open: boolean;
@@ -236,7 +236,7 @@ export function SignInSheet({ open, onClose }: Props) {
         aria-labelledby="sign-in-sheet-heading"
         className={[
           "relative w-full rounded-t-2xl sm:rounded-2xl",
-          "max-w-md bg-background p-0 shadow-xl focus:outline-none",
+          "max-w-md max-h-[85dvh] overflow-y-auto bg-surface p-0 text-surface-fg shadow-xl focus:outline-none",
           // Mobile: safe-area-inset-bottom so the sheet clears the home bar.
           "pb-[env(safe-area-inset-bottom)]",
         ].join(" ")}
@@ -245,7 +245,7 @@ export function SignInSheet({ open, onClose }: Props) {
         <div className="flex items-center justify-between border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
           <h2
             id="sign-in-sheet-heading"
-            className={sectionHeadingSm}
+            className="text-base font-semibold text-surface-fg"
           >
             {t("signInSheet.heading")}
           </h2>
@@ -254,7 +254,7 @@ export function SignInSheet({ open, onClose }: Props) {
             type="button"
             onClick={handleClose}
             aria-label={t("signInSheet.closeAriaLabel")}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+            className="-mr-3 inline-flex h-11 w-11 items-center justify-center rounded-md text-surface-muted transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg"
           >
             <span aria-hidden="true">&#x2715;</span>
           </button>
@@ -262,20 +262,20 @@ export function SignInSheet({ open, onClose }: Props) {
 
         {/* Body */}
         <div className="flex flex-col gap-5 px-6 py-5">
-          <p className="text-sm text-zinc-600 dark:text-zinc-300">
+          <p className="text-sm text-surface-muted">
             {t("signInSheet.body")}
           </p>
 
           {/* Social provider tier */}
           <div className={colStack}>
-            <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+            <p className="text-xs font-semibold uppercase tracking-wider text-surface-muted">
               {t("signInSheet.socialHeading")}
             </p>
             <button
               type="button"
               onClick={() => handleSignIn("github")}
               disabled={isPending || isSubmitting}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-zinc-200 bg-background px-5 py-2.5 text-sm font-semibold text-foreground transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-700 dark:hover:bg-zinc-900"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-zinc-200 bg-surface px-5 py-2.5 text-sm font-semibold text-surface-fg transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-700"
             >
               {isPending ? t("signingIn") : t("continueWithGitHub")}
             </button>
@@ -283,7 +283,7 @@ export function SignInSheet({ open, onClose }: Props) {
               type="button"
               onClick={() => handleSignIn("google")}
               disabled={isPending || isSubmitting}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-zinc-200 bg-background px-5 py-2.5 text-sm font-semibold text-foreground transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-700 dark:hover:bg-zinc-900"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-zinc-200 bg-surface px-5 py-2.5 text-sm font-semibold text-surface-fg transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-700"
             >
               {isPending ? t("signingIn") : t("continueWithGoogle")}
             </button>
@@ -292,7 +292,7 @@ export function SignInSheet({ open, onClose }: Props) {
           {/* Divider */}
           <div className="flex items-center gap-3">
             <div className="h-px flex-1 bg-zinc-200 dark:bg-zinc-700" />
-            <span className="text-xs text-zinc-400 dark:text-zinc-500">
+            <span className="text-xs text-surface-muted">
               {t("signInSheet.usernameDivider")}
             </span>
             <div className="h-px flex-1 bg-zinc-200 dark:bg-zinc-700" />
@@ -300,7 +300,7 @@ export function SignInSheet({ open, onClose }: Props) {
 
           {/* Username/password tier */}
           <div className={colStack}>
-            <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+            <p className="text-xs font-semibold uppercase tracking-wider text-surface-muted">
               {t("signInSheet.usernameHeading")}
             </p>
 
@@ -331,7 +331,7 @@ export function SignInSheet({ open, onClose }: Props) {
               <div className="flex flex-col gap-1">
                 <label
                   htmlFor="username-input"
-                  className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                  className="text-xs font-medium text-surface-fg"
                 >
                   {t("signInSheet.username.usernameLabel")}
                 </label>
@@ -344,13 +344,13 @@ export function SignInSheet({ open, onClose }: Props) {
                   value={usernameValue}
                   onChange={(e) => setUsernameValue(e.target.value)}
                   disabled={isSubmitting || isPending}
-                  className="min-h-[44px] rounded-lg border border-zinc-200 bg-background px-3 py-2 text-sm text-foreground placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-foreground disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-700 dark:placeholder:text-zinc-500"
+                  className="min-h-[44px] rounded-lg border border-zinc-200 bg-surface-raised px-3 py-2 text-base text-surface-fg placeholder:text-surface-muted focus:outline-none focus:ring-2 focus:ring-surface-fg disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm dark:border-zinc-700"
                 />
               </div>
               <div className="flex flex-col gap-1">
                 <label
                   htmlFor="password-input"
-                  className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                  className="text-xs font-medium text-surface-fg"
                 >
                   {t("signInSheet.username.passwordLabel")}
                 </label>
@@ -367,7 +367,7 @@ export function SignInSheet({ open, onClose }: Props) {
                   value={passwordValue}
                   onChange={(e) => setPasswordValue(e.target.value)}
                   disabled={isSubmitting || isPending}
-                  className="min-h-[44px] rounded-lg border border-zinc-200 bg-background px-3 py-2 text-sm text-foreground placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-foreground disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-700 dark:placeholder:text-zinc-500"
+                  className="min-h-[44px] rounded-lg border border-zinc-200 bg-surface-raised px-3 py-2 text-base text-surface-fg placeholder:text-surface-muted focus:outline-none focus:ring-2 focus:ring-surface-fg disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm dark:border-zinc-700"
                 />
               </div>
 
@@ -381,7 +381,7 @@ export function SignInSheet({ open, onClose }: Props) {
               <button
                 type="submit"
                 disabled={isSubmitting || isPending}
-                className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-foreground px-5 py-2.5 text-sm font-semibold text-background transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-surface-fg px-5 py-2.5 text-sm font-semibold text-surface transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {isSubmitting
                   ? t("signInSheet.username.submitting")
@@ -399,7 +399,7 @@ export function SignInSheet({ open, onClose }: Props) {
                 setFormError(null);
               }}
               disabled={isSubmitting || isPending}
-              className="text-xs text-zinc-500 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground disabled:opacity-60 dark:text-zinc-400"
+              className="min-h-11 text-xs text-surface-muted underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg disabled:opacity-60"
             >
               {usernameMode === "signup"
                 ? t("signInSheet.signInInstead")

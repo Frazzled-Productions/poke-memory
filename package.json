@@ -53,10 +53,9 @@
     "@emnapi/runtime": "^1.11.3",
     "@napi-rs/wasm-runtime": "^1.3.0",
     "@opennextjs/cloudflare": "^1.20.17",
-    "@sentry/nextjs": "^11.27.0",
+    "@sentry/nextjs": "^11.28.0",
     "bcryptjs": "^3.0.3",
     "better-auth": "^1.7.22",
-    "esbuild-wasm": "^0.28.2",
     "idb": "^8.0.3",
     "next": "16.4.6",
     "next-intl": "^4.14.9",
@@ -70,7 +69,12 @@
   "overrides": {
     "postcss": ">=8.5.23",
     "@babel/core": "^7.29.6",
-    "browserslist": "$browserslist"
+    "browserslist": "$browserslist",
+    "terser": "^5.51.4",
+    "@serwist/turbopack": {
+      "semver": "^7.8.6"
+    },
+    "glob@13": "^14.0.9"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261112.1",

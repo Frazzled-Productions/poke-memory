@@ -284,3 +284,21 @@ describe("ScopeControl - Favourites preset (#2187)", () => {
     expect(screen.getByRole("button", { name: "Starters" })).toBeInTheDocument();
   });
 });
+
+describe("ScopeControl - open panel layout and focus", () => {
+  it("overlays the card on mobile, scrolls, and sits inline from md", async () => {
+    await renderAndOpen("en");
+    expect(document.getElementById("scope-panel")).toHaveClass(
+      "absolute",
+      "max-h-[60dvh]",
+      "overflow-y-auto",
+      "shadow-xl",
+      "md:static",
+    );
+  });
+
+  it("has a visible focus ring on the toggle", async () => {
+    await renderAndOpen("en");
+    expect(screen.getByRole("button", { name: /scope/i })).toHaveClass("focus-visible:ring-2");
+  });
+});

@@ -4,10 +4,21 @@ import type { DataClient } from "@/lib/db/client";
 
 // ─── Module mocks ─────────────────────────────────────────────────────────────
 
-vi.mock("@/lib/sync/cloud", () => ({
-  pushSingleCard: vi.fn(),
-  isSyncSafe: vi.fn(() => true),
-}));
+vi.mock("@/lib/sync/cloud", () => {
+  const pushSingleCard = vi.fn();
+  return {
+    pushSingleCard,
+    pushCardBatch: vi.fn(async (client: unknown, userId: string, cards: unknown[]) =>
+      Promise.all(
+        cards.map(async (card) => ({
+          card,
+          result: await pushSingleCard(client, userId, card),
+        })),
+      ),
+    ),
+    isSyncSafe: vi.fn(() => true),
+  };
+});
 
 vi.mock("@/lib/sync/persistence", () => ({
   markPushSucceeded: vi.fn(),
@@ -42,7 +53,7 @@ vi.mock("@/lib/sync/structuralError", () => ({
   getStructuralSyncError: vi.fn(() => null),
 }));
 
-import { pushSingleCard, isSyncSafe } from "@/lib/sync/cloud";
+import { pushSingleCard, pushCardBatch, isSyncSafe } from "@/lib/sync/cloud";
 import { markPushSucceeded, markPushFailed, loadSyncStatus, loadPendingQueue } from "@/lib/sync/persistence";
 import { hasStructuralProbeBeenAttempted, markStructuralProbeAttempted } from "@/lib/sync/structuralError";
 import { usePerGradeSync } from "@/lib/sync/usePerGradeSync";
@@ -507,5 +518,34 @@ describe("usePerGradeSync - structural error: drain marks structural immediately
     expect(pushSingleCard).not.toHaveBeenCalled();
     expect(vi.mocked(markPushSucceeded)).not.toHaveBeenCalled();
     expect(vi.mocked(markPushFailed)).not.toHaveBeenCalled();
+  });
+
+  it("batches multiple queued cards into a single pushCardBatch call on drain", async () => {
+    vi.mocked(pushSingleCard).mockResolvedValue("ok");
+    const { result } = renderHook(() => usePerGradeSync(FAKE_CLIENT, FAKE_USER));
+
+    act(() => {
+      result.current.enqueueGrade(makeCard(1));
+      result.current.enqueueGrade(makeCard(2));
+      result.current.enqueueGrade(makeCard(3));
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(vi.mocked(pushCardBatch)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(pushCardBatch)).toHaveBeenCalledWith(
+      FAKE_CLIENT,
+      FAKE_USER,
+      expect.arrayContaining([
+        expect.objectContaining({ id: 1 }),
+        expect.objectContaining({ id: 2 }),
+        expect.objectContaining({ id: 3 }),
+      ]),
+    );
+    expect(vi.mocked(markPushSucceeded)).toHaveBeenCalledTimes(1);
   });
 });

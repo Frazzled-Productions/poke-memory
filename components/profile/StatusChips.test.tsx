@@ -13,7 +13,7 @@
  *   - All four locales render the popover correctly (#1556)
  */
 
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { screen, fireEvent } from "@testing-library/react";
 import {
   renderWithIntl,
@@ -346,5 +346,40 @@ describe("StatusChips - popover locale rendering (#1556)", () => {
     fireEvent.click(btn);
     const tooltip = screen.getByRole("tooltip");
     expect(tooltip.textContent).toMatch(/已掌握/);
+  });
+});
+
+describe("popover viewport clamping", () => {
+  function stubGeometry(left: number, right: number) {
+    Object.defineProperty(document.documentElement, "clientWidth", {
+      configurable: true,
+      value: 320,
+    });
+    return vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({ left, right } as DOMRect);
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete (document.documentElement as { clientWidth?: number }).clientWidth;
+  });
+
+  it.each([
+    ["past the left edge", -40, 100, "translateX(48px)"],
+    ["past the right edge", 250, 360, "translateX(-48px)"],
+  ])("shifts a popover that runs %s back inside", (_case, left, right, transform) => {
+    stubGeometry(left, right);
+    renderWithIntl(<StreakChip streak={7} />);
+    fireEvent.focus(screen.getByRole("button"));
+    expect(screen.getByRole("tooltip").style.transform).toBe(transform);
+  });
+
+  it("leaves a popover that fits where it is, including after a resize", () => {
+    stubGeometry(20, 200);
+    renderWithIntl(<StreakChip streak={7} />);
+    fireEvent.focus(screen.getByRole("button"));
+    fireEvent(window, new Event("resize"));
+    expect(screen.getByRole("tooltip").style.transform).toBe("");
   });
 });

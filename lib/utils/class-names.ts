@@ -10,16 +10,24 @@
  *   import { cardPanel, colStack } from "@/lib/utils/class-names";
  */
 
-/** Rounded card panel with a standard `p-4` inset. Used by all Stats chart cards. */
+/**
+ * Rounded card panel with a standard `p-4` inset. Used by all Stats chart cards.
+ *
+ * The panel family (`cardPanel`, `cardPanelPadded`, `dialogPanel`,
+ * `chartTooltipCard`) sits on `bg-surface` with `text-surface-fg`, never on
+ * `bg-background`: in `full` intensity the background IS the mascot colour,
+ * which turned cards solid red/navy around `text-zinc-500` copy (1.16:1).
+ * `--surface` stays light (dark mode: mid-grey) in every intensity.
+ */
 export const cardPanel =
-  "rounded-xl border border-zinc-200 bg-background p-4 dark:border-zinc-800";
+  "rounded-xl border border-zinc-200 bg-surface p-4 text-surface-fg dark:border-zinc-800";
 
 /**
  * Rounded card panel with `px-5 py-4` inset. Used by Settings section panels
  * and similar surfaces that need slightly wider horizontal padding.
  */
 export const cardPanelPadded =
-  "rounded-xl border border-zinc-200 bg-background px-5 py-4 dark:border-zinc-800";
+  "rounded-xl border border-zinc-200 bg-surface px-5 py-4 text-surface-fg dark:border-zinc-800";
 
 /** Vertical flex stack with a 2-unit gap. */
 export const colStack = "flex flex-col gap-2";
@@ -29,10 +37,10 @@ export const colStackLg = "flex flex-col gap-4";
 
 /**
  * Muted chart-axis / label text colour.
- * Lighter than the body-muted shade - used on recharts tick labels and
- * secondary annotations inside chart areas.
+ * Same AA tone as the body-muted shade (zinc-400 on white was 2.46:1) - used
+ * on recharts tick labels and secondary annotations inside chart areas.
  */
-export const chartTickText = "text-zinc-400 dark:text-zinc-500";
+export const chartTickText = "text-zinc-500 dark:text-zinc-400";
 
 /**
  * Standard muted body text at `text-sm`. Used for helper paragraphs,
@@ -59,12 +67,13 @@ export const sectionLabelSm =
 
 /**
  * Subtle section label with `tracking-widest` and inverted zinc tones
- * (`text-zinc-400 dark:text-zinc-500`). Used for in-card fact labels on the
+ * (`text-zinc-500 dark:text-zinc-400`, >= 4.5:1; the old zinc-400 tone
+ * scored 2.46:1). Used for in-card fact labels on the
  * practice card reveal surfaces (`PokemonCard`, `EvolutionCardLayout`) where
  * the label sits against a brighter value and intentionally recedes.
  */
 export const sectionLabelSubtle =
-  "text-xs font-semibold uppercase tracking-widest text-zinc-400 dark:text-zinc-500";
+  "text-xs font-semibold uppercase tracking-widest text-zinc-500 dark:text-zinc-400";
 
 /**
  * `text-sm` variant of `sectionLabelSubtle`. Used for Pokédex detail section
@@ -72,15 +81,16 @@ export const sectionLabelSubtle =
  * taller while still using the inverted zinc tone of the detail surface.
  */
 export const sectionLabelSmSubtle =
-  "text-sm font-semibold uppercase tracking-widest text-zinc-400 dark:text-zinc-500";
+  "text-sm font-semibold uppercase tracking-widest text-zinc-500 dark:text-zinc-400";
 
 /**
  * Modal `<dialog>` panel with the standard rounded border, shadow, and
  * semi-transparent backdrop. Completes the `cardPanel` / `cardPanelPadded`
- * panel family for the dialog surface.
+ * panel family for the dialog surface. `m-auto max-h-[90dvh] overflow-y-auto`
+ * keeps tall dialogs centred and scrollable on short (landscape) screens.
  */
 export const dialogPanel =
-  "rounded-xl border border-zinc-200 bg-background p-6 shadow-xl backdrop:bg-black/50 dark:border-zinc-800";
+  "m-auto max-h-[90dvh] overflow-y-auto rounded-xl border border-zinc-200 bg-surface p-6 text-surface-fg shadow-xl backdrop:bg-black/50 dark:border-zinc-800";
 
 /**
  * Numeric value text on Stats chart tooltip cards. Tabular figures with a
@@ -114,7 +124,7 @@ export const inlineLink =
  * which use `border-zinc-800`.
  */
 export const chartTooltipCard =
-  "rounded-lg border border-zinc-200 bg-background px-3 py-2 text-xs shadow-lg dark:border-zinc-700";
+  "rounded-lg border border-zinc-200 bg-surface px-3 py-2 text-xs text-surface-fg shadow-lg dark:border-zinc-700";
 
 // ---------------------------------------------------------------------------
 // Page layout tokens (added for #1729 / #1735)

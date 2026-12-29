@@ -92,9 +92,12 @@
   /* No positioning - inherits from .spriteAnchor. */
 }
 
-/* Honour OS-level "Reduce Motion" preference - stop the idle bob animation. */
+/* Honour OS-level "Reduce Motion" preference: stop the idle bob, the tap hop
+ * and the new-arrival twinkle. */
 @media (prefers-reduced-motion: reduce) {
-  .spriteBob {
+  .spriteBob,
+  .spriteHop,
+  .sparkleOverlay {
     animation: none;
   }
 }

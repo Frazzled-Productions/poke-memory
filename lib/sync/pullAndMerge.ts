@@ -3,7 +3,6 @@ import { pullSession, mergeCloudIntoLocalSilent, maxCloudUpdatedAt } from "@/lib
 import { isLaterInstant } from "@/lib/sync/instant";
 import {
   pullUserSettingsRow,
-  pullRegionalPrefs,
   pushSettings,
   mergeLearnedLocales,
   mergeRemovedLocales,
@@ -22,14 +21,15 @@ import {
   saveStreakData,
   STREAK_UPDATED_EVENT,
 } from "@/lib/streak/persistence";
-import { loadGradeLog, saveGradeLog } from "@/lib/gradelog/persistence";
+import { mergeGradeLogAtomic } from "@/lib/gradelog/persistence";
 import {
   preserveDeviceLocalKeys,
   keepDeviceFavouriteKeys,
   loadLastPushedSettings,
   saveLastPushedSettings,
 } from "@/lib/settings/lastPushedSnapshot";
-import { mtBannerDismissedKey } from "@/lib/storage/keys";
+import { KEY_HAS_MASTERED, mtBannerDismissedKey } from "@/lib/storage/keys";
+import { isMastered } from "@/lib/stats/derive";
 import { clearLocalProgress } from "@/lib/storage/reset";
 import { writeLocalStorageRaw } from "@/lib/storage/writeLocalStorage";
 import { seedOptsFromSettings } from "@/lib/review/seedOpts";
@@ -150,45 +150,75 @@ export async function pullAndMerge(
   if (!client || !userId) return "skipped";
 
   try {
-    const cloudRows = await pullSession(client, userId);
-    if (cloudRows === null) return "error";
-
     let syncStatus = loadSyncStatus();
+    // Read local session up front so we can decide whether an incremental
+    // card_reviews cursor is safe before launching our parallel pull wave.
+    const local = await readSession();
     // Merging into "no session" would build a new device's session and move the
     // cursors past rows the real one never got, so hidden progress stops the pull.
-    // IndexedDB stays off: Practice may be showing a session built without it.
-    const local = await readSession();
     if (!local.ok) return "error";
     let localSession = local.session;
 
-    // Pull the full user_settings row up front: we need the JSONB blob, the
-    // server-side updated_at (#572 cursor), AND last_reset_at (the #576
-    // tombstone marker). One query covers all three.
-    let pulledRow: UserSettingsRow | null = null;
-    try {
-      pulledRow = await pullUserSettingsRow(client, userId);
-    } catch (e) {
-      console.warn("[pullAndMerge] settings pull failed (non-fatal)", e);
-    }
+    const prevLastPullAt = syncStatus.lastPullAt;
+    const canIncrementalCards = localSession !== null && prevLastPullAt !== null;
 
-    // Tombstone check (#576). If cloud's `last_reset_at` has advanced past
-    // what this device has reconciled, the user has called
-    // reset_all_progress somewhere - wipe local before any merge runs, so
-    // stale local rows do not survive into the merged session and get pushed
-    // back on the next sync. The schema-level triggers (migration 022) catch
-    // the resurrection if this app-layer check misses, but doing the wipe
-    // here means the user's local state matches cloud immediately.
+    // Parallelise all independent cloud reads + seed load in a single wave.
+    // Every auxiliary leg catches its own errors so only `pullSession` can flip
+    // the sync outcome to `"error"`. Regional prefs are folded into
+    // `pullUserSettingsRow`, eliminating a duplicate `user_settings` RTT.
+    //
+    // `card_reviews` uses server-stamped `updated_at` for incremental pulls
+    // (late offline writes get server NOW() on arrival). `grade_log` has only
+    // client-side `occurred_at`, so it always pulls in full (concurrently in
+    // this wave) to ensure late offline cloud grades below the local maximum
+    // download and older failed local grades can always retry.
+    const [initialCloudRows, pulledRow, seedData, cloudDates, initialCloudLog, pushCount] = await Promise.all([
+      pullSession(
+        client,
+        userId,
+        canIncrementalCards ? { sinceUpdatedAt: prevLastPullAt } : undefined,
+      ),
+      pullUserSettingsRow(client, userId).catch((e): UserSettingsRow | null => {
+        console.warn("[pullAndMerge] settings pull failed (non-fatal)", e);
+        return null;
+      }),
+      loadSeed(),
+      pullStreak(client, userId).catch((e) => {
+        console.warn("[pullAndMerge] streak pull failed (non-fatal)", e);
+        return null;
+      }),
+      pullGradeLog(client, userId).catch((e) => {
+        console.warn("[pullAndMerge] grade-log pull failed (non-fatal)", e);
+        return null;
+      }),
+      pullPushSubscriptionCount(client, userId).catch((e) => {
+        console.warn("[pullAndMerge] push-subscription pull failed (non-fatal)", e);
+        return null;
+      }),
+    ]);
+    let cloudRows = initialCloudRows;
+    const cloudLog = initialCloudLog;
+    if (cloudRows === null) return "error";
+
+    // Tombstone check (#576). Verify BEFORE any local write. If cloud's
+    // `last_reset_at` has advanced past what this device has reconciled, wipe
+    // local state first. If we used an incremental cursor for `card_reviews`
+    // in the wave above, re-fetch the full post-reset corpus so nothing is missed.
+    let usedIncrementalCards = canIncrementalCards;
     if (
       pulledRow?.lastResetAt &&
       (syncStatus.lastSeenResetAt === null ||
         isLaterInstant(pulledRow.lastResetAt, syncStatus.lastSeenResetAt))
     ) {
       await clearLocalProgress({ keepOwner: true });
-      // clearLocalProgress wiped sync-status:v1 under the poke-memory:*
-      // sweep. Reload so the rest of this cycle sees ZERO cursors and
-      // freshly applies cloud truth across the board.
       syncStatus = loadSyncStatus();
       localSession = null;
+      if (usedIncrementalCards) {
+        const fullRows = await pullSession(client, userId);
+        if (fullRows === null) return "error";
+        cloudRows = fullRows;
+        usedIncrementalCards = false;
+      }
     }
 
     // Capture the pre-LWW local settings BEFORE any saveSettings call below.
@@ -308,11 +338,6 @@ export async function pullAndMerge(
     const wasColdLoad =
       localSession === null || isPristineSession(localSession.cards);
 
-    // Load seed data asynchronously: the JSON is no longer bundled into the
-    // boot chunk, so we await it here rather than using the static imports.
-    // loadSeed() is idempotent - the result is cached after the first call.
-    const seedData = await loadSeed();
-
     let merged: ReturnType<typeof buildSession>;
     let saveResult;
     let preMergeCards: ReviewableCard[];
@@ -356,6 +381,19 @@ export async function pullAndMerge(
     // subscribers will not have received a synthetic StorageEvent because
     // saveSession only dispatches on success.
     if (!saveResult.ok) return "error";
+
+    // If the merge brought in a mastered card from another device while this
+    // device had cached KEY_HAS_MASTERED = "false", clear the negative cache
+    // so Pasture nav links update immediately.
+    if (typeof window !== "undefined" && merged.some((c) => isMastered(c.state))) {
+      try {
+        if (window.localStorage?.getItem(KEY_HAS_MASTERED) === "false") {
+          window.localStorage.setItem(KEY_HAS_MASTERED, "true");
+        }
+      } catch {
+        // Best-effort cache invalidation.
+      }
+    }
 
     // Wake `ReviewSession` only on cold loads (#608). Cold load with empty
     // local + signed-in user is the canonical case: the practice page renders
@@ -477,12 +515,10 @@ export async function pullAndMerge(
       console.warn("[pullAndMerge] learningLocales/removedLocales merge failed (non-fatal)", e);
     }
 
-    // Pull regional prefs (timezone + date_format + push_notification_hour
-    // scalar columns) - best-effort, runs on every pull so device B picks up
-    // choices made on device A. Cloud non-null values win; null cloud values
-    // leave local values untouched.
+    // Apply regional prefs (timezone + date_format + push_notification_hour)
+    // already fetched inside `pullUserSettingsRow` - zero extra HTTP round-trip.
     try {
-      const cloudPrefs = await pullRegionalPrefs(client, userId);
+      const cloudPrefs = pulledRow?.regionalPrefs ?? null;
       if (cloudPrefs !== null) {
         const local = loadSettings();
         const next = {
@@ -503,104 +539,61 @@ export async function pullAndMerge(
       }
     } catch (e) {
       // Best-effort - regional prefs failure must not flip sync into error.
-      console.warn("[pullAndMerge] regional prefs pull failed (non-fatal)", e);
+      console.warn("[pullAndMerge] regional prefs apply failed (non-fatal)", e);
     }
 
-    // Pull streak_days and union-merge with local (#574). Streak rows are
-    // monotonic - each date appears at most once and nothing is ever removed
-    // by sync - so a set-union always converges. Without this leg streak data
-    // flows one direction only (push per device) and a Mac signing in after
-    // graded days on a phone would show its own stale local streak.
+    // Apply streak_days fetched in the parallel wave (#574).
     try {
-      const cloudDates = await pullStreak(client, userId);
       if (cloudDates !== null) {
         const localDates = loadStreakData();
         const mergedDates = mergeStreak(localDates, cloudDates);
-        // Both sides are sorted-deduped ISO date strings (mergeStreak guarantees
-        // it on the return; loadStreakData reads back what recordReview wrote,
-        // which sorts after every append). So index-by-index equality is enough.
         const changed =
           mergedDates.length !== localDates.length ||
           mergedDates.some((d, i) => d !== localDates[i]);
         if (changed) {
           saveStreakData(mergedDates);
           if (typeof window !== "undefined") {
-            // StreakBadge listens to this event directly.
             window.dispatchEvent(new Event(STREAK_UPDATED_EVENT));
           }
-          // Stats reads streakDates inside its useLocalStorageKey-gated
-          // effect, which does NOT listen to STREAK_UPDATED_EVENT. Bump the
-          // session-key so an open Stats mount re-runs and picks up the new
-          // dates this cycle, mirroring the grade-log path in #575. Without
-          // this Stats lags by one full pull cycle on streak updates (#592).
           bumpSessionStorageKey();
         }
       }
     } catch (e) {
-      // Best-effort - streak pull failure must not flip sync into error.
+      // Best-effort - streak merge failure must not flip sync into error.
       console.warn("[pullAndMerge] streak pull failed (non-fatal)", e);
     }
 
-    // Pull grade_log and union-merge with local (#575). Grade log entries are
-    // monotonic - keyed by `occurredAt` and never removed by sync - so
-    // mergeGradeLog (a set-union by `occurredAt`) always converges. Without
-    // this leg the accuracy sparkline, grade-breakdown bar, heatmap, and
-    // rolling-7-day on Stats are local-only and never see grades from another
-    // device.
-    //
-    // Stats reads gradeLog inside an effect gated by `useLocalStorageKey`
-    // (the SESSION_STORAGE_KEY of `poke-memory:review-session:v1`). To wake
-    // an open Stats mount after the merge we dispatch a synthetic storage
-    // event for that key - the same channel `saveSession` already uses
-    // earlier in this function - so the effect re-runs and `loadGradeLog`
-    // returns the freshly-written log.
+    // Apply grade_log fetched in the parallel wave (#575).
+    // Merge against fresh IDB contents inside the same serialised readwrite
+    // transaction used by appendGradeEntry and removeGradeEntry so an in-flight
+    // same-tab or cross-tab append/undo is never erased by a stale snapshot.
     try {
-      const cloudLog = await pullGradeLog(client, userId);
       if (cloudLog !== null) {
-        const localLog = await loadGradeLog();
-        const mergedLog = mergeGradeLog(localLog, cloudLog);
-        // Length-only check: mergeGradeLog is a set-union by `occurredAt`, and
-        // the only way merged.length === local.length is "every cloud entry
-        // shares its occurredAt with a local entry" - which means cloud
-        // contributes nothing new. Avoiding the write in that case skips a
-        // useless IDB round-trip and the synthetic event below.
-        if (mergedLog.length !== localLog.length) {
-          await saveGradeLog(mergedLog);
-          // Re-fire saveSession's notification channel so an open Stats mount
-          // re-runs its useLocalStorageKey effect and reads the freshly-
-          // written grade_log without waiting for the next pull cycle.
-          bumpSessionStorageKey();
-        }
-        // Re-push local entries the cloud lacks (#2117): an append push that
-        // failed, or a grade held for undo when the tab died, never reaches the
-        // cloud otherwise. Runs only here, after a successful pull, so
-        // pull-before-push holds; skipped under the superuser write-guard.
-        // Best-effort: a failure is warned inside and never affects the result.
-        // Note: a null settings row (pull failed OR never written) makes the
-        // reset cutoff null, and the tombstone wipe above is skipped too, so a
-        // pre-reset row can reach the DB trigger. The leg bisects failed
-        // batches, and caps rows/requests per cycle, for exactly that reason.
-        if (!superuserPaused) {
-          await repushLocalGradeLog(client, userId, localLog, cloudLog, {
-            lastResetAt: pulledRow?.lastResetAt ?? null,
-          });
+        const result = await mergeGradeLogAtomic((current) =>
+          mergeGradeLog(current, cloudLog),
+        );
+        if (result !== null) {
+          if (result.changed) {
+            bumpSessionStorageKey();
+          }
+          if (!superuserPaused) {
+            await repushLocalGradeLog(client, userId, result.localLog, cloudLog, {
+              lastResetAt: pulledRow?.lastResetAt ?? null,
+            });
+          }
         }
       }
     } catch (e) {
-      // Best-effort - grade-log pull failure must not flip sync into error.
+      // Best-effort - grade-log merge failure must not flip sync into error.
       console.warn("[pullAndMerge] grade-log pull failed (non-fatal)", e);
     }
 
-    // Pull push-subscription count (#1056) as a best-effort signal so the
-    // Settings page can render an accurate initial toggle state on a fresh
-    // device. Cards remain the primary contract; this leg's failure must
-    // never flip overall sync into error.
+    // Surface push-subscription count fetched in the parallel wave (#1056).
     try {
-      const count = await pullPushSubscriptionCount(client, userId);
-      if (count !== null && typeof window !== "undefined") {
+      if (pushCount !== null && typeof window !== "undefined") {
         window.dispatchEvent(
           new CustomEvent("poke-memory:push-subscriptions-pulled", {
-            detail: { count },
+            detail: { count: pushCount },
           }),
         );
       }
@@ -608,21 +601,17 @@ export async function pullAndMerge(
       console.warn("[pullAndMerge] push-subscription pull failed (non-fatal)", e);
     }
 
-    // Re-read the latest SyncStatus immediately before writing so concurrent
-    // writes from markPushSucceeded/markPushFailed/markStructuralSyncError or
-    // the unload handler are not clobbered by the stale `syncStatus` snapshot
-    // taken at the top of this function (F24 / #1856). Only the pull-specific
-    // fields (lastPullAt, lastSettingsPullAt, lastSeenResetAt, ownerUserId) are
-    // overridden; all other fields (lastPushFailed, structuralSyncError, etc.)
-    // are preserved from the freshly-loaded state.
-    //
-    // guardAccountSwitch has already recorded `userId` as the owner; a whole pull
-    // settles a guest's claim. If the device has passed to another account since,
-    // this save, like every one above, does nothing (deviceOwner.ts).
     const latestSyncStatus = loadSyncStatus();
+    // On an incremental pull that returned zero modified rows, keep the
+    // previous server-derived `lastPullAt` cursor rather than advancing to the
+    // local device clock (protects against clock skew).
+    const nextLastPullAt =
+      usedIncrementalCards && cloudRows.length === 0 && prevLastPullAt !== null
+        ? prevLastPullAt
+        : maxCloudUpdatedAt(cloudRows);
     saveSyncStatus({
       ...latestSyncStatus,
-      lastPullAt: maxCloudUpdatedAt(cloudRows),
+      lastPullAt: nextLastPullAt,
       lastSettingsPullAt: nextLastSettingsPullAt,
       lastSeenResetAt: pulledRow?.lastResetAt ?? latestSyncStatus.lastSeenResetAt,
       ownerUserId: userId,

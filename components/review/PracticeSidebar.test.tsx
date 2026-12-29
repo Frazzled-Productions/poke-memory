@@ -174,6 +174,20 @@ describe("PracticeSidebar - non-zero grades", () => {
     expect(screen.getByText("Easy")).toBeInTheDocument();
   });
 
+  it("gives each recent grade its own colour and shape", async () => {
+    renderWithIntl(<PracticeSidebar />);
+    const strip = await screen.findByRole("img");
+    const dots = Array.from(strip.children);
+    const byTitle = new Map(dots.map((d) => [d.getAttribute("title"), d.className]));
+
+    expect(byTitle.get("Good")).toContain("bg-grade-good rounded-full");
+    expect(byTitle.get("Easy")).toContain("bg-grade-easy [clip-path:");
+    expect(byTitle.get("Hard")).toContain("bg-grade-hard [clip-path:");
+    expect(byTitle.get("Again")).toContain("bg-grade-again rounded-none");
+    expect(byTitle.get("Hard")).not.toBe(byTitle.get("Easy"));
+    for (const dot of dots) expect(dot).toHaveAttribute("aria-hidden", "true");
+  });
+
   it("renders per-grade counts correctly", async () => {
     renderWithIntl(<PracticeSidebar />);
 

@@ -202,6 +202,12 @@ export type UserSettingsRow = {
   updatedAt: string | null;
   /** ISO timestamp of the user's last `reset_all_progress` call. Null = no reset on record. See migration 022 / issue #576. */
   lastResetAt: string | null;
+  /**
+   * Regional preference scalar columns (`timezone`, `date_format`,
+   * `push_notification_hour`) folded into the single `user_settings` read so
+   * `pullAndMerge` avoids a second HTTP round-trip to the same row.
+   */
+  regionalPrefs?: RegionalPrefs | null;
 };
 
 /**
@@ -266,7 +272,7 @@ async function readUserSettingsRow(
   try {
     const { data, error } = await client
       .from("user_settings")
-      .select("settings, updated_at, last_reset_at")
+      .select("settings, updated_at, last_reset_at, timezone, date_format, push_notification_hour")
       .eq("user_id", userId)
       .maybeSingle();
     if (error) return "failed";
@@ -279,15 +285,26 @@ async function readUserSettingsRow(
       settings: unknown;
       updated_at: string | undefined;
       last_reset_at: string | undefined;
+      timezone?: string | null;
+      date_format?: string | null;
+      push_notification_hour?: number | null;
     };
     const validSettings =
       typeof row.settings === "object" &&
       row.settings !== null &&
       Object.keys(row.settings as Record<string, unknown>).length > 0;
+    const timezone = typeof row.timezone === "string" ? row.timezone : null;
+    const dateFormat = validateDateFormat(row.date_format ?? null);
+    const pushNotificationHour = validatePushNotificationHour(row.push_notification_hour);
+    const regionalPrefs: RegionalPrefs | null =
+      timezone === null && dateFormat === null && pushNotificationHour === null
+        ? null
+        : { timezone, dateFormat, pushNotificationHour };
     return {
       settings: validSettings ? (row.settings as UserSettings) : null,
       updatedAt: row.updated_at ?? null,
       lastResetAt: row.last_reset_at ?? null,
+      ...(regionalPrefs !== null ? { regionalPrefs } : {}),
     };
   } catch {
     return "failed";

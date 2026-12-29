@@ -1,3 +1,4 @@
+import { sameOrigin } from "@/lib/api/sameOrigin";
 import { NextResponse } from "next/server";
 import { parseJsonBody } from "@/lib/api/parseJsonBody";
 import { requireAuth } from "@/lib/auth/requireAuth";
@@ -46,16 +47,27 @@ const MAX_GRADE_LOG_ENTRIES = 200;
 // Every read and write goes through forUser (lib/db/scope.ts), pinned to the
 // session user.
 export async function POST(request: Request) {
-  const parsed = await parseJsonBody<BeaconPayload>(request);
+  const response = await handlePost(request);
+  response.headers.set("Cache-Control", "no-store");
+  return response;
+}
+
+async function handlePost(request: Request) {
+  if (!sameOrigin(request)) return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
+  const auth = await requireAuth(request, { withOkField: true });
+  if (auth instanceof NextResponse) return auth;
+
+  const parsed = await parseJsonBody<BeaconPayload>(request, 512_000);
   if (parsed instanceof NextResponse) return parsed;
   const payload = parsed.data;
 
-  if (!Array.isArray(payload.cards)) {
+  if (
+    !Array.isArray(payload.cards) || payload.cards.length > 500 ||
+    payload.cards.some((card) => !card || typeof card !== "object" || Array.isArray(card))
+  ) {
     return NextResponse.json({ ok: false, error: "invalid_payload" }, { status: 400 });
   }
 
-  const auth = await requireAuth(request, { withOkField: true });
-  if (auth instanceof NextResponse) return auth;
   // One tab can still hold the first account's grades after another has signed in
   // as someone else. Refuse them, as the data gateway refuses another user's row.
   if ([payload, ...payload.cards].some((p) => names(p) && names(p) !== auth.user.id)) {

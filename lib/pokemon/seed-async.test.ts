@@ -86,11 +86,19 @@ describe("loadSeed", () => {
     expect(seed.seedReverseEvolutionCards.length).toBe(SEED_REVERSE_EVOLUTION_CARDS.length);
   });
 
-  it("calls fetch exactly twice (one for core, one for chains) on the first load", async () => {
+  it("calls fetch exactly twice (one for core, one for chains) with same-origin credentials on the first load", async () => {
     const fetchMock = makeFetchMock();
     vi.stubGlobal("fetch", fetchMock);
     await loadSeed();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/pokemon-data/generated-core.json",
+      { credentials: "same-origin" },
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/pokemon-data/generated-chains.json",
+      { credentials: "same-origin" },
+    );
   });
 
   it("calling loadSeed() twice concurrently shares one in-flight fetch pair (no extra fetches)", async () => {

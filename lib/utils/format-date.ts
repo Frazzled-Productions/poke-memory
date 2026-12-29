@@ -78,13 +78,31 @@ export function todayInTimezone(tz: string, now: Date = new Date()): string {
  * intentionally ignored - whichever zone produced the ISO string, the string
  * itself is the day to display.
  */
+// Cached static UTC formatters for formatDate and formatMonthYear so
+// rendering up to 1,025 Pasture/heatmap dates allocates at most one formatter
+// per format variant instead of constructing Intl.DateTimeFormat per call.
+const _staticDateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getStaticDateFormatter(
+  key: string,
+  locale: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  let fmt = _staticDateFormatters.get(key);
+  if (fmt === undefined) {
+    fmt = new Intl.DateTimeFormat(locale, options);
+    _staticDateFormatters.set(key, fmt);
+  }
+  return fmt;
+}
+
 export function formatDate(iso: string, fmt: DateFormat, tz?: string): string {
   void tz;
   try {
     const d = new Date(iso + "T12:00:00Z");
     if (fmt === "iso") {
       // Weekday + ISO string is the clearest representation for this format.
-      const weekday = new Intl.DateTimeFormat("en-GB", {
+      const weekday = getStaticDateFormatter("iso-weekday", "en-GB", {
         timeZone: "UTC",
         weekday: "short",
       }).format(d);
@@ -95,7 +113,7 @@ export function formatDate(iso: string, fmt: DateFormat, tz?: string): string {
     // which existing call sites produced - centralised here to remove raw Intl calls
     // from components (#1456).
     if (fmt === "dmy-year") {
-      return new Intl.DateTimeFormat("en-GB", {
+      return getStaticDateFormatter("dmy-year", "en-GB", {
         timeZone: "UTC",
         day: "numeric",
         month: "short",
@@ -103,25 +121,29 @@ export function formatDate(iso: string, fmt: DateFormat, tz?: string): string {
       }).format(d);
     }
     if (fmt === "mdy-year") {
-      return new Intl.DateTimeFormat("en-US", {
+      return getStaticDateFormatter("mdy-year", "en-US", {
         timeZone: "UTC",
         day: "numeric",
         month: "short",
         year: "numeric",
       }).format(d);
     }
-    const opts: Intl.DateTimeFormatOptions = {
+    if (fmt === "dmy") {
+      // en-GB naturally orders day before month.
+      return getStaticDateFormatter("dmy", "en-GB", {
+        timeZone: "UTC",
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+      }).format(d);
+    }
+    // mdy - en-US orders month before day.
+    return getStaticDateFormatter("mdy", "en-US", {
       timeZone: "UTC",
       weekday: "short",
       day: "numeric",
       month: "short",
-    };
-    if (fmt === "dmy") {
-      // en-GB naturally orders day before month.
-      return new Intl.DateTimeFormat("en-GB", opts).format(d);
-    }
-    // mdy - en-US orders month before day.
-    return new Intl.DateTimeFormat("en-US", { ...opts, month: "short" }).format(d);
+    }).format(d);
   } catch {
     return iso;
   }
@@ -187,7 +209,7 @@ export function formatMonthYear(iso: string, fmt: DateFormat): string {
     }
     const d = new Date(iso + "T12:00:00Z");
     const localeTag = fmt === "mdy" || fmt === "mdy-year" ? "en-US" : "en-GB";
-    return new Intl.DateTimeFormat(localeTag, {
+    return getStaticDateFormatter(`month-year-${localeTag}`, localeTag, {
       timeZone: "UTC",
       month: "long",
       year: "numeric",

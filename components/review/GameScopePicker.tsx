@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import { useTranslations } from "next-intl";
 import {
   VERSION_GROUP_LABELS,
   versionGroupGeneration,
@@ -34,7 +35,7 @@ const UNSELECTED_PILL =
   "border-zinc-300 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900";
 const SELECTED_ACCENT = "border-rose-500 bg-rose-500 text-white";
 const PILL_BASE =
-  "rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors text-left";
+  "rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-1";
 
 /**
  * Version-group slugs present in the seed, grouped by generation number and
@@ -109,6 +110,7 @@ function genBulkLabel(slugs: string[]): string {
  * in ScopeControl (#1110).
  */
 export function GameScopePicker({ selected, onChange }: Props) {
+  const tScope = useTranslations("practice.scope");
   const { seed } = useSeed();
   const seedPokemon = seed?.seedPokemon ?? [];
   const _groupedVersionGroups = useMemo(
@@ -167,10 +169,10 @@ export function GameScopePicker({ selected, onChange }: Props) {
               <button
                 type="button"
                 onClick={() => toggleGen(slugs)}
-                className="text-xs text-rose-600 hover:underline dark:text-rose-400"
+                className="rounded text-xs text-rose-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] dark:text-rose-300"
                 aria-label={bulkAriaLabel}
               >
-                {allSelected ? "Clear all" : "Select all"}
+                {allSelected ? tScope("clearAll") : tScope("selectAll")}
               </button>
             </div>
             <div className="mt-1.5 flex flex-wrap gap-1.5">

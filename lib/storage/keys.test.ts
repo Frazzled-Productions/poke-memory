@@ -26,6 +26,7 @@ import {
   KEY_LEGACY_FAVOURITE_THEME,
   KEY_LEGACY_PRACTICE_SCOPE,
   KEY_CLIENT_SALT,
+  KEY_BOOT_SPRITE_HINT,
 } from "./keys";
 
 describe("localStorage key registry - byte-exact strings", () => {
@@ -70,4 +71,7 @@ describe("localStorage key registry - byte-exact strings", () => {
 
   it("KEY_CLIENT_SALT", () =>
     expect(KEY_CLIENT_SALT).toBe("poke-memory:client-salt:v1"));
+
+  it("KEY_BOOT_SPRITE_HINT", () =>
+    expect(KEY_BOOT_SPRITE_HINT).toBe("poke-memory:boot-sprite-hint:v1"));
 });

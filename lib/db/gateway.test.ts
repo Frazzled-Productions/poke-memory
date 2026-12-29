@@ -166,3 +166,26 @@ describe("writes", () => {
     expect(again.body.error?.code).toBe("P0001");
   });
 });
+
+it("redacts unexpected database failures", async () => {
+  const { spyD1 } = await import("./testing/spyD1");
+  const broken = spyD1(d1, { before: () => { throw new Error("private SQL"); } });
+  const result = await handleGatewayRequest(broken, alice, { kind: "select", table: "card_reviews" });
+  expect(result.body.error).toEqual({ code: "XX000", message: "internal database error", details: null, hint: null });
+});
+
+it("bounds each push column", async () => {
+  for (const [key, length] of Object.entries({ endpoint: 2048, p256dh: 256, auth_secret: 128 })) {
+    const rows = { endpoint: "https://fcm.googleapis.com/x", p256dh: "p", auth_secret: "s", [key]: "x".repeat(length + 1) };
+    expect((await run({ kind: "insert", table: "push_subscriptions", rows })).status).toBe(400);
+  }
+});
+
+it("bounds accumulated settings by UTF-8 bytes, including the first write", async () => {
+  const merge = (p_patch: Record<string, string>) =>
+    run({ kind: "rpc", name: "merge_user_settings", args: { p_patch } });
+  const value = "é".repeat(33000);
+  expect((await merge({ a: value, b: value })).status).toBe(400);
+  expect((await merge({ a: value })).status).toBe(200);
+  expect((await merge({ b: value })).status).toBe(400);
+});

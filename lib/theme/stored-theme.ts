@@ -62,7 +62,8 @@ export function validateRawFavourite(value: unknown): StoredFavouriteTheme | nul
   // look-alike host like `raw.githubusercontent.com.evil.example`.
   const needsRemoteMigration =
     rawSpriteUrl !== null && isRawGithubUserContentUrl(rawSpriteUrl);
-  const spriteUrl = needsRemoteMigration ? `/sprites/pokemon/${obj.id}.png` : rawSpriteUrl;
+  const spriteUrl = needsRemoteMigration ? `/sprites/pokemon/${obj.id}.png` :
+    rawSpriteUrl && /^\/sprites\/pokemon\/\d+\.png$/.test(rawSpriteUrl) ? rawSpriteUrl : null;
   return {
     id: obj.id,
     name,

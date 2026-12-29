@@ -92,7 +92,8 @@ export function InfoButton({
         aria-controls={panelId}
         onClick={() => setOpen((prev) => !prev)}
         onKeyDown={handleKeyDown}
-        className="inline-flex h-5 w-5 items-center justify-center rounded-full text-zinc-400 hover:text-zinc-600 dark:text-zinc-500 dark:hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-1 transition-colors"
+        // The ::after layer grows the hit box to 44x44 without moving layout.
+        className="relative after:absolute after:-inset-3 after:content-[''] inline-flex h-5 w-5 items-center justify-center rounded-full text-zinc-400 hover:text-zinc-600 dark:text-zinc-500 dark:hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-1 transition-colors"
       >
         {/* Circle-i SVG - aria-hidden because the button carries the aria-label. */}
         <svg

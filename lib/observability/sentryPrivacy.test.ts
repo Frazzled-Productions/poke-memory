@@ -174,3 +174,13 @@ describe("sentryEnvironment", () => {
     expect(sentryEnvironment("", "test")).toBe("test");
   });
 });
+
+it("strips navigation parameters at capture and on breadcrumbs without data", async () => {
+  const { onRouterTransitionStart } = await import("@/instrumentation-client");
+  const { addBreadcrumb } = await import("@sentry/nextjs");
+  const message = "/auth?code=secret#token";
+  onRouterTransitionStart(message, "push");
+  expect(addBreadcrumb).toHaveBeenCalledWith(expect.objectContaining({ message: "/auth" }));
+  const event = scrubSentryEvent({ breadcrumbs: [{ category: "navigation", message }] } as ErrorEvent);
+  expect(event.breadcrumbs?.[0].message).toBe("/auth");
+});

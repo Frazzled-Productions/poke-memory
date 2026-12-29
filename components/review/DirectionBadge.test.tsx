@@ -13,12 +13,13 @@ describe("DirectionBadge - English labels", () => {
 
   for (const [direction, label] of cases) {
     it(`renders the ${direction} badge with its label`, () => {
-      renderWithIntl(<DirectionBadge direction={direction} />);
+      const { container } = renderWithIntl(<DirectionBadge direction={direction} />);
       expect(screen.getByText(label)).toBeInTheDocument();
-      expect(screen.getByRole("status")).toHaveAttribute(
-        "aria-label",
-        `Card type: ${label}`,
-      );
+      // A passive label: no live region, and a decorative SVG icon.
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      const icon = container.querySelector("svg");
+      expect(icon).toHaveAttribute("aria-hidden", "true");
+      expect(icon).toHaveAttribute("stroke-width", "1.75");
     });
   }
 });

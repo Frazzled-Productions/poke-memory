@@ -293,3 +293,16 @@ const MT_BANNER_DISMISSED_PREFIX = "poke-memory:mt-banner-dismissed";
 export function mtBannerDismissedKey(locale: string): string {
   return `${MT_BANNER_DISMISSED_PREFIX}:${locale}`;
 }
+
+// ─── Boot sprite preload hint ────────────────────────────────────────────────
+
+/**
+ * Validated WebP sprite URLs for the user's current Practice card. Written by
+ * `ReviewSession` whenever the active card changes, and read synchronously by
+ * the inline `<head>` boot script in `app/layout.tsx` on `/` so returning
+ * visits begin fetching the first visible sprite(s) before React hydrates.
+ *
+ * Local-only performance hint (contains only static `/sprites/pokemon/webp/...`
+ * paths, no PII or progress). Automatically swept by `clearLocalProgress`.
+ */
+export const KEY_BOOT_SPRITE_HINT = "poke-memory:boot-sprite-hint:v1";

@@ -26,7 +26,14 @@
  * users.
  */
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslations } from "next-intl";
 
 // ─── Icons (lucide-style, currentColor, matches BottomTabBar strokeWidth) ──────
@@ -94,6 +101,50 @@ const TONE_CLASS = {
     "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300",
 } as const;
 
+// ─── Viewport clamping ────────────────────────────────────────────────────────
+
+const VIEWPORT_MARGIN = 8;
+
+/**
+ * Horizontal offset (px) that keeps an anchored popover inside the viewport. A
+ * max-width alone cannot: the anchor may sit right against a screen edge. Also
+ * used by `LanguageSwitcher`.
+ */
+export function useViewportClamp(
+  ref: React.RefObject<HTMLElement | null>,
+  open: boolean,
+): number {
+  const [shift, setShift] = useState(0);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setShift(0);
+      return;
+    }
+    function measure() {
+      const el = ref.current;
+      const width = document.documentElement.clientWidth;
+      if (!el || width === 0) return;
+      const rect = el.getBoundingClientRect();
+      setShift((previous) => {
+        // Measure from the unshifted position so re-runs do not drift.
+        const left = rect.left - previous;
+        const right = rect.right - previous;
+        if (left < VIEWPORT_MARGIN) return VIEWPORT_MARGIN - left;
+        if (right > width - VIEWPORT_MARGIN) {
+          return width - VIEWPORT_MARGIN - right;
+        }
+        return 0;
+      });
+    }
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [ref, open]);
+
+  return shift;
+}
+
 // ─── Popover ──────────────────────────────────────────────────────────────────
 
 /**
@@ -118,6 +169,11 @@ function PillPopover({
   wrapperRef: React.RefObject<HTMLSpanElement | null>;
   onClose: () => void;
 }) {
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const shift = useViewportClamp(popoverRef, true);
+  // The caret counter-shifts so it keeps pointing at the chip.
+  const caretStyle = shift ? { marginLeft: -shift } : undefined;
+
   // Escape key closes the popover.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -143,17 +199,21 @@ function PillPopover({
 
   return (
     <div
+      ref={popoverRef}
       id={id}
       role="tooltip"
-      className="absolute left-1/2 top-full z-50 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-lg border border-zinc-200 bg-background px-3 py-2 text-xs font-medium text-foreground shadow-lg dark:border-zinc-700"
+      style={shift ? { transform: `translateX(${shift}px)` } : undefined}
+      className="absolute left-1/2 top-full z-50 mt-1.5 w-max max-w-[min(16rem,calc(100vw-1rem))] -translate-x-1/2 rounded-lg border border-zinc-200 bg-background px-3 py-2 text-xs font-medium text-foreground shadow-lg dark:border-zinc-700"
     >
       {/* Caret pointing up toward the chip */}
       <span
         aria-hidden="true"
+        style={caretStyle}
         className="absolute -top-1.5 left-1/2 -translate-x-1/2 border-4 border-transparent border-b-zinc-200 dark:border-b-zinc-700"
       />
       <span
         aria-hidden="true"
+        style={caretStyle}
         className="absolute -top-1 left-1/2 -translate-x-1/2 border-4 border-transparent border-b-background"
       />
       {description}

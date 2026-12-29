@@ -491,7 +491,7 @@ The routes SHALL read the `timezone` column, not the device's clock. Settings SH
 Cites: `app/settings/page.tsx:535-551`, `:573-584`, `:1745-1757`, `lib/sync/settings.ts:77-99`, `lib/sync/pullAndMerge.ts:483`, `send-daily:645-646`, `send-nudge:233`.
 
 ### Requirement: The resubscribe route replaces a rotated subscription
-`POST /api/push/resubscribe` SHALL parse the JSON body, answer 400 `invalid_json` or `invalid_payload` unless `endpoint` is a string on a known push host and `p256dh` and `auth` are non-empty strings, then require a session (401 `unauthorized`), delete the caller's row for that endpoint and insert the new one. Failures SHALL answer 500 `delete_failed` or `insert_failed`. It SHALL NOT remove the row for the previous endpoint.
+Rotation SHALL require exact Origin, a session and a JSON object within 8192 bytes. Both gateway and rotation SHALL cap endpoint, p256dh and auth secret at 2048, 256 and 128 characters. Rotation SHALL require a known host and non-empty keys, replace only the caller's row for this endpoint and report delete_failed or insert_failed on database errors.
 
 #### Scenario: Signed out
 - **WHEN** a valid body arrives with no session

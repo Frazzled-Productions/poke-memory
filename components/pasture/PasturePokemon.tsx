@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useCallback, useEffect } from "react";
+import { memo, useRef, useState, useCallback, useEffect } from "react";
 import Image from "next/image";
 import { useTranslations } from "next-intl";
 import type { NameReviewCard } from "@/lib/review/session";
@@ -30,7 +30,7 @@ const HOP_DURATION_MS = 600;
  * - Long-press (500 ms): opens a detail popover with name, mastery date, and
  *   scheduledDays. Tap-outside or Escape dismisses.
  */
-export function PasturePokemon({ card, onMarkSeen }: Props) {
+export const PasturePokemon = memo(function PasturePokemon({ card, onMarkSeen }: Props) {
   const t = useTranslations("pasture");
   const { name: localeName } = useLocalePokemonName(card.speciesId, card.name);
   const { locale: pokemonLocale } = usePokemonLocaleContext();
@@ -155,14 +155,13 @@ export function PasturePokemon({ card, onMarkSeen }: Props) {
     };
   }, [showPopover]);
 
-  // Routes through formatDate (lib/utils/format-date.ts) so raw
-  // toLocaleDateString calls are banned from components (#1456 lint rule).
-  // "dmy-year" gives en-GB ordering ("18 May 2026") with year included.
-  // "UTC" timezone: firstSeen is a "YYYY-MM-DD" string; formatDate parses it
-  // at noon UTC so no DST shift occurs.
-  const firstSeenLabel = card.state.firstSeen
-    ? formatDate(card.state.firstSeen, "dmy-year", "UTC")
-    : "Unknown";
+  // Compute firstSeenLabel lazily only while the popover is actually open so
+  // rendering up to 1,025 pasture sprites incurs zero date-formatting work.
+  const firstSeenLabel = showPopover
+    ? card.state.firstSeen
+      ? formatDate(card.state.firstSeen, "dmy-year", "UTC")
+      : "Unknown"
+    : "";
 
   const spriteClass = [
     isHopping ? styles.spriteHop : styles.spriteBob,
@@ -228,4 +227,4 @@ export function PasturePokemon({ card, onMarkSeen }: Props) {
       )}
     </div>
   );
-}
+});

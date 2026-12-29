@@ -1,6 +1,6 @@
 import { screen, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { renderWithIntl } from "@/components/test-utils/renderWithIntl";
 
 // ---------------------------------------------------------------------------
@@ -195,6 +195,20 @@ function makeAltForm(overrides: Partial<SeedPokemon> = {}): SeedPokemon {
     ...overrides,
   });
 }
+
+// Locale-names sidecar: only consulted when the Pokémon-name locale is not "en".
+vi.mock("@/lib/pokemon/localeNames", () => {
+  const NAMES: Record<string, Record<number, [string, string]>> = {
+    ja: { 1: ["フシギダネ", "Fushigidane"], 2: ["フシギソウ", "Fushigisou"] },
+    "zh-Hans": { 1: ["妙蛙种子", "miào wā zhǒng zǐ"], 2: ["妙蛙草", "miào wā cǎo"] },
+    "zh-Hant": { 1: ["妙蛙種子", "miào wā zhǒng zǐ"], 2: ["妙蛙草", "miào wā cǎo"] },
+  };
+  return {
+    loadLocaleNames: () => Promise.resolve(new Map()),
+    getLocaleName: (id: number, locale: string) => NAMES[locale]?.[id]?.[0],
+    getTransliteration: (id: number, locale: string) => NAMES[locale]?.[id]?.[1],
+  };
+});
 
 // ---------------------------------------------------------------------------
 // Import the component under test after mocks are set up
@@ -1156,5 +1170,60 @@ describe("PokemonDetailDisclosure - learn-first question uses species-level mast
       await Promise.resolve();
     });
     expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tests - CJK name, transliteration and lang attributes
+// ---------------------------------------------------------------------------
+
+describe("PokemonDetailDisclosure - transliteration", () => {
+  const CHAIN = [
+    { speciesId: 1, name: "Bulbasaur", evolvesFromId: null },
+    { speciesId: 2, name: "Ivysaur", evolvesFromId: 1 },
+  ];
+
+  beforeEach(() => {
+    mockCardClass.value = "mastered";
+    mockPretendAllMastered.value = false;
+    mockPokemonLocale.value = "en";
+  });
+
+  afterAll(() => {
+    mockPokemonLocale.value = "en";
+  });
+
+  it.each([
+    ["ja", "フシギダネ", "Fushigidane", "ja-Latn", "フシギソウ"],
+    ["zh-Hans", "妙蛙种子", "miào wā zhǒng zǐ", "zh-Latn", "妙蛙草"],
+    ["zh-Hant", "妙蛙種子", "miào wā zhǒng zǐ", "zh-Latn", "妙蛙草"],
+  ])("shows the %s name and transliteration with their own lang", async (locale, name, latin, latinLang, evo) => {
+    mockPokemonLocale.value = locale;
+    renderWithIntl(<PokemonDetailDisclosure pokemon={makePokemon({ evolutionChain: CHAIN })} />);
+
+    expect(await screen.findByText(latin)).toHaveAttribute("lang", latinLang);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(name);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveAttribute("lang", locale);
+    // Evolution chain nodes are localised too.
+    expect(await screen.findByText(evo)).toHaveAttribute("lang", locale);
+  });
+
+  it("shows neither transliteration nor lang in English", () => {
+    renderWithIntl(<PokemonDetailDisclosure pokemon={makePokemon()} />);
+    expect(screen.getByRole("heading", { level: 1 })).not.toHaveAttribute("lang");
+    expect(screen.queryByText("Fushigidane")).not.toBeInTheDocument();
+  });
+
+  it("locked: shows no name or transliteration, and a dark-mode silhouette", () => {
+    mockPokemonLocale.value = "ja";
+    mockCardClass.value = "locked";
+    const { container } = renderWithIntl(<PokemonDetailDisclosure pokemon={makePokemon()} />);
+    expect(container.innerHTML).not.toContain("Fushigidane");
+    expect(container.innerHTML).not.toContain("フシギダネ");
+    expect(screen.getByRole("img", { name: "#001 (locked)" })).toHaveClass(
+      "brightness-0",
+      "dark:invert",
+      "dark:opacity-25",
+    );
   });
 });

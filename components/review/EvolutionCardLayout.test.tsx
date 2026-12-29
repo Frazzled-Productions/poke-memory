@@ -22,6 +22,11 @@ vi.mock("next/image", () => ({
   ),
 }));
 
+const { mockLocale } = vi.hoisted(() => ({ mockLocale: { current: "en" } }));
+vi.mock("@/lib/i18n/PokemonLocaleContext", () => ({
+  usePokemonLocaleContext: () => ({ locale: mockLocale.current }),
+}));
+
 vi.mock("@/lib/audio/tts", () => ({ speakName: vi.fn() }));
 
 // Return the English name synchronously so layout tests are deterministic.
@@ -215,3 +220,25 @@ describe("EvolutionCardLayout - locale-aware name rendering (#1260)", () => {
   });
 });
 
+
+describe("EvolutionCardLayout - transliteration", () => {
+  it.each([
+    ["ja", "post", 5, "リザード", "Rizaado", "ja-Latn"],
+    ["zh-Hans", "pre", 4, "小火龙", "xiǎo huǒ lóng", "zh-Latn"],
+  ])("tags the %s name and its transliteration", (locale, hiddenSide, answerId, name, latin, latinLang) => {
+    mockLocale.current = locale;
+    mockUseLocalePokemonName.mockImplementation((id, english) =>
+      id === answerId ? { name, transliteration: latin } : { name: english, transliteration: null },
+    );
+    const { container } = render(
+      <EvolutionCardLayout {...BASE_PROPS} hiddenSide={hiddenSide as "pre" | "post"} preEvoId={4} postEvoId={5} answerId={answerId} revealed />,
+    );
+    expect(screen.getByText(name, { selector: "span" })).toHaveAttribute("lang", locale);
+    expect(screen.getByText(latin)).toHaveAttribute("lang", latinLang);
+    // The announcement region is the answer block, not the sprite row.
+    const live = container.querySelector("[aria-live]")!;
+    expect(live).toHaveTextContent(name);
+    expect(live.querySelector("img")).toBeNull();
+    mockLocale.current = "en";
+  });
+});

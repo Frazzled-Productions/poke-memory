@@ -81,3 +81,24 @@ describe("BadgeToast", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("BadgeToast - placement and locale", () => {
+  it("sits above the bottom tab bar on mobile and animates only with motion allowed", () => {
+    renderWithIntl(
+      <BadgeToast badgeName="Cascade Badge" badgeDescription="x" onDismiss={() => {}} />,
+    );
+    expect(screen.getByRole("status").className).toContain(
+      "bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))]",
+    );
+    expect(screen.getByRole("status").className).toContain("md:bottom-4");
+    expect(screen.getByRole("button").className).toContain("motion-safe:animate-toast-in");
+  });
+
+  it("localises the eyebrow in Japanese", () => {
+    renderJa(
+      <BadgeToast badgeName="Cascade Badge" badgeDescription="x" onDismiss={() => {}} />,
+    );
+    expect(screen.getByText("バッジ獲得")).toBeInTheDocument();
+    expect(screen.queryByText("Badge earned")).not.toBeInTheDocument();
+  });
+});

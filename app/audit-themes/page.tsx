@@ -9,6 +9,19 @@ import {
   BRAND_DEFAULT_COLORS,
   type ThemeColors,
 } from "@/lib/theme/curated-pokemon";
+import { contrastRatio } from "@/lib/theme/contrast";
+import { GRADE_CLASSES, type GradeKey } from "@/lib/theme/grade-palette";
+
+const GRADE_KEYS: GradeKey[] = ["again", "hard", "good", "easy"];
+
+function isDarkLabel(label: string): boolean {
+  return label.endsWith("dark");
+}
+
+function toHex(rgb: string): string {
+  const [r, g, b] = rgb.slice(4, -1).split(",").map(Number);
+  return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+}
 
 // Mirror the sRGB color-mix performed in app/globals.css. Keep the percentages
 // in sync with the CSS - this page exists to verify those exact blends.
@@ -27,7 +40,6 @@ function mix(a: string, b: string, pct: number): string {
 
 function compute(colors: ThemeColors, intensity: ThemeIntensity, dark: boolean) {
   const primary = colors.primary;
-  const fgOnPrimary = colors.fgOnPrimary;
   if (intensity === "accents") {
     if (dark) {
       return {
@@ -57,15 +69,17 @@ function compute(colors: ThemeColors, intensity: ThemeIntensity, dark: boolean) 
     };
   }
   if (dark) {
+    // Dark full keeps the #ededed baseline foreground (globals.css does not
+    // override --foreground here), so the preview must not use fgOnPrimary.
     return {
       bg: mix(primary, "#000000", 0.75),
-      fg: fgOnPrimary,
-      surfaceRaised: mix(primary, "#65656d", 0.25),
+      fg: "#ededed",
+      surfaceRaised: mix(primary, "#3f3f45", 0.25),
     };
   }
   return {
     bg: primary,
-    fg: fgOnPrimary,
+    fg: colors.fgOnPrimary,
     surfaceRaised: mix(primary, "#ffffff", 0.32),
   };
 }
@@ -85,6 +99,7 @@ function Swatch({
   fg: string;
   label: string;
 }) {
+  const surfaceFg = isDarkLabel(label) ? "#ededed" : "#171717";
   return (
     <div
       style={{
@@ -108,18 +123,20 @@ function Swatch({
           boxShadow: "0 1px 2px rgba(0,0,0,0.15)",
         }}
       >
-        <button className="rounded px-2 py-1 text-[10px] font-semibold bg-red-500 text-white ring-1 ring-black/15 shadow-md">
-          Again
-        </button>
-        <button className="rounded px-2 py-1 text-[10px] font-semibold bg-amber-500 text-white ring-1 ring-black/15 shadow-md">
-          Hard
-        </button>
-        <button className="rounded px-2 py-1 text-[10px] font-semibold bg-emerald-600 text-white ring-1 ring-black/15 shadow-md">
-          Good
-        </button>
-        <button className="rounded px-2 py-1 text-[10px] font-semibold bg-sky-500 text-white ring-1 ring-black/15 shadow-md">
-          Easy
-        </button>
+        {GRADE_KEYS.map((key) => (
+          <button
+            key={key}
+            className={`rounded px-2 py-1 text-[10px] font-semibold ring-1 ring-black/15 shadow-md ${GRADE_CLASSES[key].button}`}
+          >
+            {key}
+          </button>
+        ))}
+      </div>
+      {/* Card text sample: --surface-fg on the raised surface, with its ratio. */}
+      <div
+        style={{ background: surfaceRaised, color: surfaceFg, marginTop: 4, padding: 4, borderRadius: 6, fontSize: 10 }}
+      >
+        Card text {contrastRatio(surfaceFg, toHex(surfaceRaised)).toFixed(2)}:1
       </div>
     </div>
   );

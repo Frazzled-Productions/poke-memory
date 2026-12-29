@@ -69,8 +69,29 @@ describe("useLocalePokemonName - non-en locale", () => {
   it("returns the English name immediately on first render", () => {
     setContext("ja", true);
     const { result } = renderHook(() => useLocalePokemonName(4, "Charmander"));
-    // Synchronous initial value is always English.
+    // A cold sidecar cache means English first.
     expect(result.current.name).toBe("Charmander");
+  });
+
+  it("has the locale name on the first render when the sidecar is warm", () => {
+    setContext("ja", true);
+    mockGetLocaleName.mockReturnValue("ヒトカゲ");
+    const seen: string[] = [];
+    renderHook(() => {
+      seen.push(useLocalePokemonName(4, "Charmander").name);
+    });
+    expect(seen[0]).toBe("ヒトカゲ");
+    expect(mockLoadLocaleNames).not.toHaveBeenCalled();
+  });
+
+  it("updates from English once a cold sidecar loads", async () => {
+    setContext("ja", true);
+    mockLoadLocaleNames.mockImplementation(async () => {
+      mockGetLocaleName.mockReturnValue("ヒトカゲ");
+    });
+    const { result } = renderHook(() => useLocalePokemonName(4, "Charmander"));
+    expect(result.current.name).toBe("Charmander");
+    await waitFor(() => expect(result.current.name).toBe("ヒトカゲ"));
   });
 
   it("resolves locale name from context when locale is ja", async () => {

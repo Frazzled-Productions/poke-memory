@@ -79,6 +79,13 @@ const DISTRACTOR_C = makePokemon({ id: 4, name: "Charmander" });
 
 const DISTRACTORS = [DISTRACTOR_A, DISTRACTOR_B, DISTRACTOR_C] as const;
 
+/** A tile's accessible name carries no Pokémon name until answered. */
+function tileFor(name: string): HTMLButtonElement {
+  return document
+    .querySelector(`img[src="/sprites/${name.toLowerCase()}.png"]`)!
+    .closest("button")!;
+}
+
 // ---------------------------------------------------------------------------
 // fisherYatesShuffle - unit tests
 // ---------------------------------------------------------------------------
@@ -134,11 +141,12 @@ describe("SpritePicker", () => {
       />,
     );
 
-    // All 4 Pokémon should be present as accessible buttons.
-    expect(screen.getByRole("button", { name: "Bulbasaur" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Ivysaur" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Venusaur" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Charmander" })).toBeInTheDocument();
+    // Numbered, and no species name anywhere in a tile before answering.
+    for (const n of [1, 2, 3, 4]) {
+      const tile = screen.getByRole("button", { name: `Option ${n} of 4` });
+      expect(tile).toHaveTextContent("");
+    }
+    expect(screen.queryByRole("button", { name: /^(Bulbasaur|Ivysaur|Venusaur|Charmander)/ })).toBeNull();
   });
 
   it("shows the target Pokémon name as the prompt heading", () => {
@@ -169,13 +177,8 @@ describe("SpritePicker", () => {
           onGrade={vi.fn()}
         />,
       );
-      const buttons = Array.from(container.querySelectorAll("button[aria-label]"))
-        .filter((btn) => {
-          const label = btn.getAttribute("aria-label") ?? "";
-          return ["Bulbasaur", "Ivysaur", "Venusaur", "Charmander"].includes(label);
-        })
-        .map((btn) => btn.getAttribute("aria-label") ?? "");
-      orders.push(buttons.join(","));
+      const srcs = Array.from(container.querySelectorAll("img"), (img) => img.getAttribute("src"));
+      orders.push(srcs.join(","));
       unmount();
     }
 
@@ -211,7 +214,7 @@ describe("SpritePicker playCryOnAnswer", () => {
       />,
     );
 
-    const correctTile = screen.getByRole("button", { name: "Bulbasaur" });
+    const correctTile = tileFor("Bulbasaur");
     act(() => { fireEvent.click(correctTile); });
 
     expect(mockPlayCry).toHaveBeenCalledOnce();
@@ -229,7 +232,7 @@ describe("SpritePicker playCryOnAnswer", () => {
       />,
     );
 
-    const incorrectTile = screen.getByRole("button", { name: "Ivysaur" });
+    const incorrectTile = tileFor("Ivysaur");
     act(() => { fireEvent.click(incorrectTile); });
 
     expect(mockPlayCry).toHaveBeenCalledOnce();
@@ -247,7 +250,7 @@ describe("SpritePicker playCryOnAnswer", () => {
       />,
     );
 
-    const correctTile = screen.getByRole("button", { name: "Bulbasaur" });
+    const correctTile = tileFor("Bulbasaur");
     act(() => { fireEvent.click(correctTile); });
 
     expect(mockPlayCry).not.toHaveBeenCalled();
@@ -262,7 +265,7 @@ describe("SpritePicker playCryOnAnswer", () => {
       />,
     );
 
-    const correctTile = screen.getByRole("button", { name: "Bulbasaur" });
+    const correctTile = tileFor("Bulbasaur");
     act(() => { fireEvent.click(correctTile); });
 
     expect(mockPlayCry).not.toHaveBeenCalled();
@@ -279,7 +282,7 @@ describe("SpritePicker playCryOnAnswer", () => {
       />,
     );
 
-    const correctTile = screen.getByRole("button", { name: "Bulbasaur" });
+    const correctTile = tileFor("Bulbasaur");
     act(() => { fireEvent.click(correctTile); });
 
     // playCry is still called - with null - so the audio module handles the
@@ -319,7 +322,7 @@ describe("SpritePicker speakNameOnAnswer", () => {
       />,
     );
 
-    const correctTile = screen.getByRole("button", { name: "Bulbasaur" });
+    const correctTile = tileFor("Bulbasaur");
     act(() => { fireEvent.click(correctTile); });
 
     expect(mockPlayCry).not.toHaveBeenCalled();
@@ -338,7 +341,7 @@ describe("SpritePicker speakNameOnAnswer", () => {
       />,
     );
 
-    const correctTile = screen.getByRole("button", { name: "Bulbasaur" });
+    const correctTile = tileFor("Bulbasaur");
     act(() => { fireEvent.click(correctTile); });
 
     // playCry is called with a speakAfterCry callback (not undefined).
@@ -364,7 +367,7 @@ describe("SpritePicker speakNameOnAnswer", () => {
       />,
     );
 
-    const correctTile = screen.getByRole("button", { name: "Bulbasaur" });
+    const correctTile = tileFor("Bulbasaur");
     act(() => { fireEvent.click(correctTile); });
 
     expect(mockSpeakName).not.toHaveBeenCalled();
@@ -440,8 +443,69 @@ describe("SpritePicker - locale-aware names", () => {
         onGrade={vi.fn()}
       />,
     );
-    // Distractor tile for id=2 should use the locale name.
-    expect(screen.getByRole("button", { name: "フシギソウ" })).toBeInTheDocument();
+    // Distractor tile for id=2 should use the locale name once answered.
+    act(() => { fireEvent.click(document.querySelector('img[src="/sprites/ivysaur.png"]')!.closest("button")!); });
+    expect(screen.getByRole("button", { name: "フシギソウ (incorrect)" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Ivysaur" })).not.toBeInTheDocument();
+  });
+});
+
+describe("SpritePicker - layout stability (zero CLS)", () => {
+  it("locks explicit 2x2 grid tracks and square tile images before sprites load", () => {
+    const { container } = renderWithIntl(
+      <SpritePicker
+        targetPokemon={TARGET}
+        distractors={DISTRACTORS}
+        onGrade={vi.fn()}
+      />,
+    );
+    const grid = screen.getByRole("group", { name: /which pok/i });
+    expect(grid.className).toContain("grid-cols-2");
+    expect(grid.className).toContain("grid-rows-2");
+
+    const imgs = container.querySelectorAll("img");
+    expect(imgs).toHaveLength(4);
+    for (const img of imgs) {
+      expect(img.className).toContain("aspect-square");
+    }
+  });
+});
+
+describe("SpritePicker - number keys", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("chooses the tile at that position, then names every tile", () => {
+    const onGrade = vi.fn();
+    const onWindow = vi.fn();
+    window.addEventListener("keydown", onWindow);
+    renderWithIntl(
+      <SpritePicker targetPokemon={TARGET} distractors={DISTRACTORS} onGrade={onGrade} />,
+    );
+    const second = screen.getByRole("button", { name: "Option 2 of 4" });
+    const secondIsCorrect = second.querySelector("img")!.getAttribute("src") === TARGET.spriteUrl;
+
+    fireEvent.keyDown(document.body, { key: "2" });
+    // Claimed, so ReviewSession's window listener cannot also grade it.
+    expect(onWindow).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Bulbasaur (correct)" })).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: "1" });
+    act(() => { vi.runAllTimers(); });
+    expect(onGrade).toHaveBeenCalledTimes(1);
+    expect(onGrade).toHaveBeenCalledWith(secondIsCorrect);
+    window.removeEventListener("keydown", onWindow);
+  });
+
+  it("ignores modified digits and digits typed into a field", () => {
+    renderWithIntl(
+      <>
+        <input aria-label="field" />
+        <SpritePicker targetPokemon={TARGET} distractors={DISTRACTORS} onGrade={vi.fn()} />
+      </>,
+    );
+    fireEvent.keyDown(document.body, { key: "1", metaKey: true });
+    screen.getByLabelText("field").focus();
+    fireEvent.keyDown(screen.getByLabelText("field"), { key: "1" });
+    expect(screen.getByRole("button", { name: "Option 1 of 4" })).toBeEnabled();
   });
 });

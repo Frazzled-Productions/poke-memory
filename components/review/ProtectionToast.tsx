@@ -3,11 +3,7 @@
 import { useEffect } from "react";
 import { useLatestRef } from "@/lib/hooks/useLatestRef";
 import { useTranslations } from "next-intl";
-import {
-  cardPanel,
-  sectionLabel,
-  mutedText,
-} from "@/lib/utils/class-names";
+import { cardPanel } from "@/lib/utils/class-names";
 
 export type ProtectionToastKind = "earned" | "spent" | "earned-and-spent";
 
@@ -60,23 +56,35 @@ export function ProtectionToast({ kind, streakCount, onDismiss }: Props) {
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center px-4 pb-[max(env(safe-area-inset-bottom,0px),1rem)]"
+      className="pointer-events-none fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] z-50 flex justify-center px-4 md:bottom-4"
     >
       <button
         type="button"
         onClick={onDismiss}
         aria-label={t("tokenToastDismiss")}
-        className={`pointer-events-auto flex max-w-md items-start gap-3 text-left shadow-lg transition-transform hover:scale-[1.01] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 ${cardPanel}`}
+        className={`pointer-events-auto motion-safe:animate-toast-in flex max-w-md items-start gap-3 text-left shadow-lg transition-transform hover:scale-[1.01] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 ${cardPanel}`}
       >
         <span
           aria-hidden="true"
-          className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-lg dark:bg-zinc-800"
+          className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
         >
-          🛡
+          <svg
+            className="size-5"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+          </svg>
         </span>
         <span className="flex flex-col gap-0.5">
-          <span className={sectionLabel}>{heading}</span>
-          <span className={mutedText}>{message}</span>
+          <span className="text-xs font-semibold uppercase tracking-wide text-surface-muted">
+            {heading}
+          </span>
+          <span className="text-sm text-surface-muted">{message}</span>
         </span>
       </button>
     </div>

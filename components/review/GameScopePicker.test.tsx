@@ -1,5 +1,16 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render as rtlRender, screen, within } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { NextIntlClientProvider } from "next-intl";
+import en from "@/messages/en.json";
+
+function render(ui: ReactElement) {
+  return rtlRender(
+    <NextIntlClientProvider locale="en" messages={en}>
+      {ui}
+    </NextIntlClientProvider>,
+  );
+}
 import userEvent from "@testing-library/user-event";
 import { GameScopePicker } from "./GameScopePicker";
 
@@ -22,6 +33,13 @@ describe("GameScopePicker", () => {
     // Gen I and IX should both be present given the current seed.
     expect(screen.getByText("Generation I")).toBeInTheDocument();
     expect(screen.getByText("Generation IX")).toBeInTheDocument();
+  });
+
+  it("gives pills and bulk toggles a visible focus ring", () => {
+    render(<GameScopePicker selected={[]} onChange={() => {}} />);
+    for (const button of screen.getAllByRole("button")) {
+      expect(button).toHaveClass("focus-visible:ring-2");
+    }
   });
 
   it("renders the marketing label as the pill text", () => {

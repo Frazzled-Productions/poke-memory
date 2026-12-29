@@ -134,6 +134,7 @@ export default function BiomeLandscapePage({
 
   useEffect(() => {
     if (seed === null) return; // wait for seed to load
+    let cancelled = false;
     const currentSeed = seed; // capture non-null reference for async closure
     async function load() {
       if (flags.pretendAllMastered) {
@@ -145,9 +146,10 @@ export default function BiomeLandscapePage({
           subjectKey: String(p.id),
           state: { ...initialReviewState(new Date()), seenInPasture: true },
         }));
-        setMasteredCards(all);
+        if (!cancelled) setMasteredCards(all);
       } else {
         const session = await loadSession();
+        if (cancelled) return;
         const { pokemonNameLocale } = loadSettings();
         if (session) {
           // Hydrate so each card carries the full seed fields (habitat,
@@ -170,19 +172,23 @@ export default function BiomeLandscapePage({
           // points, not only Practice (#1506).
           if (anyHealed) {
             await saveSession({ cards: hydrated, limits: session.limits });
+            if (cancelled) return;
           }
           const cards = filterMastered(
             hydrated,
             false,
             pokemonNameLocale,
           ) as NameReviewCard[];
-          setMasteredCards(cards);
+          if (!cancelled) setMasteredCards(cards);
         } else {
-          setMasteredCards([]);
+          if (!cancelled) setMasteredCards([]);
         }
       }
     }
     void load();
+    return () => {
+      cancelled = true;
+    };
   }, [storageVersion, settingsVersion, flags.pretendAllMastered, seed]);
 
   // Not a recognised habitat - render a 404.

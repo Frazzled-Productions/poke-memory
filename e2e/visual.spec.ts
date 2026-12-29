@@ -89,6 +89,16 @@ const SURFACES: Record<SurfaceName, Surface> = {
       await page
         .getByRole("heading", { name: "Accuracy", exact: true })
         .waitFor({ state: "visible", timeout: 15_000 });
+      // The charts are lazy chunks (`next/dynamic`) that render a pulsing
+      // placeholder until they load. Wait for the two that sit in the first
+      // mobile frame, then for every placeholder to go, or the baseline
+      // captures skeletons instead of the rendered sections.
+      for (const name of ["Grade distribution", "Recall vs target"]) {
+        await page
+          .getByRole("heading", { name, exact: true })
+          .waitFor({ state: "visible", timeout: 15_000 });
+      }
+      await expect(page.locator("#main-content .animate-pulse")).toHaveCount(0, { timeout: 15_000 });
     },
   },
   journey: {

@@ -18,12 +18,13 @@ const NAV_LINKS_HREFS = [
 ] as const;
 
 const LINK_BASE =
-  "rounded px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2 [@media(hover:hover)]:hover:bg-white/20";
+  "rounded px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-fg-on-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-theme-primary [@media(hover:hover)]:hover:bg-white/20";
 
 export function NavLinks() {
   const t = useTranslations("nav");
   const pathname = usePathname();
   const { showPasture } = usePastureMasteryState();
+  const pastureActive = pathname.startsWith("/pasture");
 
   return (
     <>
@@ -34,12 +35,13 @@ export function NavLinks() {
             <li key={href}>
               <Link
                 href={href}
+                prefetch={false}
                 aria-current={isActive ? "page" : undefined}
                 className={[
                   LINK_BASE,
                   isActive
                     ? "bg-theme-fg-on-primary text-theme-primary"
-                    : "text-theme-fg-on-primary opacity-75 [@media(hover:hover)]:hover:opacity-100",
+                    : "text-theme-fg-on-primary underline-offset-4 [@media(hover:hover)]:hover:underline",
                 ].join(" ")}
               >
                 {t(key)}
@@ -51,12 +53,13 @@ export function NavLinks() {
           <li>
             <Link
               href="/pasture"
-              aria-current={pathname === "/pasture" ? "page" : undefined}
+              prefetch={false}
+              aria-current={pastureActive ? "page" : undefined}
               className={[
                 LINK_BASE,
-                pathname === "/pasture"
+                pastureActive
                   ? "bg-theme-fg-on-primary text-theme-primary"
-                  : "text-theme-fg-on-primary opacity-75 [@media(hover:hover)]:hover:opacity-100",
+                  : "text-theme-fg-on-primary underline-offset-4 [@media(hover:hover)]:hover:underline",
               ].join(" ")}
             >
               {t("pasture")}
@@ -65,7 +68,9 @@ export function NavLinks() {
         )}
       </ul>
       <WhatsNewIndicator />
-      <AuthButton />
+      <span className="inline-flex min-h-8 items-center">
+        <AuthButton />
+      </span>
     </>
   );
 }
@@ -78,7 +83,8 @@ export function NavLinksFallback() {
         <li key={href}>
           <Link
             href={href}
-            className={`${LINK_BASE} text-theme-fg-on-primary opacity-75 [@media(hover:hover)]:hover:opacity-100`}
+            prefetch={false}
+            className={`${LINK_BASE} text-theme-fg-on-primary underline-offset-4 [@media(hover:hover)]:hover:underline`}
           >
             {t(key)}
           </Link>

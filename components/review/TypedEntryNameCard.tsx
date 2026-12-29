@@ -15,7 +15,14 @@ import {
   getTransliteration,
 } from "@/lib/pokemon/localeNames";
 import { PRACTICE_SPRITE_SIZE } from "@/lib/sprites/sizes";
-import { mutedText } from "@/lib/utils/class-names";
+import {
+  CardSpotlight,
+  FLASHCARD_SHELL,
+  PROMPT_SPRITE_CLASS,
+  handleCardKey,
+  useCardShortcuts,
+  useFeedbackHold,
+} from "@/components/review/ReviewCardLayout";
 import type { Grade } from "@/lib/review/session";
 import { useLocalePokemonName } from "@/lib/i18n/useLocalePokemonName";
 
@@ -104,6 +111,9 @@ export function TypedEntryNameCard({
   } | null>(null);
   // Tracks whether onGrade has already been called so we never double-fire.
   const gradedRef = useRef(false);
+  const hold = useFeedbackHold(FEEDBACK_HOLD_MS);
+  // While typing, the input's own Enter submits (the hook ignores text fields).
+  useCardShortcuts((e) => handleCardKey(e, { onEnter: hold.flush }));
 
   // Locale-resolved name for the revealed-answer display on ENGLISH cards
   // (follows the pokemonNameLocale display axis, #1260 followup). Non-English
@@ -143,9 +153,8 @@ export function TypedEntryNameCard({
     // unmounts this component (via key change) to advance to the next card.
     // Without the delay the feedback is invisible in the test and on fast
     // devices because the parent's state update races the render commit.
-    setTimeout(() => {
-      onGrade(grade);
-    }, FEEDBACK_HOLD_MS);
+    // A tap or Enter skips the rest of the hold.
+    hold.start(() => onGrade(grade));
   }
 
   function handleFormSubmit(e: React.FormEvent) {
@@ -164,36 +173,44 @@ export function TypedEntryNameCard({
     if (feedbackGrade === 4) {
       return {
         label: t("typedEntry.correct"),
-        colour: "text-emerald-600 dark:text-emerald-400",
+        colour: "text-emerald-800 dark:text-emerald-300",
         showAnswer: locale !== "en",
       };
     }
     if (feedbackGrade === 2) {
       return {
         label: t("typedEntry.close"),
-        colour: "text-amber-600 dark:text-amber-400",
+        colour: "text-amber-800 dark:text-amber-300",
         showAnswer: true,
       };
     }
     // feedbackGrade === 1 (Again) or null (pre-submit)
     return {
       label: t("typedEntry.notQuite"),
-      colour: "text-red-600 dark:text-red-400",
+      colour: "text-red-800 dark:text-red-300",
       showAnswer: true,
     };
   })();
 
   return (
-    <div className="flex flex-col items-center gap-1 sm:gap-4">
+    <div
+      // Scrolls inside the card region so the submit controls stay reachable
+      // when the on-screen keyboard or a short screen covers them.
+      className={`flex max-h-[min(100%,100dvh)] min-h-0 flex-col items-center gap-1 overflow-y-auto *:shrink-0 md:gap-4 ${FLASHCARD_SHELL}`}
+      // Attached only once submitted, so the submitting click cannot skip the hold.
+      onClick={submitted ? hold.flush : undefined}
+    >
       <DirectionBadge direction="name" />
-      <Image
-        src={spriteUrl}
-        alt="A Pokémon sprite, type the name below"
-        width={PRACTICE_SPRITE_SIZE}
-        height={PRACTICE_SPRITE_SIZE}
-        preload
-        className="max-h-36 w-auto object-contain sm:max-h-80"
-      />
+      <CardSpotlight>
+        <Image
+          src={spriteUrl}
+          alt={t("typedEntry.spriteAlt")}
+          width={PRACTICE_SPRITE_SIZE}
+          height={PRACTICE_SPRITE_SIZE}
+          preload
+          className={PROMPT_SPRITE_CLASS}
+        />
+      </CardSpotlight>
 
       {/*
         The aria-live region is always present in the DOM so screen readers
@@ -203,20 +220,20 @@ export function TypedEntryNameCard({
       */}
       <div aria-live="polite" role="status" aria-atomic="true">
         {submitted && (
-          <div className="flex flex-col items-center gap-1 text-center">
+          <div className="flex flex-col items-center gap-1 text-center motion-safe:animate-card-rise">
             <p className={`text-base font-semibold ${feedbackInfo.colour}`}>
               {feedbackInfo.label}
             </p>
             {feedbackInfo.showAnswer &&
               (locale === "en" ? (
-                <p className="text-lg font-semibold capitalize text-foreground">
+                <p className="text-lg font-semibold capitalize text-surface-fg">
                   {localeDisplayName}
                 </p>
               ) : (
                 /* Non-English reveal (#1576): native script AND romanisation,
                    so every accepted answer form is visible. */
                 <>
-                  <p lang={locale} className="text-lg font-semibold text-foreground">
+                  <p lang={locale} className="text-lg font-semibold text-surface-fg">
                     {revealAnswer?.nativeName}
                   </p>
                   {revealAnswer?.transliteration !== null &&
@@ -225,7 +242,7 @@ export function TypedEntryNameCard({
                          name, e.g. "ja-Latn" (i18n-expert review, #1576). */
                       <p
                         lang={`${locale.split("-")[0]}-Latn`}
-                        className={mutedText}
+                        className="text-sm text-surface-muted"
                       >
                         {revealAnswer.transliteration}
                       </p>
@@ -262,7 +279,7 @@ export function TypedEntryNameCard({
               aria-label={t("typedEntry.inputAriaLabel")}
               placeholder={t("typedEntry.inputPlaceholder")}
               disabled={grading}
-              className="w-full rounded-lg border border-zinc-300 bg-background px-3 py-2 text-sm text-foreground placeholder-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:border-zinc-700 dark:placeholder-zinc-500 disabled:opacity-60"
+              className="w-full rounded-lg border border-zinc-300 bg-surface-raised px-3 py-2 text-base sm:text-sm text-surface-fg placeholder:text-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:border-zinc-700 disabled:opacity-60"
             />
             <div className="flex flex-col items-center gap-2 w-full">
               <button
@@ -276,7 +293,7 @@ export function TypedEntryNameCard({
                 type="button"
                 disabled={grading}
                 onClick={() => void submit(true)}
-                className="text-xs text-zinc-500 underline underline-offset-2 hover:text-zinc-700 focus-visible:outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:hover:text-zinc-300 disabled:opacity-60"
+                className="min-h-11 min-w-11 text-xs text-surface-muted underline underline-offset-2 hover:text-surface-fg focus-visible:outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 disabled:opacity-60"
               >
                 {t("typedEntry.dontKnow")}
               </button>

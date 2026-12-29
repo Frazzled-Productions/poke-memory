@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { decodeSpriteUrls, DECODE_TIMEOUT_MS } from "@/lib/sprites/decode";
+import {
+  decodeSpriteUrls,
+  DECODE_TIMEOUT_MS,
+  resolveSpriteDecodeUrl,
+  warmDecodeSprites,
+  _resetWarmDecodeCache,
+} from "@/lib/sprites/decode";
+import { PICKER_SPRITE_SIZE, PRACTICE_SPRITE_SIZE } from "@/lib/sprites/sizes";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -156,5 +163,167 @@ describe("decodeSpriteUrls", () => {
     const onSlowLoad = vi.fn();
     await decodeSpriteUrls([], 500, onSlowLoad);
     expect(onSlowLoad).not.toHaveBeenCalled();
+  });
+
+  it("resolves raw /sprites/pokemon/<id>.png paths to matching WebP variants during decode", async () => {
+    const loadedSrcs: string[] = [];
+    window.Image = class RecordingImage {
+      private _src = "";
+      get src() {
+        return this._src;
+      }
+      set src(v: string) {
+        this._src = v;
+        loadedSrcs.push(v);
+      }
+      decode() {
+        return Promise.resolve();
+      }
+    } as unknown as typeof window.Image;
+
+    await decodeSpriteUrls(["/sprites/pokemon/25.png"]);
+    await decodeSpriteUrls(["/sprites/pokemon/1.png"], 500, undefined, PICKER_SPRITE_SIZE);
+
+    expect(loadedSrcs).toEqual([
+      `/sprites/pokemon/webp/25/${PRACTICE_SPRITE_SIZE}.webp`,
+      `/sprites/pokemon/webp/1/${PICKER_SPRITE_SIZE}.webp`,
+    ]);
+  });
+});
+
+describe("resolveSpriteDecodeUrl", () => {
+  it("maps raw sprite PNG paths to pre-generated WebP paths snapped to width and DPR (1x vs 2x Retina)", () => {
+    expect(resolveSpriteDecodeUrl("/sprites/pokemon/25.png", PRACTICE_SPRITE_SIZE, 1)).toBe(
+      `/sprites/pokemon/webp/25/${PRACTICE_SPRITE_SIZE}.webp`,
+    );
+    expect(resolveSpriteDecodeUrl("/sprites/pokemon/25.png", PICKER_SPRITE_SIZE, 1)).toBe(
+      `/sprites/pokemon/webp/25/${PICKER_SPRITE_SIZE}.webp`,
+    );
+    // On 2x / 3x Retina displays, next/image's 2x srcSet candidate snaps
+    // 150 * 2 = 300 -> 320.webp (matching img.currentSrc on Retina).
+    expect(resolveSpriteDecodeUrl("/sprites/pokemon/25.png", PICKER_SPRITE_SIZE, 2)).toBe(
+      `/sprites/pokemon/webp/25/${PRACTICE_SPRITE_SIZE}.webp`,
+    );
+    expect(resolveSpriteDecodeUrl("/sprites/pokemon/25.png", PICKER_SPRITE_SIZE, 3)).toBe(
+      `/sprites/pokemon/webp/25/${PRACTICE_SPRITE_SIZE}.webp`,
+    );
+  });
+
+  it("reads window.devicePixelRatio when dpr is omitted so 2x Retina decodes 320.webp for 150px picker tiles", async () => {
+    const origDpr = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+    const origImage = window.Image;
+    const loadedSrcs: string[] = [];
+    Object.defineProperty(window, "devicePixelRatio", {
+      value: 2,
+      configurable: true,
+    });
+    window.Image = class RecordingImage {
+      decoding = "";
+      private _src = "";
+      get src() {
+        return this._src;
+      }
+      set src(v: string) {
+        this._src = v;
+        loadedSrcs.push(v);
+      }
+      decode() {
+        return Promise.resolve();
+      }
+    } as unknown as typeof window.Image;
+
+    try {
+      _resetWarmDecodeCache();
+      await decodeSpriteUrls(["/sprites/pokemon/25.png"], 500, undefined, PICKER_SPRITE_SIZE);
+      warmDecodeSprites([{ src: "/sprites/pokemon/1.png", width: PICKER_SPRITE_SIZE }]);
+      expect(loadedSrcs).toEqual([
+        `/sprites/pokemon/webp/25/${PRACTICE_SPRITE_SIZE}.webp`,
+        `/sprites/pokemon/webp/1/${PRACTICE_SPRITE_SIZE}.webp`,
+      ]);
+    } finally {
+      window.Image = origImage;
+      _resetWarmDecodeCache();
+      if (origDpr) {
+        Object.defineProperty(window, "devicePixelRatio", origDpr);
+      } else {
+        Object.defineProperty(window, "devicePixelRatio", {
+          value: 1,
+          configurable: true,
+        });
+      }
+    }
+  });
+
+  it("passes already-resolved WebP paths and non-sprite paths through unchanged", () => {
+    expect(resolveSpriteDecodeUrl("/sprites/pokemon/webp/25/150.webp")).toBe(
+      "/sprites/pokemon/webp/25/150.webp",
+    );
+    expect(resolveSpriteDecodeUrl("/sprites/1.png")).toBe("/sprites/1.png");
+  });
+});
+
+describe("warmDecodeSprites", () => {
+  let originalImage: typeof window.Image;
+
+  beforeEach(() => {
+    originalImage = window.Image;
+    _resetWarmDecodeCache();
+  });
+
+  afterEach(() => {
+    window.Image = originalImage;
+    _resetWarmDecodeCache();
+  });
+
+  it("decodes each resolved WebP variant once and deduplicates repeated entries", () => {
+    const loadedSrcs: string[] = [];
+    window.Image = class RecordingImage {
+      decoding = "";
+      private _src = "";
+      get src() {
+        return this._src;
+      }
+      set src(v: string) {
+        this._src = v;
+        loadedSrcs.push(v);
+      }
+      decode() {
+        return Promise.resolve();
+      }
+    } as unknown as typeof window.Image;
+
+    warmDecodeSprites([
+      { src: "/sprites/pokemon/25.png", width: PRACTICE_SPRITE_SIZE },
+      { src: "/sprites/pokemon/25.png", width: PRACTICE_SPRITE_SIZE },
+      { src: "/sprites/pokemon/1.png", width: PICKER_SPRITE_SIZE },
+      { src: "", width: PRACTICE_SPRITE_SIZE },
+    ]);
+    warmDecodeSprites([
+      { src: "/sprites/pokemon/25.png", width: PRACTICE_SPRITE_SIZE },
+    ]);
+
+    expect(loadedSrcs).toEqual([
+      `/sprites/pokemon/webp/25/${PRACTICE_SPRITE_SIZE}.webp`,
+      `/sprites/pokemon/webp/1/${PICKER_SPRITE_SIZE}.webp`,
+    ]);
+  });
+
+  it("allows retry when a prior background decode fails", async () => {
+    let attempts = 0;
+    window.Image = class FlakyImage {
+      decoding = "";
+      src = "";
+      decode() {
+        attempts += 1;
+        return attempts === 1 ? Promise.reject(new Error("offline")) : Promise.resolve();
+      }
+    } as unknown as typeof window.Image;
+
+    warmDecodeSprites([{ src: "/sprites/pokemon/7.png", width: PRACTICE_SPRITE_SIZE }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    warmDecodeSprites([{ src: "/sprites/pokemon/7.png", width: PRACTICE_SPRITE_SIZE }]);
+
+    expect(attempts).toBe(2);
   });
 });

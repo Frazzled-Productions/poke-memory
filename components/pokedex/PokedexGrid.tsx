@@ -9,6 +9,7 @@ import { mutedText } from "@/lib/utils/class-names";
 import { POKEDEX_GRID_SPRITE_SIZE } from "@/lib/sprites/sizes";
 import { spriteVariantUrl, spriteGridSrcSet } from "@/lib/sprites/url";
 import { useStoredSettings } from "@/components/favourite/useStoredSettings";
+import { LOCKED_SILHOUETTE_CLASS } from "@/components/pokedex/silhouette";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -60,12 +61,20 @@ function PokemonCell({
   const displayName = localeOverride?.name ?? name;
   const displayLang = localeOverride?.lang;
 
+  // A locked tile's accessible name carries the number only, never the species
+  // name (#2297); the others carry the mastery status the tile shows.
+  const linkLabel = isLocked
+    ? t("tileLockedAriaLabel", { number: zeroPad(id) })
+    : isMastered
+      ? t("tileMasteredAriaLabel", { name: displayName })
+      : t("tileLearningAriaLabel", { name: displayName });
+
   return (
     <li className="flex flex-col items-center gap-1">
       <Link
         href={"/pokedex/" + id}
-        aria-label={isLocked ? "Pokémon #" + zeroPad(id) : displayName}
-        className="block w-full"
+        aria-label={linkLabel}
+        className="block w-full rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 focus-visible:ring-offset-background"
       >
         <div
           className={[
@@ -133,13 +142,13 @@ function PokemonCell({
           <img
             src={spriteVariantUrl(id, POKEDEX_GRID_SPRITE_SIZE)}
             srcSet={spriteGridSrcSet(id)}
-            alt={isLocked ? `#${zeroPad(id)} (locked)` : displayName}
+            alt={isLocked ? t("lockedAriaLabel", { number: zeroPad(id) }) : displayName}
             width={POKEDEX_GRID_SPRITE_SIZE}
             height={POKEDEX_GRID_SPRITE_SIZE}
             loading="lazy"
             className={[
               "h-16 w-16 object-contain",
-              isLocked ? "brightness-0" : isLearning ? "grayscale opacity-60" : "",
+              isLocked ? LOCKED_SILHOUETTE_CLASS : isLearning ? "grayscale opacity-60" : "",
             ].join(" ")}
           />
 
@@ -153,12 +162,10 @@ function PokemonCell({
         </div>
       </Link>
 
-      {/* Name - visible for learning/mastered, sr-only for locked.
-          lang attribute applied when locale differs from the page language
+      {/* Name - rendered for learning/mastered only; a locked tile puts no
+          species name anywhere in the DOM text (#2297). lang attribute applied when locale differs from the page language
           (WCAG 3.1.2) so screen readers use correct pronunciation rules. */}
-      {isLocked ? (
-        <span className="sr-only">{name}</span>
-      ) : (
+      {!isLocked && (
         <span
           lang={displayLang}
           className="text-center text-[11px] leading-tight text-zinc-700 dark:text-zinc-300 line-clamp-2"

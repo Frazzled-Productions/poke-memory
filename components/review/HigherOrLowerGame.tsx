@@ -8,13 +8,13 @@ import {
   pickPair,
   shufflePair,
   scoreGuess,
-  BASE_STATS,
   type StatKey,
 } from "@/lib/minigame/higherOrLower";
 import { loadSettings, saveSettings } from "@/lib/settings/persistence";
 import { decodeSpriteUrls } from "@/lib/sprites/decode";
 import type { SeedPokemon } from "@/lib/pokemon/seed";
 import { mutedTextXs } from "@/lib/utils/class-names";
+import { claimKey, useCardShortcuts } from "@/components/review/ReviewCardLayout";
 import { POKEDEX_FORM_SPRITE_SIZE } from "@/lib/sprites/sizes";
 import { useLocalePokemonName } from "@/lib/i18n/useLocalePokemonName";
 import { usePokemonLocaleContext } from "@/lib/i18n/PokemonLocaleContext";
@@ -28,9 +28,15 @@ type Pair = {
   stat: StatKey;
 };
 
-function statLabel(key: StatKey): string {
-  return BASE_STATS.find((s) => s.key === key)?.label ?? key;
-}
+// Stat names reuse the Pokédex detail page's catalogue keys.
+const STAT_LABEL_KEY = {
+  hp: "statHp",
+  attack: "statAttack",
+  defense: "statDefense",
+  specialAttack: "statSpAtk",
+  specialDefense: "statSpDef",
+  speed: "statSpeed",
+} as const satisfies Record<StatKey, string>;
 
 type PokemonTileProps = {
   pokemon: SeedPokemon;
@@ -105,7 +111,7 @@ function PokemonTile({ pokemon, stat, phase, onPick, highlight, buttonRef }: Pok
       {phase === "revealed" ? (
         <p className="flex-none text-lg font-bold tabular-nums text-foreground">{statVal}</p>
       ) : (
-        <p className="flex-none text-lg font-bold text-zinc-300 dark:text-zinc-600 select-none">—</p>
+        <p className="flex-none text-lg font-bold text-zinc-300 dark:text-zinc-600 select-none">?</p>
       )}
     </button>
   );
@@ -122,6 +128,7 @@ type Props = {
 
 export function HigherOrLowerGame({ seenPokemon, firstTileRef }: Props) {
   const t = useTranslations("review");
+  const tPokedex = useTranslations("pokedex");
   const [pair, setPair] = useState<Pair | null>(null);
   const [phase, setPhase] = useState<Phase>("picking");
   const [streak, setStreak] = useState(0);
@@ -185,6 +192,13 @@ export function HigherOrLowerGame({ seenPokemon, firstTileRef }: Props) {
     [pair, phase, streak, bestScore],
   );
 
+  useCardShortcuts((e) => {
+    if (!pair || phase !== "picking") return;
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    claimKey(e);
+    handlePick(e.key === "ArrowLeft" ? "left" : "right");
+  });
+
   const handleNext = useCallback(() => {
     if (transitioning) return;
     const nextPair = shufflePair(pickPair(seenPokemon));
@@ -215,6 +229,9 @@ export function HigherOrLowerGame({ seenPokemon, firstTileRef }: Props) {
 
   if (!canPlay || !pair) return null;
 
+  const emphasise = (chunks: React.ReactNode) => (
+    <span className="font-semibold text-foreground">{chunks}</span>
+  );
   const leftVal = pair.left.stats[pair.stat];
   const rightVal = pair.right.stats[pair.stat];
 
@@ -234,17 +251,19 @@ export function HigherOrLowerGame({ seenPokemon, firstTileRef }: Props) {
       {/* flex-none: streak/best counters always visible, do not shrink. */}
       <div className={`flex-none flex justify-between w-full ${mutedTextXs} tabular-nums mb-3`}>
         <span>
-          Streak: <span className="font-semibold text-foreground">{streak}</span>
+          {t.rich("higherOrLower.streak", { count: streak, value: emphasise })}
         </span>
         <span>
-          Best: <span className="font-semibold text-foreground">{bestScore}</span>
+          {t.rich("higherOrLower.best", { count: bestScore, value: emphasise })}
         </span>
       </div>
 
       {/* flex-none: stat prompt always visible. */}
       <p className="flex-none text-base font-medium text-foreground text-center mb-3">
-        Which has higher{" "}
-        <span className="font-bold">{statLabel(pair.stat)}</span>?
+        {t.rich("higherOrLower.prompt", {
+          stat: tPokedex(STAT_LABEL_KEY[pair.stat]),
+          value: (chunks) => <span className="font-bold">{chunks}</span>,
+        })}
       </p>
 
       {/* flex-1 min-h-0: the tiles region absorbs the remaining height and can
@@ -283,26 +302,27 @@ export function HigherOrLowerGame({ seenPokemon, firstTileRef }: Props) {
         ref={resultBlockRef}
         className={`flex-none flex flex-col items-center gap-3 w-full pt-3 pb-2 min-h-[72px] justify-center${phase !== "revealed" ? " pointer-events-none" : ""}`}
       >
+        {/* Always mounted, so screen readers register it before the result
+            is injected. */}
+        <div aria-live="polite" aria-atomic="true">
+          {lastResult === "correct" && (
+            <p className="text-sm font-medium text-green-700 dark:text-green-400">
+              {t("typedEntry.correct")}
+            </p>
+          )}
+          {lastResult === "tie" && (
+            <p className="text-sm font-medium text-yellow-700 dark:text-yellow-400">
+              {t("higherOrLower.tie")}
+            </p>
+          )}
+          {lastResult === "wrong" && (
+            <p className="text-sm font-medium text-red-700 dark:text-red-400">
+              {t("higherOrLower.gameOver", { count: streak })}
+            </p>
+          )}
+        </div>
         {phase === "revealed" && lastResult !== null && (
           <>
-            <div aria-live="polite">
-              {lastResult === "correct" && (
-                <p className="text-sm font-medium text-green-600 dark:text-green-400">
-                  Correct!
-                </p>
-              )}
-              {lastResult === "tie" && (
-                <p className="text-sm font-medium text-yellow-600 dark:text-yellow-400">
-                  Equal, both count.
-                </p>
-              )}
-              {lastResult === "wrong" && (
-                <p className="text-sm font-medium text-red-500 dark:text-red-400">
-                  Game over! Streak of {streak}.
-                </p>
-              )}
-            </div>
-
             {lastResult === "wrong" ? (
               <button
                 type="button"
@@ -310,7 +330,7 @@ export function HigherOrLowerGame({ seenPokemon, firstTileRef }: Props) {
                 disabled={transitioning}
                 className="min-h-[44px] rounded-lg bg-foreground px-6 py-2 text-sm font-semibold text-background transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 disabled:opacity-50"
               >
-                Play again
+                {t("higherOrLower.playAgain")}
               </button>
             ) : (
               <button
@@ -319,7 +339,7 @@ export function HigherOrLowerGame({ seenPokemon, firstTileRef }: Props) {
                 disabled={transitioning}
                 className="min-h-[44px] rounded-lg bg-foreground px-6 py-2 text-sm font-semibold text-background transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 disabled:opacity-50"
               >
-                Next pair
+                {t("higherOrLower.nextPair")}
               </button>
             )}
           </>

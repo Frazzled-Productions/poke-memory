@@ -191,3 +191,23 @@ describe("NavDrawer", () => {
     });
   });
 });
+
+describe("NavDrawer - pasture sub-routes, safe areas and hit targets", () => {
+  it("keeps Pasture current on /pasture/*", () => {
+    mockPathname.value = "/pasture/forest";
+    mockUsePastureMasteryState.mockReturnValue({ showPasture: true });
+    render(<NavDrawer />);
+    const link = document.querySelector('#mobile-nav-drawer a[href="/pasture"]');
+    expect(link).toHaveAttribute("aria-current", "page");
+  });
+
+  it("pads for the iOS safe areas and gives 44px buttons", () => {
+    render(<NavDrawer />);
+    const drawer = document.getElementById("mobile-nav-drawer")!;
+    expect(drawer.innerHTML).toContain("env(safe-area-inset-top,0px)");
+    expect(drawer.innerHTML).toContain("env(safe-area-inset-bottom,0px)");
+    expect(
+      screen.getByRole("button", { name: "Open navigation menu" }).className,
+    ).toContain("h-11 w-11");
+  });
+});

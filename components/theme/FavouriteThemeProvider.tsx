@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   loadFavourite,
 } from "@/lib/theme/persistence";
@@ -56,18 +56,24 @@ export function FavouriteThemeProvider({
   // a newer one (or an explicit update) is ignored.
   const latest = useRef(0);
 
-  const updateFavourite = (f: StoredFavourite | null) => {
+  const updateFavourite = useCallback((f: StoredFavourite | null) => {
     latest.current += 1;
     setFavourite(f);
     applyTheme(f?.colors ?? null);
-  };
+  }, []);
 
   useEffect(() => {
     // Apply intensity synchronously from localStorage so the DOM attribute is
     // restored immediately after React's singleton-element acquisition removes
-    // all <html> attributes during the commit phase. The async chain below
-    // re-applies it once the IDB favourite lookup resolves.
+    // all <html> attributes during the commit phase. Restore the stored
+    // favourite state synchronously too so FavouriteMascot and ThemeWatermark
+    // render the saved sprite immediately without a fallback swap; the async
+    // resolve below then applies any updated palette colours (#2187).
     applyIntensity(loadSettings().themeIntensity);
+    const immediateStored = loadFavourite();
+    if (immediateStored !== null) {
+      setFavourite(immediateStored);
+    }
 
     function resolveLatest(apply: (f: StoredFavourite | null) => void) {
       const call = (latest.current += 1);
@@ -114,8 +120,13 @@ export function FavouriteThemeProvider({
     };
   }, []);
 
+  const value = useMemo<FavouriteContextValue>(
+    () => ({ favourite, updateFavourite }),
+    [favourite, updateFavourite],
+  );
+
   return (
-    <FavouriteContext.Provider value={{ favourite, updateFavourite }}>
+    <FavouriteContext.Provider value={value}>
       {children}
     </FavouriteContext.Provider>
   );

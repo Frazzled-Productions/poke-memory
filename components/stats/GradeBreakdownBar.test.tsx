@@ -81,6 +81,14 @@ describe("GradeBreakdownBar - populated state", () => {
     expect(screen.getByRole("img")).toBeInTheDocument();
   });
 
+  it("paints Good green and Easy blue from the shared palette", () => {
+    renderWithIntl(<GradeBreakdownBar again={5} hard={3} good={10} easy={2} />);
+    const segments = Array.from(screen.getByRole("img").children);
+    ["bg-grade-again", "bg-grade-hard", "bg-grade-good", "bg-grade-easy"].forEach((cls, i) => {
+      expect(segments[i]).toHaveClass(cls);
+    });
+  });
+
   it("renders the default section heading from i18n catalogue", () => {
     renderWithIntl(
       <GradeBreakdownBar again={5} hard={3} good={10} easy={2} />,

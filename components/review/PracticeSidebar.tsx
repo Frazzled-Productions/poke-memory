@@ -21,35 +21,29 @@ import {
 } from "@/lib/gradelog/persistence";
 import { KEY_GRADE_LOG } from "@/lib/storage/keys";
 import { todayString } from "@/lib/review/session";
+import { GRADE_CLASSES, GRADE_KEY_BY_VALUE, type GradeKey } from "@/lib/theme/grade-palette";
 import { loadSettings } from "@/lib/settings/persistence";
 import { cardPanel, colStack, mutedText, colStackLg } from "@/lib/utils/class-names";
-
-// Grade colour mapping - colours only; labels are resolved via t() at render.
-const GRADE_COLOURS: Record<number, { dot: string; text: string }> = {
-  1: { dot: "bg-rose-500",    text: "text-rose-600 dark:text-rose-400" },
-  2: { dot: "bg-amber-500",   text: "text-amber-600 dark:text-amber-400" },
-  4: { dot: "bg-emerald-500", text: "text-emerald-600 dark:text-emerald-400" },
-  5: { dot: "bg-blue-500",    text: "text-blue-600 dark:text-blue-400" },
-};
 
 // How many recent grade dots to render in the recents strip.
 const RECENT_DOTS = 20;
 
-type GradeLabelKey = "again" | "hard" | "good" | "easy";
-
-const GRADE_LABEL_KEYS: Record<number, GradeLabelKey> = {
-  1: "again",
-  2: "hard",
-  4: "good",
-  5: "easy",
+// A distinct shape per grade, so the dots do not rely on colour alone.
+const GRADE_SHAPES: Record<GradeKey, string> = {
+  again: "rounded-none",
+  hard: "[clip-path:polygon(50%_0,100%_100%,0_100%)]",
+  good: "rounded-full",
+  easy: "[clip-path:polygon(50%_0,100%_50%,50%_100%,0_50%)]",
 };
 
 function gradeDotClass(grade: number): string {
-  return GRADE_COLOURS[grade]?.dot ?? "bg-zinc-400";
+  const key = GRADE_KEY_BY_VALUE[grade];
+  return key ? `${GRADE_CLASSES[key].dot} ${GRADE_SHAPES[key]}` : "rounded-full bg-zinc-400";
 }
 
 function gradeTextClass(grade: number): string {
-  return GRADE_COLOURS[grade]?.text ?? "text-zinc-500 dark:text-zinc-400";
+  const key = GRADE_KEY_BY_VALUE[grade];
+  return key ? GRADE_CLASSES[key].text : "text-surface-muted";
 }
 
 // ---------------------------------------------------------------------------
@@ -77,7 +71,7 @@ function GradeTallyRow({
   if (count === 0) return null;
   return (
     <div role="listitem" className="flex items-center gap-2">
-      <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${gradeDotClass(grade)}`} aria-hidden="true" />
+      <span className={`h-2.5 w-2.5 shrink-0 ${gradeDotClass(grade)}`} aria-hidden="true" />
       <span className={`${mutedText} flex-1`}>{gradeLabel}</span>
       <span className={`tabular-nums text-sm font-semibold ${gradeTextClass(grade)}`}>{count}</span>
     </div>
@@ -167,7 +161,7 @@ export const PracticeSidebar = memo(function PracticeSidebar() {
   }
 
   function getGradeLabel(grade: number): string {
-    const key = GRADE_LABEL_KEYS[grade];
+    const key = GRADE_KEY_BY_VALUE[grade];
     return key ? t(key) : String(grade);
   }
 
@@ -212,7 +206,7 @@ export const PracticeSidebar = memo(function PracticeSidebar() {
               <span
                 key={i}
                 title={getGradeLabel(g)}
-                className={`h-3 w-3 rounded-full ${gradeDotClass(g)}`}
+                className={`h-3 w-3 ${gradeDotClass(g)}`}
                 aria-hidden="true"
               />
             ))}
@@ -222,6 +216,7 @@ export const PracticeSidebar = memo(function PracticeSidebar() {
 
       <Link
         href="/stats"
+        prefetch={false}
         className="text-center text-xs font-medium text-zinc-500 underline underline-offset-4 hover:text-foreground hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 rounded dark:text-zinc-400"
       >
         {tSidebar("viewFullStats")}

@@ -35,14 +35,16 @@ vi.mock("next/link", () => ({
     href,
     children,
     className,
+    prefetch,
     "aria-current": ariaCurrent,
   }: {
     href: string;
     children: React.ReactNode;
     className?: string;
+    prefetch?: boolean;
     "aria-current"?: React.AriaAttributes["aria-current"];
   }) => (
-    <a href={href} className={className} aria-current={ariaCurrent}>
+    <a href={href} className={className} aria-current={ariaCurrent} data-prefetch={String(prefetch)}>
       {children}
     </a>
   ),
@@ -138,6 +140,15 @@ describe("NavLinks", () => {
       expect(screen.getByRole("link", { name: "Pasture" })).toBeInTheDocument();
     });
   });
+
+  it("disables speculative route prefetch on all nav links", () => {
+    mockUsePastureMasteryState.mockReturnValue({ showPasture: true });
+    renderWithIntl(<NavLinks />);
+
+    for (const link of screen.getAllByRole("link")) {
+      expect(link).toHaveAttribute("data-prefetch", "false");
+    }
+  });
 });
 
 describe("NavLinksFallback", () => {
@@ -167,5 +178,18 @@ describe("NavLinks - Japanese locale", () => {
     await waitFor(() => {
       expect(screen.getByRole("link", { name: "図鑑" })).toBeInTheDocument();
     });
+  });
+});
+
+describe("NavLinks - pasture sub-routes and focus ring", () => {
+  it("keeps Pasture current on /pasture/* and rings in the on-primary colour", () => {
+    mockPathname.value = "/pasture/forest";
+    mockUsePastureMasteryState.mockReturnValue({ showPasture: true });
+    renderWithIntl(<NavLinks />);
+    const link = screen.getByRole("link", { name: "Pasture" });
+    expect(link).toHaveAttribute("aria-current", "page");
+    expect(link.className).toContain(
+      "focus-visible:ring-[var(--theme-fg-on-primary)]",
+    );
   });
 });

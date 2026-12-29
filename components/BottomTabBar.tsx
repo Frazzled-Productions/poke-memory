@@ -148,6 +148,8 @@ const STATIC_TAB_DEFS = [
   { href: "/settings", key: "settings", Icon: SettingsIcon },
 ] as const;
 
+const ICON_PILL = "flex h-7 w-11 items-center justify-center rounded-full";
+
 // ─── Inner component (requires client hooks) ─────────────────────────────
 
 function BottomTabBarInner() {
@@ -210,23 +212,32 @@ function BottomTabBarInner() {
             <li key={href} className="flex-1">
               <Link
                 href={href}
+                prefetch={false}
                 aria-current={isActive ? "page" : undefined}
                 className={[
-                  // py-3 top padding + safe-area-aware bottom padding so the
+                  "group",
+                  // pt-2 top padding + safe-area-aware bottom padding so the
                   // interactive area extends into the iOS home-indicator strip - 
                   // no dead tap zone below the visible icons.
                   // min-h-[44px] ensures the Apple HIG 44pt minimum above the
                   // safe-area inset (the inset itself is additional space).
-                  "flex flex-col items-center gap-0.5 px-2 pt-3 min-h-[44px]",
+                  "flex flex-col items-center gap-0.5 px-0.5 pt-2 min-h-[44px] text-theme-fg-on-primary",
                   "pb-[max(12px,env(safe-area-inset-bottom))]",
-                  "text-[10px] font-medium transition-colors",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-inset",
-                  isActive
-                    ? "text-theme-fg-on-primary"
-                    : "text-theme-fg-on-primary opacity-55 [@media(hover:hover)]:hover:opacity-80",
+                  // No opacity on inactive tabs: white on the brand red is only
+                  // 4.81:1, so any fade drops the label below AA. The pill and
+                  // the heavier label mark the active tab instead.
+                  "text-[11px] transition-colors",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-fg-on-primary)] focus-visible:ring-inset",
+                  isActive ? "font-bold" : "font-medium",
                 ].join(" ")}
               >
-                <Icon className={isActive ? "opacity-100" : "opacity-70"} />
+                {/* The tint sits behind the icon only, so the label keeps the
+                    full contrast of the bar. */}
+                <span
+                  className={`${ICON_PILL} ${isActive ? "bg-theme-fg-on-primary/15" : "[@media(hover:hover)]:group-hover:bg-theme-fg-on-primary/10"}`}
+                >
+                  <Icon />
+                </span>
                 <span>{label}</span>
               </Link>
             </li>
@@ -260,9 +271,11 @@ export function BottomTabBarFallback() {
         {STATIC_TAB_DEFS.map(({ href, key, Icon }) => (
           <li key={href} className="flex-1">
             <span
-              className="flex flex-col items-center gap-0.5 px-2 pt-3 min-h-[44px] pb-[max(12px,env(safe-area-inset-bottom))] text-[10px] font-medium text-theme-fg-on-primary opacity-55"
+              className="flex flex-col items-center gap-0.5 px-0.5 pt-2 min-h-[44px] pb-[max(12px,env(safe-area-inset-bottom))] text-[11px] font-medium text-theme-fg-on-primary"
             >
-              <Icon />
+              <span className={ICON_PILL}>
+                <Icon />
+              </span>
               <span>{t(key)}</span>
             </span>
           </li>
@@ -276,7 +289,7 @@ export function BottomTabBarFallback() {
  * Fixed bottom tab bar - visible only on mobile (below the `md` breakpoint).
  *
  * Tabs: Practice / Stats / Pokédex / [Pasture when mastered] / Settings.
- * Active tab is indicated with `aria-current="page"` and full opacity.
+ * Active tab is indicated with `aria-current="page"`, an icon pill and a bold label.
  * Respects iOS safe-area-inset-bottom so the bar clears the home indicator.
  */
 export function BottomTabBar() {

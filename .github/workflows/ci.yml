@@ -294,7 +294,8 @@ jobs:
         # origin the browser uses so Better Auth accepts its requests.
         run: |
           secret=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')
-          printf 'BETTER_AUTH_SECRET=%s\nBETTER_AUTH_URL=http://localhost:8787\n' "$secret" > .dev.vars
+          salt=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')
+          printf 'BETTER_AUTH_SECRET=%s\nRATE_LIMIT_SALT=%s\nBETTER_AUTH_URL=http://localhost:8787\n' "$secret" "$salt" > .dev.vars
       - name: Start the Worker and run the real-auth spec
         if: needs.changes.outputs.e2e_relevant == 'true'
         env:

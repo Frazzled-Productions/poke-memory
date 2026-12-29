@@ -5,6 +5,7 @@ import Image from "next/image";
 import { useTranslations } from "next-intl";
 import type { SeedPokemon } from "@/lib/pokemon/seed";
 import { DirectionBadge } from "@/components/review/DirectionBadge";
+import { handleCardKey, useCardShortcuts } from "@/components/review/ReviewCardLayout";
 import { speakName } from "@/lib/audio/tts";
 import { playCry } from "@/lib/audio/cry";
 import { loadSettings } from "@/lib/settings/persistence";
@@ -32,6 +33,9 @@ type Tile = SeedPokemon & { isCorrect: boolean };
 
 type TileProps = {
   tile: Tile;
+  /** 1-based position, used to label the tile before it is answered. */
+  position: number;
+  total: number;
   answered: boolean;
   selectedId: number | null;
   onTap: (tile: Tile) => void;
@@ -44,16 +48,19 @@ type TileProps = {
  * Extracted as its own component so `useLocalePokemonName` can be called
  * unconditionally - hooks may not be called inside array maps (#1260 followup).
  */
-function SpritePickerTile({ tile, answered, selectedId, onTap, tileClassName }: TileProps) {
+function SpritePickerTile({ tile, position, total, answered, selectedId, onTap, tileClassName }: TileProps) {
   // eslint-disable-next-line no-restricted-syntax -- displayName is the English-fallback arg to useLocalePokemonName, not a direct render
   const { name: localeName } = useLocalePokemonName(tile.speciesId, tile.displayName);
 
+  const t = useTranslations("review");
+
+  // No name before answering: it would hand screen-reader users the answer.
   const ariaLabel = !answered
-    ? localeName
+    ? t("spritePicker.optionLabel", { n: position, total })
     : tile.isCorrect
-      ? `${localeName} (correct)`
+      ? `${localeName}${t("multipleChoice.correctSuffix")}`
       : tile.id === selectedId
-        ? `${localeName} (incorrect)`
+        ? `${localeName}${t("multipleChoice.incorrectSuffix")}`
         : localeName;
 
   return (
@@ -68,7 +75,7 @@ function SpritePickerTile({ tile, answered, selectedId, onTap, tileClassName }: 
       disabled={answered}
       aria-label={ariaLabel}
       onClick={() => onTap(tile)}
-      className={`${tileClassName(tile)} flex items-center justify-center h-full w-full`}
+      className={`${tileClassName(tile)} flex min-h-0 min-w-0 items-center justify-center h-full w-full`}
     >
       <Image
         src={tile.spriteUrl}
@@ -77,10 +84,8 @@ function SpritePickerTile({ tile, answered, selectedId, onTap, tileClassName }: 
         width={PICKER_SPRITE_SIZE}
         height={PICKER_SPRITE_SIZE}
         loading="eager"
-        className="max-h-full w-auto object-contain"
+        className="aspect-square h-full w-full max-h-full max-w-full object-contain"
       />
-      {/* Visually hidden name for screen readers */}
-      <span className="sr-only">{localeName}</span>
     </button>
   );
 }
@@ -192,6 +197,15 @@ export function SpritePicker({ targetPokemon, distractors, onGrade, playCryOnAns
     }
   }
 
+  useCardShortcuts((e) =>
+    handleCardKey(e, {
+      onDigit: (index) => {
+        const tile = tiles[index];
+        if (tile) handleTap(tile);
+      },
+    }),
+  );
+
   function tileClassName(tile: Tile): string {
     const base =
       "relative rounded-xl overflow-hidden border-4 transition-colors duration-150 " +
@@ -220,7 +234,7 @@ export function SpritePicker({ targetPokemon, distractors, onGrade, playCryOnAns
        height to shrink within - the grid stays full-size and the top
        queue-state pill + bottom controls get clipped by overflow-hidden
        (#1840 followup). */
-    <div className="flex self-stretch h-full min-h-0 flex-col items-center gap-2 sm:gap-4 w-full">
+    <div className="flex self-stretch h-full min-h-0 flex-col items-center gap-2 md:gap-4 w-full">
       {/* flex-none chrome: badge, name prompt, feedback */}
       <div className="flex-none">
         <DirectionBadge direction="reverse" />
@@ -241,16 +255,20 @@ export function SpritePicker({ targetPokemon, distractors, onGrade, playCryOnAns
       </div>
 
       {/* 2×2 sprite tile grid - flex-1 min-h-0 absorbs remaining height so
-          tiles scale to fit rather than overflowing on short viewports */}
+          tiles scale to fit rather than overflowing on short viewports.
+          Explicit grid-rows-2 locks all four cell tracks before sprites load
+          so image decode never shifts sibling buttons (zero CLS). */}
       <div
-        className="flex-1 min-h-0 grid grid-cols-2 gap-3 w-full"
+        className="flex-1 min-h-0 grid grid-cols-2 grid-rows-2 gap-3 w-full"
         role="group"
         aria-label={t("whichPokemon", { name: targetLocaleName })}
       >
-        {tiles.map((tile) => (
+        {tiles.map((tile, index) => (
           <SpritePickerTile
             key={tile.id}
             tile={tile}
+            position={index + 1}
+            total={tiles.length}
             answered={answered}
             selectedId={selectedId}
             onTap={handleTap}

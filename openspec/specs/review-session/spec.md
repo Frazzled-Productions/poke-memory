@@ -36,14 +36,19 @@ when the `error` query value is `auth`.
 
 ### Requirement: Nothing builds until the seed has loaded (baseline)
 
-The session load SHALL wait for the seed. While the seed or the session is loading the page SHALL show
-a busy skeleton. If the seed fetch fails it SHALL show a localised error with a retry button instead.
+`<head>` SHALL preload `generated-core.json` (high priority) and `generated-chains.json` with `as="fetch"` and `crossOrigin="anonymous"`, matching `credentials: "same-origin"` in `loadSeed()`. `ReviewSession` SHALL start `loadSession()` on mount in parallel with seed loading and wait for the seed before building or hydrating. While loading, it SHALL show a busy skeleton keyed distinctly from `ReviewCardLayout`; on seed error it SHALL show a localised alert with a retry button.
+
+#### Scenario: Seed preload matches fetch credentials
+- **WHEN** the home page HTML loads
+- **THEN** `<head>` emits `<link rel="preload" as="fetch" crossOrigin="anonymous">` for both `generated-core.json` and `generated-chains.json`, and `loadSeed()` fetches both with `credentials: "same-origin"`
+
+#### Scenario: Parallel session read while seed loads
+- **WHEN** `ReviewSession` mounts before `useSeed()` resolves
+- **THEN** `loadSession()` starts immediately on mount while the busy skeleton renders
 
 #### Scenario: Seed fetch fails offline
 - **WHEN** the seed cannot be fetched
 - **THEN** an alert with a retry button shows, and no session is built or saved
-
-<!-- source: RS:1261-1263; RS:1792-1828 -->
 
 ### Requirement: A session is built once, or hydrated from the saved one (baseline)
 
@@ -394,10 +399,7 @@ like a bug, #2259).
 
 ### Requirement: Reveal shows the answer without a pop-in (baseline)
 
-Reveal SHALL pick a fact for the card, wait for the evolution answer sprite to decode (bounded by the
-decoder's time limit), then show the answer, lock the card and play the cry and spoken name by setting.
-The cry SHALL finish before the name is spoken. Cry cards SHALL not replay their cry. Decoding SHALL block a second reveal, and leaving during
-the decode SHALL stop the rest.
+Reveal SHALL pick a fact for the card, warm `loadFlavorTexts()` in the background if not yet ready, wait for the evolution answer sprite to decode via its DPR-matched pre-generated WebP variant (bounded by the decoder's time limit), then show the answer, lock the card and play the cry and spoken name by setting. The cry SHALL finish before the name is spoken. Cry cards SHALL not replay their cry. Decoding SHALL block a second reveal, and leaving during decode SHALL stop the rest.
 
 #### Scenario: Slow decode
 - **WHEN** the decode has not finished on an evolution card
@@ -405,9 +407,7 @@ the decode SHALL stop the rest.
 
 #### Scenario: Name card
 - **WHEN** a name card is revealed
-- **THEN** no decode wait applies
-
-<!-- source: RS:2410-2526; RS:1545-1551; components/review/ReviewSession.test.tsx:545; components/review/ReviewSession.test.tsx:586; components/review/ReviewSession.test.tsx:598; components/review/ReviewSession.test.tsx:619; components/review/ReviewSession.test.tsx:394 -->
+- **THEN** no decode wait applies and background flavour-text loading starts if not yet cached
 
 ### Requirement: A cry card plays when it is pinned (baseline)
 
@@ -422,13 +422,17 @@ A cry card SHALL auto-play each time the display lock pins it unrevealed, whatev
 ### Requirement: Keyboard controls the session (baseline)
 
 Unless focus is in a text field or the language panel is open, `?` SHALL set the shortcut overlay open, Escape
-SHALL close it, Space or Enter SHALL reveal, and after reveal 1, 2, 4 and 5 SHALL grade with 3 as a second
-Good. These keys SHALL work with the overlay open, and grade keys SHALL NOT check modifiers (#2349). Only the flip
-layouts render the overlay, so elsewhere `?` shows nothing until the next flip card (#2349).
+SHALL close it, Space or Enter SHALL reveal unless a link or button has focus, and after reveal 1, 2, 4 and 5
+SHALL grade with 3 as a second Good. Grade keys SHALL NOT check modifiers (#2349). While the overlay is open
+these keys SHALL NOT reach the card.
 
 #### Scenario: Focus in a text field
 - **WHEN** an input has focus and Space is pressed
 - **THEN** nothing is revealed
+
+#### Scenario: Enter on a focused link
+- **WHEN** the skip link has focus on an unrevealed card and Enter is pressed
+- **THEN** the skip link is followed and the card stays unrevealed
 
 #### Scenario: Grade key before reveal
 - **WHEN** 1 is pressed before reveal
@@ -436,13 +440,15 @@ layouts render the overlay, so elsewhere `?` shows nothing until the next flip c
 
 #### Scenario: Shortcut overlay on a reverse card
 - **WHEN** `?` is pressed on a reverse card
-- **THEN** no dialog opens (#2349)
+- **THEN** no dialog opens, because only the flip layouts render the overlay (#2349)
 
 #### Scenario: Modified digit
 - **WHEN** Cmd+1 is pressed on a revealed card
 - **THEN** the card is graded (#2349)
 
-<!-- source: RS:1660-1732; RS:3223-3227; RS:3518-3522; components/review/ReviewSession.test.tsx:3960; components/review/ReviewSession.test.tsx:3972; components/review/ReviewSession.test.tsx:3984; components/review/ReviewSession.test.tsx:3997; components/review/ReviewSession.test.tsx:4043; components/review/ReviewSession.test.tsx:4089 -->
+#### Scenario: Keys with the overlay open
+- **WHEN** the shortcut overlay is open on a revealed card and 1 or Space is pressed
+- **THEN** the card behind the overlay is not graded or revealed, and Escape still closes the overlay
 
 ### Requirement: Space and Enter are taken whatever has focus (baseline)
 
@@ -684,6 +690,122 @@ true and is never set. Name and reverse are always on.
 - **THEN** name and reverse cards are served and that screen does not show
 
 <!-- source: RS:811; RS:1272; RS:1862-1882 -->
+
+### Requirement: Non-critical data and secondary route prefetches stay off the Practice boot waterfall
+
+`ReviewSession` SHALL NOT call `loadFlavorTexts()` eagerly on mount; it SHALL defer background loading until after the first card is ready and the browser is idle (or on first card reveal). Shell, navigation, footer, sidebar, and onboarding links to secondary routes SHALL set `prefetch={false}` so Practice boot issues zero speculative RSC route prefetches.
+
+#### Scenario: Cold Practice load avoids flavour JSON and speculative RSC requests
+- **WHEN** a guest opens `/` on a cold load
+- **THEN** `generated-flavor.json` is not requested before the first card is ready and idle, and zero `?_rsc=` route prefetch requests fire
+
+#### Scenario: Idle deferral warms flavour text after first card
+- **WHEN** the first Practice card finishes loading and the idle deferral timer elapses
+- **THEN** `loadFlavorTexts()` runs in the background
+
+### Requirement: DPR-matched WebP decode-ahead and lookahead preloading
+
+`resolveSpriteDecodeUrl`, `decodeSpriteUrls`, `warmDecodeSprites`, and the boot sprite hint writer SHALL map raw `/sprites/pokemon/<id>.png` paths to the pre-generated WebP width selected by `next/image`'s `1x`/`2x` `srcSet` for `window.devicePixelRatio`. `ReviewSession` SHALL take two heads from `newQueue` (`newQueue.slice(0, 2)`) alongside `reviewQueue` and `dueLearning`, and `SpritePreloader` SHALL proactively call `warmDecodeSprites`.
+
+#### Scenario: Retina 2x display decodes 320.webp for reverse picker tiles
+- **WHEN** `window.devicePixelRatio` is 2 and a reverse card is active or decoded ahead
+- **THEN** `resolveSpriteDecodeUrl`, `decodeSpriteUrls`, `warmDecodeSprites`, and `poke-memory:boot-sprite-hint:v1` all use `/sprites/pokemon/webp/<id>/320.webp` matching `next/image`'s 2x candidate
+
+#### Scenario: Standard 1x display decodes 150.webp for reverse picker tiles
+- **WHEN** `window.devicePixelRatio` is 1 and a reverse card is active or decoded ahead
+- **THEN** `resolveSpriteDecodeUrl`, `decodeSpriteUrls`, `warmDecodeSprites`, and `poke-memory:boot-sprite-hint:v1` all use `/sprites/pokemon/webp/<id>/150.webp`
+
+### Requirement: Validated boot sprite hints preload before hydration
+
+The inline `<head>` boot script SHALL preload validated allowlisted WebP hints from `poke-memory:boot-sprite-hint:v1` on `/` only when `updatedAt` is finite, within 24 hours old, and no more than 60 seconds in the future.
+
+#### Scenario: Future-dated boot sprite hint is rejected before paint
+- **WHEN** `poke-memory:boot-sprite-hint:v1` contains an `updatedAt` more than 60 seconds in the future
+- **THEN** both `readBootSpriteHint()` and the inline `<head>` boot script ignore it and emit no `<link rel="preload" as="image">`
+
+#### Scenario: Valid boot sprite hint preloads on Practice
+- **WHEN** `poke-memory:boot-sprite-hint:v1` holds valid WebP URLs within TTL on `/`
+- **THEN** the inline `<head>` boot script appends `<link rel="preload" as="image" fetchpriority="high">` for each URL
+
+### Requirement: Practice shell and card geometry reserve stable layout dimensions
+
+`Nav`, `MobileNavSlot`, `NavLinks`, `StreakBadge`, `Footer`, `PokemonCard`, `EvolutionCardLayout`, `MultipleChoiceNameCard`, `TypedEntryNameCard`, and `SpritePicker` SHALL reserve stable dimensions across SSR, hydration, and image load (`Footer` hidden pre-mount while retaining PokéAPI attribution and UK company disclosure `17258540` in SSR HTML; explicit square sprite dimensions; `grid-rows-2` on `SpritePicker`).
+
+#### Scenario: Default bottom-nav guest loads Practice without layout shift
+- **WHEN** a guest loads `/` on a 390x844 mobile viewport (cold or warm reload)
+- **THEN** CLS stays at 0.0000 and SSR HTML still includes PokéAPI attribution and company number `17258540`
+
+### Requirement: The shortcut overlay holds the keyboard
+
+While open, the shortcut overlay SHALL take every key except Tab and Escape in the capture phase, so Space,
+Enter and digits do not reveal or grade the card behind it. It SHALL be an `aria-modal` dialog that returns
+focus to the control that opened it when it closes.
+
+#### Scenario: Close returns focus
+- **WHEN** the overlay opened from the `?` button is closed with Escape
+- **THEN** focus returns to the `?` button
+
+### Requirement: Grade colours meet WCAG AA and mean the same everywhere
+
+The four grades SHALL use one palette (`lib/theme/grade-palette.ts`, mirrored as `--grade-*` tokens in
+`app/globals.css`): Again red, Hard amber, Good green, Easy blue. Every button label SHALL be at least 4.5:1 on
+its fill and its hover fill. Grade buttons, the swipe hint, the Practice sidebar recents and the grade
+breakdown bar SHALL all use it. Interval previews SHALL use tabular figures at full opacity, so they keep the
+same 4.5:1 as the label.
+
+#### Scenario: Grade buttons on any theme
+- **WHEN** the grade buttons render under any mascot and intensity
+- **THEN** each label meets 4.5:1 on its own fill (Again 4.83:1, Hard 5.02:1, Good 5.48:1, Easy 5.93:1)
+
+#### Scenario: Breakdown bar under the buttons
+- **WHEN** the grade breakdown bar shows Good and Easy counts
+- **THEN** Good is green and Easy is blue, the same as the buttons
+
+### Requirement: The flashcard is an elevated surface with a calm reveal
+
+The active flip, evolution, multiple-choice and typed-entry card SHALL sit on a raised card surface
+(`bg-surface`, `text-surface-fg`, border, shadow) above the page; the reverse sprite picker keeps its edge-to-edge
+tile grid. The answer SHALL enter with a short rise and fade only when the user has not asked for reduced motion.
+With Reduce Motion on, the answer SHALL appear at once. On devices with a hover pointer the grade buttons SHALL
+show their key (`1`, `2`, `4`, `5`) as a keycap hint.
+
+#### Scenario: Reveal with Reduce Motion on
+- **WHEN** `prefers-reduced-motion: reduce` is set and a card is revealed
+- **THEN** the answer shows without animation
+
+#### Scenario: Touch device
+- **WHEN** the device has no hover pointer
+- **THEN** no keycap hints show
+
+### Requirement: Option cards answer from the keyboard without spoilers
+
+Multiple-choice and reverse sprite-picker cards SHALL accept 1 to 4 to choose an option while unanswered, and
+Higher or Lower SHALL accept the left and right arrows. Before the user answers, picker tiles SHALL be labelled
+"Option N of 4" and SHALL NOT expose the Pokémon's name to assistive technology; names are announced only after
+answering. Higher or Lower SHALL keep its live region mounted so results are announced.
+
+#### Scenario: Screen reader on an unanswered picker
+- **WHEN** a screen reader moves through the four tiles of an unanswered picker card
+- **THEN** it hears "Option 1 of 4" to "Option 4 of 4" and no names
+
+#### Scenario: Digit on a multiple-choice card
+- **WHEN** 2 is pressed on an unanswered multiple-choice card with no text field focused
+- **THEN** the second option is chosen
+
+### Requirement: Practice fits short and keyboard-covered screens
+
+The Practice page SHALL keep its fixed-height mobile layout up to the `md` breakpoint (768 px), so landscape
+phones from 640 to 767 px wide keep the grade buttons on screen. The typed-entry card SHALL scroll inside its
+card region when the on-screen keyboard covers it, and its input SHALL be 16 px on mobile so iOS does not zoom
+on focus. The scope panel SHALL open as a scrollable overlay capped to the viewport on mobile.
+
+#### Scenario: Landscape phone
+- **WHEN** Practice renders at 667 by 375
+- **THEN** the grade buttons are within the viewport
+
+#### Scenario: Keyboard open on typed entry
+- **WHEN** the on-screen keyboard is open on a typed-entry card
+- **THEN** the submit control can be scrolled into view
 
 ## Reconciling the open deltas
 

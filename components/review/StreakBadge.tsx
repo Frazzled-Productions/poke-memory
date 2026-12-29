@@ -177,7 +177,17 @@ export function StreakBadge() {
     }
   }, [flags.forceTokenToast, setFlag]);
 
-  if (streak === null) return null;
+  // Reserve the mobile status-chip bar + optional milestone line height before
+  // mount so the card area below does not shift downward once localStorage is
+  // read (eliminating post-hydration CLS).
+  if (streak === null) {
+    return (
+      <div aria-hidden="true">
+        <div className="mb-1 h-6 md:hidden" />
+        <div className="mb-2 h-4 sm:mb-4" />
+      </div>
+    );
+  }
 
   return (
     <>
@@ -188,7 +198,7 @@ export function StreakBadge() {
       <div
         role="group"
         aria-label={tProfile("barAriaLabel")}
-        className="mb-1 flex items-center justify-center gap-2 md:hidden"
+        className="mb-1 flex h-6 items-center justify-center gap-2 md:hidden"
       >
         {/*
           Single-language users (languagesEnabled === false): original order
@@ -234,11 +244,13 @@ export function StreakBadge() {
           </>
         )}
       </div>
-      {daysToNextMilestone !== null && (
-        <p className={`mb-2 text-center ${mutedTextXs} sm:mb-4`}>
-          {tChip("milestoneLabel", { count: daysToNextMilestone })}
-        </p>
-      )}
+      <div className="mb-2 min-h-[1rem] sm:mb-4">
+        {daysToNextMilestone !== null && (
+          <p className={`text-center ${mutedTextXs}`}>
+            {tChip("milestoneLabel", { count: daysToNextMilestone })}
+          </p>
+        )}
+      </div>
       {pendingMilestone !== null && (
         <MilestoneCelebration
           key={pendingMilestone}

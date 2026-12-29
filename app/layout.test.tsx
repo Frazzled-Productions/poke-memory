@@ -232,3 +232,209 @@ describe("Root layout - analytics (move-to-cloudflare D9)", () => {
     expect(JSON.parse(props["data-cf-beacon"]!)).toEqual({ token: "0123456789abcdef" });
   });
 });
+
+describe("Root layout - early seed & sprite preloads (Option A perf)", () => {
+  it("preloads generated-core.json and generated-chains.json in <head> with matching anonymous CORS", async () => {
+    const tree = await RootLayout({ children: null });
+
+    const corePreload = findElement(
+      tree,
+      (el) =>
+        el.type === "link" &&
+        (el.props as { rel?: string; href?: string }).rel === "preload" &&
+        (el.props as { href?: string }).href === "/pokemon-data/generated-core.json",
+    );
+    expect(corePreload).not.toBeNull();
+    expect((corePreload!.props as { as?: string }).as).toBe("fetch");
+    expect((corePreload!.props as { crossOrigin?: string }).crossOrigin).toBe("anonymous");
+    expect((corePreload!.props as { fetchPriority?: string }).fetchPriority).toBe("high");
+
+    const chainsPreload = findElement(
+      tree,
+      (el) =>
+        el.type === "link" &&
+        (el.props as { rel?: string; href?: string }).rel === "preload" &&
+        (el.props as { href?: string }).href === "/pokemon-data/generated-chains.json",
+    );
+    expect(chainsPreload).not.toBeNull();
+    expect((chainsPreload!.props as { as?: string }).as).toBe("fetch");
+    expect((chainsPreload!.props as { crossOrigin?: string }).crossOrigin).toBe("anonymous");
+  });
+
+  it("preserves inline theme boot while executing validated boot sprite hint and DPR-aware favourite preloading", async () => {
+    const tree = await RootLayout({ children: null });
+
+    const bootScript = findElement(
+      tree,
+      (el) =>
+        el.type === "script" &&
+        typeof (el.props as { dangerouslySetInnerHTML?: { __html?: string } })
+          .dangerouslySetInnerHTML?.__html === "string" &&
+        (el.props as { dangerouslySetInnerHTML: { __html: string } })
+          .dangerouslySetInnerHTML.__html.includes("--theme-primary"),
+    );
+    expect(bootScript).not.toBeNull();
+    const html = (bootScript!.props as { dangerouslySetInnerHTML: { __html: string } })
+      .dangerouslySetInnerHTML.__html;
+
+    const runBootScript = (opts: {
+      pathname?: string;
+      dpr?: number;
+      storage: Record<string, string>;
+    }) => {
+      const store = new Map(Object.entries(opts.storage));
+      const appendedLinks: Array<{
+        rel: string;
+        as: string;
+        href: string;
+        attrs: Record<string, string>;
+      }> = [];
+      const cssVars: Record<string, string> = {};
+      const attrs: Record<string, string> = {};
+      const fakeDoc = {
+        documentElement: {
+          style: {
+            background: "",
+            setProperty: (k: string, v: string) => {
+              cssVars[k] = v;
+            },
+          },
+          setAttribute: (k: string, v: string) => {
+            attrs[k] = v;
+          },
+        },
+        head: {
+          appendChild: (el: {
+            rel: string;
+            as: string;
+            href: string;
+            attrs: Record<string, string>;
+          }) => {
+            appendedLinks.push(el);
+            return el;
+          },
+        },
+        createElement: () => {
+          const link = {
+            rel: "",
+            as: "",
+            href: "",
+            attrs: {} as Record<string, string>,
+            setAttribute(k: string, v: string) {
+              this.attrs[k] = v;
+            },
+          };
+          return link;
+        },
+      };
+      const fakeWin = {
+        matchMedia: () => ({ matches: false }),
+        devicePixelRatio: opts.dpr ?? 1,
+      };
+      const fakeLs = {
+        getItem: (k: string) => store.get(k) ?? null,
+      };
+      const fakeLoc = { pathname: opts.pathname ?? "/" };
+      const fn = new Function(
+        "document",
+        "window",
+        "localStorage",
+        "location",
+        html,
+      );
+      fn(fakeDoc, fakeWin, fakeLs, fakeLoc);
+      return { appendedLinks, cssVars, attrs, bg: fakeDoc.documentElement.style.background };
+    };
+
+    const now = Date.now();
+
+    // 1. Future-dated boot sprite hint (> 60s ahead) MUST be rejected, matching bootSpriteHint.ts.
+    const futureRes = runBootScript({
+      storage: {
+        "poke-memory:boot-sprite-hint:v1": JSON.stringify({
+          updatedAt: now + 120_000,
+          urls: ["/sprites/pokemon/webp/25/320.webp"],
+        }),
+      },
+    });
+    expect(futureRes.appendedLinks).toHaveLength(0);
+
+    // 2. Expired hint (> 24h old) and invalid URLs MUST be rejected.
+    const expiredRes = runBootScript({
+      storage: {
+        "poke-memory:boot-sprite-hint:v1": JSON.stringify({
+          updatedAt: now - 86_400_001,
+          urls: ["/sprites/pokemon/webp/25/320.webp"],
+        }),
+      },
+    });
+    expect(expiredRes.appendedLinks).toHaveLength(0);
+
+    const invalidUrlRes = runBootScript({
+      storage: {
+        "poke-memory:boot-sprite-hint:v1": JSON.stringify({
+          updatedAt: now,
+          urls: ["/sprites/pokemon/25.png", "https://evil.example/x.webp"],
+        }),
+      },
+    });
+    expect(invalidUrlRes.appendedLinks).toHaveLength(0);
+
+    // 3. Valid hint on "/" injects high-priority preload links; non-"/" route skips them.
+    const validRes = runBootScript({
+      pathname: "/",
+      storage: {
+        "poke-memory:boot-sprite-hint:v1": JSON.stringify({
+          updatedAt: now,
+          urls: ["/sprites/pokemon/webp/25/320.webp"],
+        }),
+      },
+    });
+    expect(validRes.appendedLinks).toHaveLength(1);
+    expect(validRes.appendedLinks[0]).toMatchObject({
+      rel: "preload",
+      as: "image",
+      href: "/sprites/pokemon/webp/25/320.webp",
+      attrs: { fetchpriority: "high" },
+    });
+
+    const otherRouteRes = runBootScript({
+      pathname: "/settings",
+      storage: {
+        "poke-memory:boot-sprite-hint:v1": JSON.stringify({
+          updatedAt: now,
+          urls: ["/sprites/pokemon/webp/25/320.webp"],
+        }),
+      },
+    });
+    expect(otherRouteRes.appendedLinks).toHaveLength(0);
+
+    // 4. Inline theme boot + DPR-matched favourite mascot/watermark preload (1x vs 2x Retina).
+    const themeSettings = JSON.stringify({
+      themeIntensity: "tinted",
+      favouriteTheme: {
+        id: 25,
+        spriteUrl: "/sprites/pokemon/25.png",
+        colors: {
+          primary: "#facc15",
+          secondary: "#ca8a04",
+          accent: "#eab308",
+          fgOnPrimary: "#111111",
+        },
+      },
+    });
+    const dpr1Res = runBootScript({ dpr: 1, storage: { "poke-memory:settings:v1": themeSettings } });
+    expect(dpr1Res.cssVars["--theme-primary"]).toBe("#facc15");
+    expect(dpr1Res.attrs["data-intensity"]).toBe("tinted");
+    expect(dpr1Res.appendedLinks.map((l) => l.href)).toEqual([
+      "/sprites/pokemon/webp/25/32.webp",
+      "/sprites/pokemon/webp/25/180.webp",
+    ]);
+
+    const dpr2Res = runBootScript({ dpr: 2, storage: { "poke-memory:settings:v1": themeSettings } });
+    expect(dpr2Res.appendedLinks.map((l) => l.href)).toEqual([
+      "/sprites/pokemon/webp/25/64.webp",
+      "/sprites/pokemon/webp/25/320.webp",
+    ]);
+  });
+});

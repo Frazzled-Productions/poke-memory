@@ -36,16 +36,18 @@ vi.mock("next/link", () => ({
     href,
     children,
     className,
+    prefetch,
     "aria-current": ariaCurrent,
     "aria-label": ariaLabel,
   }: {
     href: string;
     children: React.ReactNode;
     className?: string;
+    prefetch?: boolean;
     "aria-current"?: React.AriaAttributes["aria-current"];
     "aria-label"?: string;
   }) => (
-    <a href={href} className={className} aria-current={ariaCurrent} aria-label={ariaLabel}>
+    <a href={href} className={className} aria-current={ariaCurrent} aria-label={ariaLabel} data-prefetch={String(prefetch)}>
       {children}
     </a>
   ),
@@ -180,6 +182,18 @@ describe("BottomTabBar", () => {
       expect(nav!.className).not.toContain("bottom-0");
     });
   });
+
+  it("disables speculative route prefetch on all tab links", async () => {
+    renderWithIntl(<BottomTabBar />);
+
+    await waitFor(() => {
+      const links = screen.getAllByRole("link");
+      expect(links.length).toBeGreaterThanOrEqual(5);
+      for (const link of links) {
+        expect(link).toHaveAttribute("data-prefetch", "false");
+      }
+    });
+  });
 });
 
 describe("BottomTabBar - Japanese locale", () => {
@@ -226,5 +240,21 @@ describe("BottomTabBarFallback", () => {
       expect(screen.getByText("練習")).toBeInTheDocument();
       expect(screen.getByText("図鑑")).toBeInTheDocument();
     });
+  });
+});
+
+describe("BottomTabBar - contrast and active state", () => {
+  it("marks the active tab with an icon pill and leaves inactive tabs unfaded", async () => {
+    mockPathname.value = "/stats";
+    renderWithIntl(<BottomTabBar />);
+    const active = await screen.findByRole("link", { name: "Stats" });
+    const inactive = screen.getByRole("link", { name: "Practice" });
+    expect(active.firstElementChild?.className).toContain("bg-theme-fg-on-primary/15");
+    expect(active.className).toContain("font-bold");
+    expect(inactive.className).not.toMatch(/opacity-/);
+    expect(inactive.className).toContain("text-[11px]");
+    expect(inactive.className).toContain(
+      "focus-visible:ring-[var(--theme-fg-on-primary)]",
+    );
   });
 });

@@ -19,6 +19,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import Image from "next/image";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import {
@@ -28,9 +29,26 @@ import {
   saveSettings,
 } from "@/lib/settings/persistence";
 import { useAuth } from "@/lib/auth/AuthContext";
-import { cn } from "@/lib/utils/cn";
-import { mutedTextXs, sectionLabel, sectionHeadingSm } from "@/lib/utils/class-names";
+import { GRADE_CLASSES, type GradeKey } from "@/lib/theme/grade-palette";
+import { POKEDEX_FORM_SPRITE_SIZE } from "@/lib/sprites/sizes";
+import { rawSpriteUrl } from "@/lib/sprites/url";
 import { MachineTranslationBanner } from "@/components/i18n/MachineTranslationBanner";
+
+/** Pikachu anchors the welcome card; decorative, so it carries no name. */
+const HERO_SPECIES_ID = 25;
+
+const GRADE_ORDER: readonly GradeKey[] = ["again", "hard", "good", "easy"];
+
+function StepNumber({ value }: { value: number }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="flex size-6 shrink-0 items-center justify-center rounded-full bg-surface-raised text-xs font-bold"
+    >
+      {value}
+    </span>
+  );
+}
 
 type Props = {
   /** Called when the modal closes so the parent can update its state. */
@@ -69,13 +87,20 @@ export function FirstVisitOnboardingModal({ onDismiss }: Props) {
     return () => window.removeEventListener(SETTINGS_SAVED_EVENT, sync);
   }, []);
 
+  // Wait until DOM is mounted and auth has resolved before displaying the
+  // dialog so the optional guest-storage section is known on first paint.
+  // Rendering the dialog while authLoading is true and then inserting the
+  // guest-storage section once auth settles shifts the centred <dialog>
+  // vertically (CLS).
+  const isVisible = mounted && !authLoading && open === true;
+
   // When the modal opens:
   //   1. Capture the currently focused element so we can restore it on close.
   //   2. Focus the close button so keyboard users land on a meaningful target.
   //   3. Mark #app-root inert + aria-hidden so background content is hidden
   //      from screen-reader virtual cursor and pointer interaction.
   useEffect(() => {
-    if (!open) return;
+    if (!isVisible) return;
 
     // Capture previous focus before moving it.
     prevFocusRef.current = document.activeElement as HTMLElement | null;
@@ -94,11 +119,11 @@ export function FirstVisitOnboardingModal({ onDismiss }: Props) {
         appRoot.removeAttribute("aria-hidden");
       }
     };
-  }, [open]);
+  }, [isVisible]);
 
   // Lock background scroll while open and trap Escape to dismiss.
   useEffect(() => {
-    if (!open) return;
+    if (!isVisible) return;
 
     const previousOverflow = document.body.style.overflow;
     // Guard desktop scroll: on mobile the body's Tailwind overflow-hidden
@@ -141,9 +166,9 @@ export function FirstVisitOnboardingModal({ onDismiss }: Props) {
       window.removeEventListener("keydown", onKey);
     };
     // dismiss is defined below; listing it as a dep would cause a re-register
-    // on every render. The effect depends only on `open`.
+    // on every render. The effect depends only on `isVisible`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [isVisible]);
 
   function dismiss() {
     const settings = loadSettings();
@@ -163,11 +188,12 @@ export function FirstVisitOnboardingModal({ onDismiss }: Props) {
     onDismiss?.();
   }
 
-  // Do not render until we know the flag value (avoids a flash on first paint)
+  // Do not render until we know the flag value and auth state (avoids a flash
+  // on first paint and prevents the dialog shifting when guest-storage mounts)
   // or until the DOM is ready for createPortal.
-  if (!mounted || open === null || !open) return null;
+  if (!isVisible) return null;
 
-  const isGuest = !authLoading && user === null;
+  const isGuest = user === null;
 
   // Render into document.body so the dialog sits outside #app-root and is not
   // made inert along with the rest of the page content.
@@ -183,83 +209,97 @@ export function FirstVisitOnboardingModal({ onDismiss }: Props) {
         open
         aria-modal="true"
         aria-labelledby="onboarding-modal-title"
-        className="relative w-full max-w-md rounded-2xl bg-background p-0 shadow-xl focus:outline-none"
+        className="relative flex max-h-[90dvh] w-full max-w-md flex-col rounded-2xl bg-surface p-0 text-surface-fg shadow-xl focus:outline-none motion-safe:animate-card-rise"
       >
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
-          <h2
-            id="onboarding-modal-title"
-            className={sectionHeadingSm}
-          >
-            {t("welcomeHeading")}
-          </h2>
+        {/* Hero: close button first in DOM so it receives initial focus. */}
+        <div className="relative flex shrink-0 flex-col items-center gap-1 px-12 pt-4 text-center">
           <button
             ref={closeButtonRef}
             type="button"
             onClick={dismiss}
             aria-label={t("closeAriaLabel")}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+            className="absolute right-2 top-2 inline-flex h-11 w-11 items-center justify-center rounded-md text-surface-muted transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg"
           >
             <span aria-hidden="true">&#x2715;</span>
           </button>
+          <Image
+            src={rawSpriteUrl(HERO_SPECIES_ID)}
+            alt=""
+            width={POKEDEX_FORM_SPRITE_SIZE}
+            height={POKEDEX_FORM_SPRITE_SIZE}
+            className="h-20 w-20 object-contain [@media(max-height:500px)]:hidden"
+          />
+          <h2
+            id="onboarding-modal-title"
+            className="text-lg font-semibold text-surface-fg"
+          >
+            {t("welcomeHeading")}
+          </h2>
         </div>
 
         {/* Body */}
-        <div className="flex flex-col gap-5 overflow-y-auto px-6 py-5 max-h-[70vh]">
+        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4">
 
           {/* Machine-translation notice - self-hides for en and when dismissed */}
           <MachineTranslationBanner />
 
-          {/* Intro */}
-          <p className="text-sm text-zinc-600 dark:text-zinc-300">
-            {t("intro")}
-          </p>
+          <p className="text-center text-sm text-surface-muted">{t("intro")}</p>
 
-          {/* Grading section */}
-          <section aria-labelledby="modal-grading-heading">
-            <h3
-              id="modal-grading-heading"
-              className={cn("mb-2", sectionLabel)}
-            >
-              {t("howToGrade.heading")}
-            </h3>
-            <ul className="flex flex-col gap-1.5 text-sm text-zinc-700 dark:text-zinc-300">
-              <li>
-                {t.rich("howToGrade.again", { term: (c) => <strong>{c}</strong> })}
-              </li>
-              <li>
-                {t.rich("howToGrade.hard", { term: (c) => <strong>{c}</strong> })}
-              </li>
-              <li>
-                {t.rich("howToGrade.good", { term: (c) => <strong>{c}</strong> })}
-              </li>
-              <li>
-                {t.rich("howToGrade.easy", { term: (c) => <strong>{c}</strong> })}
-              </li>
-            </ul>
-            <p className={`mt-2 ${mutedTextXs}`}>
-              {t("howToGrade.honestGradeNote")}
-            </p>
-          </section>
+          {/* Three steps: see, reveal, grade */}
+          <ol className="flex flex-col gap-3">
+            <li className="flex items-center gap-3 text-sm font-medium">
+              <StepNumber value={1} />
+              {t("steps.see")}
+            </li>
+            <li className="flex items-center gap-3 text-sm font-medium">
+              <StepNumber value={2} />
+              {t("steps.reveal")}
+            </li>
+            <li className="flex gap-3 text-sm font-medium">
+              <StepNumber value={3} />
+              <div className="min-w-0 flex-1">
+                <h3 className="leading-6">{t("howToGrade.heading")}</h3>
+                <ul className="mt-2 grid grid-cols-2 gap-2">
+                  {GRADE_ORDER.map((grade) => (
+                    <li
+                      key={grade}
+                      className="flex items-start gap-2 rounded-2xl bg-surface-raised px-3 py-2 text-xs font-normal"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`mt-1 size-2 shrink-0 rounded-full ${GRADE_CLASSES[grade].dot}`}
+                      />
+                      <span>
+                        {t.rich(`howToGrade.${grade}`, {
+                          term: (c) => <strong>{c}</strong>,
+                        })}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-xs font-normal text-surface-muted">
+                  {t("howToGrade.honestGradeNote")}
+                </p>
+              </div>
+            </li>
+          </ol>
 
-          {/* Audio section */}
-          <section aria-labelledby="modal-audio-heading">
-            <h3
-              id="modal-audio-heading"
-              className={cn("mb-2", sectionLabel)}
-            >
+          {/* Optional audio */}
+          <section
+            aria-labelledby="modal-audio-heading"
+            className="border-t border-zinc-200 pt-3 dark:border-zinc-700"
+          >
+            <h3 id="modal-audio-heading" className="text-xs font-semibold">
               {t("addingSound.heading")}
             </h3>
-            <p className="text-sm text-zinc-600 dark:text-zinc-300">
-              {t("addingSound.body")}
-            </p>
-            <p className={`mt-1 ${mutedTextXs}`}>
+            <p className="mt-1 text-xs text-surface-muted">
               {t("addingSound.pronunciationNote")}
             </p>
             <Link
               href="/settings#audio-heading"
+              prefetch={false}
               onClick={dismiss}
-              className="mt-2 inline-flex min-h-[36px] items-center rounded-lg border border-zinc-300 px-4 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:border-zinc-700 dark:hover:bg-zinc-800"
+              className="inline-flex min-h-11 items-center text-xs font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg"
             >
               {t("addingSound.openAudioSettings")}
             </Link>
@@ -269,15 +309,12 @@ export function FirstVisitOnboardingModal({ onDismiss }: Props) {
           {isGuest && (
             <section
               aria-labelledby="modal-storage-heading"
-              className="rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3 dark:border-zinc-800 dark:bg-zinc-900"
+              className="rounded-xl bg-surface-raised px-4 py-3"
             >
-              <h3
-                id="modal-storage-heading"
-                className={cn("mb-1", sectionLabel)}
-              >
+              <h3 id="modal-storage-heading" className="mb-1 text-xs font-semibold">
                 {t("guestStorage.heading")}
               </h3>
-              <p className="text-xs text-zinc-600 dark:text-zinc-400">
+              <p className="text-xs text-surface-muted">
                 {t("guestStorage.body")}
               </p>
             </section>
@@ -285,11 +322,11 @@ export function FirstVisitOnboardingModal({ onDismiss }: Props) {
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end border-t border-zinc-200 px-6 py-4 dark:border-zinc-800">
+        <div className="flex shrink-0 border-t border-zinc-200 px-5 py-3 dark:border-zinc-700">
           <button
             type="button"
             onClick={dismiss}
-            className="min-h-[44px] rounded-lg bg-theme-accent px-8 py-2 text-sm font-semibold text-theme-fg-on-primary transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2"
+            className="min-h-11 w-full rounded-lg bg-theme-accent px-8 py-2 text-sm font-semibold text-theme-fg-on-primary transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg focus-visible:ring-offset-2"
           >
             {t("getStarted")}
           </button>

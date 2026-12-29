@@ -36,6 +36,7 @@ import { saveSession, loadSession } from "@/lib/review/persistence";
 import { DEFAULT_LIMITS, type ReviewableCard } from "@/lib/review/session";
 import {
   appendGradeEntry,
+  invalidateGradeLogCache,
   removeGradeEntry,
   loadGradeLog,
 } from "@/lib/gradelog/persistence";
@@ -64,17 +65,32 @@ class FakeCloud {
   }
 
   from = (table: string) => {
-    const rowsFor = (): Row[] =>
-      table === "card_reviews"
-        ? [...this.cardReviews.values()]
-        : table === "grade_log"
-          ? [...this.gradeLog.values()].sort(
-              (a, b) => (a.occurred_at as number) - (b.occurred_at as number),
-            )
-          : [];
+    const gtFilters: Array<{ col: string; val: unknown }> = [];
+    const rowsFor = (): Row[] => {
+      const base =
+        table === "card_reviews"
+          ? [...this.cardReviews.values()]
+          : table === "grade_log"
+            ? [...this.gradeLog.values()].sort(
+                (a, b) => (a.occurred_at as number) - (b.occurred_at as number),
+              )
+            : [];
+      return base.filter((row) =>
+        gtFilters.every(({ col, val }) => {
+          const v = row[col];
+          if (typeof v === "number" && typeof val === "number") return v > val;
+          if (typeof v === "string" && typeof val === "string") return v > val;
+          return false;
+        }),
+      );
+    };
     const builder = {
       select: () => builder,
       eq: () => builder,
+      gt: (col: string, val: unknown) => {
+        gtFilters.push({ col, val });
+        return builder;
+      },
       order: () => builder,
       range: (from: number, to: number) => ({
         then: (res: (v: { data: Row[]; error: null }) => unknown) =>
@@ -228,6 +244,7 @@ describe("#2052 acceptance: undo leaves no trace in the cloud", () => {
     // Close the open connection, then drop the database so no rows leak
     // between tests.
     await __resetForTests();
+    invalidateGradeLogCache();
     await new Promise<void>((resolve) => {
       const req = indexedDB.deleteDatabase("poke-memory");
       req.onsuccess = () => resolve();
@@ -347,5 +364,59 @@ describe("#2052 acceptance: undo leaves no trace in the cloud", () => {
 
     expect(cloud.cardUpserts).toHaveLength(1);
     expect([...cloud.gradeLog.keys()]).toEqual([appended.occurredAt]);
+  });
+
+  it("overlapping local append and pullAndMerge with a cloud-only grade preserves both entries", async () => {
+    let clock = now.getTime();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => {
+      clock += 100;
+      return clock;
+    });
+    try {
+      // Seed an initial local entry so the read cache is warm before overlap.
+      const initial = await appendGradeEntry({
+        date: iso(now),
+        grade: 4,
+        cardType: "name",
+        subjectKey: "1",
+        locale: "en",
+      });
+      expect(initial).not.toBeNull();
+      expect(await loadGradeLog()).toHaveLength(1);
+
+      // Cloud holds a distinct entry from another device.
+      const cloudOnlyTs = now.getTime() - 60_000;
+      cloud.gradeLog.set(cloudOnlyTs, {
+        user_id: CURRENT_USER.id,
+        occurred_at: cloudOnlyTs,
+        entry_date: iso(new Date(cloudOnlyTs)),
+        card_type: "name",
+        grade: 5,
+        subject_key: "150",
+        locale: "en",
+        learning_step: null,
+        step_started_at: null,
+      });
+
+      // Overlap an in-flight local append with pullAndMerge.
+      const [appended, pullOutcome] = await Promise.all([
+        appendGradeEntry({
+          date: iso(now),
+          grade: 2,
+          cardType: "name",
+          subjectKey: "25",
+          locale: "en",
+        }),
+        pullAndMerge(cloud as unknown as DataClient, CURRENT_USER.id),
+      ]);
+
+      expect(appended).not.toBeNull();
+      expect(pullOutcome).toBe("ok");
+
+      const finalLog = await loadGradeLog();
+      expect(finalLog.map((e) => e.subjectKey)).toEqual(["150", "1", "25"]);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

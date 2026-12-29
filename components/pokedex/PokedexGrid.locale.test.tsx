@@ -20,9 +20,7 @@ import type { LocaleNameOverride } from "@/components/pokedex/PokedexGrid";
 // ---------------------------------------------------------------------------
 
 vi.mock("next/link", () => ({
-  default: ({ children, href }: { children: React.ReactNode; href: string }) => (
-    <a href={href}>{children}</a>
-  ),
+  default: (props: React.AnchorHTMLAttributes<HTMLAnchorElement>) => <a {...props} />,
 }));
 
 vi.mock("@/lib/superuser/SuperuserContext", () => ({
@@ -108,8 +106,8 @@ describe("PokedexGrid - locale name rendering", () => {
 
   it("uses the English name in the aria-label link when no locale override is present", () => {
     renderWithIntl(<PokedexGrid pokemon={[BULBASAUR]} />);
-    // Non-locked cell: aria-label equals the display name.
-    expect(screen.getByRole("link", { name: "Bulbasaur" })).toBeInTheDocument();
+    // Non-locked cell: aria-label is the display name plus status.
+    expect(screen.getByRole("link", { name: "Bulbasaur, learning" })).toBeInTheDocument();
   });
 
   it("uses the locale name in the aria-label link when a locale override is present", () => {
@@ -117,7 +115,7 @@ describe("PokedexGrid - locale name rendering", () => {
       [1, { name: "フシギダネ", lang: "ja" }],
     ]);
     renderWithIntl(<PokedexGrid pokemon={[BULBASAUR]} localeNames={localeNames} />);
-    expect(screen.getByRole("link", { name: "フシギダネ" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "フシギダネ, learning" })).toBeInTheDocument();
   });
 
   it("falls back to the English name when localeNames map has no entry for this species", () => {
@@ -305,5 +303,56 @@ describe("PokedexGrid - heart badge (#2187)", () => {
     expect(badges).toHaveLength(1);
     expect(badges[0].closest("a")).toHaveAttribute("href", "/pokedex/1");
     window.localStorage.clear();
+  });
+});
+
+// ─── Tile accessible names per class and locale (#2297) ─────────────────────
+
+describe("PokedexGrid - tile accessible names (#2297)", () => {
+  const CASES = [
+    ["en", "Bulbasaur", "Pokémon #001, locked", "Bulbasaur, learning", "Bulbasaur, mastered"],
+    ["ja", "フシギダネ", "ポケモン #001、ロック中", "フシギダネ、学習中", "フシギダネ、習得済み"],
+    ["zh-Hans", "妙蛙种子", "宝可梦 #001，已锁定", "妙蛙种子，学习中", "妙蛙种子，已掌握"],
+    ["zh-Hant", "妙蛙種子", "寶可夢 #001，已鎖定", "妙蛙種子，學習中", "妙蛙種子，已掌握"],
+  ] as const;
+
+  for (const [locale, name, locked, learning, mastered] of CASES) {
+    const localeNames: ReadonlyMap<number, LocaleNameOverride> = new Map([
+      [1, { name, lang: locale }],
+    ]);
+    const renderCell = (cardClass: "locked" | "learning" | "mastered") =>
+      renderWithIntl(
+        <PokedexGrid
+          pokemon={[{ ...BULBASAUR, cardClass }]}
+          localeNames={locale === "en" ? undefined : localeNames}
+        />,
+        { locale },
+      );
+
+    it(`locked tile exposes no species name anywhere (${locale})`, () => {
+      const { container } = renderCell("locked");
+      expect(screen.getByRole("link", { name: locked })).toBeInTheDocument();
+      // Text, alt and aria-label all live in the markup.
+      expect(container.innerHTML).not.toContain(name);
+      expect(container.innerHTML).not.toContain("Bulbasaur");
+    });
+
+    it(`learning and mastered tiles include the status (${locale})`, () => {
+      const { unmount } = renderCell("learning");
+      expect(screen.getByRole("link", { name: learning })).toBeInTheDocument();
+      unmount();
+      renderCell("mastered");
+      expect(screen.getByRole("link", { name: mastered })).toBeInTheDocument();
+    });
+  }
+
+  it("inverts the locked silhouette in dark mode and rings the focused link", () => {
+    renderWithIntl(<PokedexGrid pokemon={[{ ...BULBASAUR, cardClass: "locked" }]} />);
+    expect(screen.getByRole("img", { name: "#001 (locked)" })).toHaveClass(
+      "brightness-0",
+      "dark:invert",
+      "dark:opacity-25",
+    );
+    expect(screen.getByRole("link")).toHaveClass("focus-visible:ring-2");
   });
 });

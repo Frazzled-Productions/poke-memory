@@ -493,3 +493,38 @@ describe("HigherOrLowerGame", () => {
     });
   });
 });
+
+describe("HigherOrLowerGame - arrow keys, live region and locales", () => {
+  beforeEach(() => {
+    const pair = {
+      left: makePokemon({ id: 1, name: "Bulbasaur", stats: { hp: 45, attack: 49, defense: 49, specialAttack: 65, specialDefense: 65, speed: 45 } }),
+      right: makePokemon({ id: 2, name: "Ivysaur", stats: { hp: 60, attack: 100, defense: 63, specialAttack: 80, specialDefense: 80, speed: 60 } }),
+      stat: "attack" as const,
+    };
+    mockPickPair.mockReturnValue(pair);
+    mockShufflePair.mockImplementation((p: unknown) => p);
+    mockLoadSettings.mockReturnValue({ miniGameBestScore: 0 });
+  });
+
+  const seen = [makePokemon({ id: 1, name: "Bulbasaur" }), makePokemon({ id: 2, name: "Ivysaur" })];
+
+  it.each([
+    ["ArrowRight", "Correct!"],
+    ["ArrowLeft", "Game over! Streak of 0."],
+  ])("%s chooses that side and announces into the mounted live region", async (key, message) => {
+    const { container } = renderWithIntl(<HigherOrLowerGame seenPokemon={seen} />);
+    const live = container.querySelector('[aria-live="polite"]')!;
+    expect(live).toBeEmptyDOMElement();
+    await userEvent.keyboard(`{${key}}`);
+    expect(live).toHaveTextContent(message);
+  });
+
+  it("renders its copy and stat name in Japanese", async () => {
+    renderJa(<HigherOrLowerGame seenPokemon={seen} />);
+    expect(screen.getByText(/連続正解/)).toBeInTheDocument();
+    expect(screen.getByText(/高いのはどっち/)).toBeInTheDocument();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(screen.getByRole("button", { name: "次の組み合わせ" })).toBeInTheDocument();
+    expect(screen.queryByText(/Streak|higher|Next pair/)).toBeNull();
+  });
+});

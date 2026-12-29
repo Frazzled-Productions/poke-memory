@@ -116,11 +116,8 @@ Source: `components/feedback/FeedbackModal.tsx:65`, `components/feedback/Feedbac
 
 ### Requirement: Feedback route input handling (baseline)
 
-`POST /api/feedback` SHALL check configuration first, answering 500 `misconfigured` without its D1
-binding. It SHALL answer 400 `invalid_json` for an unparseable body, 400 `invalid_category` for anything
-but bug, feature or other, and 400 `missing_message` for a non-string or blank message. A body of
-literal JSON `null` parses, then throws an unhandled `TypeError` at the category check, which looks
-wrong (held in ops #442).
+`POST /api/feedback` SHALL require exact Origin and rate limit before parsing a JSON object of at most 16384 bytes. It SHALL answer 400 `invalid_json` for an unparseable body, 400 `invalid_category` for anything
+but bug, feature or other, and 400 `missing_message` for a non-string or blank message. Non-object bodies SHALL return 400.
 
 #### Scenario: Blank message
 
@@ -135,7 +132,7 @@ wrong (held in ops #442).
 #### Scenario: Body is literal null
 
 - **WHEN** the body is the JSON value `null`
-- **THEN** the handler throws before the rate limit and no row is inserted (ops #442)
+- **THEN** the handler returns 400 and no row is inserted (ops #442)
 
 Source (planned): `app/api/feedback/route.ts`, `lib/api/parseJsonBody.ts:19`; tests
 `app/api/feedback/route.test.tsx`.
@@ -179,10 +176,10 @@ Source (planned): `app/api/feedback/route.ts`, `lib/auth/server.ts`; tests
 
 ### Requirement: Feedback rate limit (baseline)
 
-After validation and identity, the route SHALL check the D1 rate-limit buckets with action `feedback`
+Before validation and identity, the route SHALL check the D1 rate-limit buckets with action `feedback`
 and a salted hash of Cloudflare's `cf-connecting-ip` header, or of `unknown` without it. The caps are 5
 in 10 minutes and 20 in an hour per hash. Only an explicit refusal SHALL answer 429 `rate_limited`. A
-limiter error SHALL log a warning and let the insert go ahead.
+limiter error SHALL log a warning and return 503.
 
 #### Scenario: Over the cap
 
@@ -192,7 +189,7 @@ limiter error SHALL log a warning and let the insert go ahead.
 #### Scenario: Limiter unavailable
 
 - **WHEN** the bucket check errors
-- **THEN** the insert goes ahead and the route answers 200
+- **THEN** nothing is inserted and the route answers 503
 
 Source (planned): `app/api/feedback/route.ts`, `lib/auth/rateLimitIp.ts`, `lib/db/system.ts`.
 

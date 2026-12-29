@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { PokemonCard } from "@/components/review/PokemonCard";
@@ -14,7 +15,8 @@ import { EvolutionCard } from "@/components/review/EvolutionCard";
 import { SpritePicker } from "@/components/review/SpritePicker";
 import { SpritePreloader, type SizedSpriteUrl } from "@/components/sprites/SpritePreloader";
 import { preloadableSpriteUrls, PICKER_SPRITE_SIZE, PRACTICE_SPRITE_SIZE } from "@/lib/review/sprites";
-import { decodeSpriteUrls, DECODE_GRADE_TIMEOUT_MS } from "@/lib/sprites/decode";
+import { decodeSpriteUrls, DECODE_GRADE_TIMEOUT_MS, resolveSpriteDecodeUrl } from "@/lib/sprites/decode";
+import { writeBootSpriteHint } from "@/lib/sprites/bootSpriteHint";
 import { DirectionBadge } from "@/components/review/DirectionBadge";
 import { QueueStateBadge } from "@/components/review/QueueStateBadge";
 import { GradeButtons, KeyboardShortcutsOverlay } from "@/components/review/GradeButtons";
@@ -53,7 +55,7 @@ import { loadSettings, saveSettings, type UserSettings } from "@/lib/settings/pe
 import { LOCALE_ENDONYMS, type AppLocale } from "@/i18n/locales";
 import { nextReview, type ReviewState } from "@/lib/srs/scheduler";
 import { learningStepsFor, relearningStepsFor } from "@/lib/srs/constants";
-import { getPokemonFacts, selectFact, loadFlavorTexts, type PokemonFact } from "@/lib/pokemon/facts";
+import { getPokemonFacts, selectFact, loadFlavorTexts, isFlavorTextsReady, type PokemonFact } from "@/lib/pokemon/facts";
 import { playCry } from "@/lib/audio/cry";
 import { speakName, warmupTts } from "@/lib/audio/tts";
 import { waitForAudio } from "@/lib/audio/waitForAudio";
@@ -107,7 +109,13 @@ import {
   type ScopeMatchContext,
 } from "@/lib/review/scope";
 import { ScopeControl } from "@/components/review/ScopeControl";
-import { HigherOrLowerGame } from "@/components/review/HigherOrLowerGame";
+const HigherOrLowerGame = dynamic(
+  () =>
+    import("@/components/review/HigherOrLowerGame").then(
+      (mod) => mod.HigherOrLowerGame,
+    ),
+  { ssr: false },
+);
 import { getSeenPokemon } from "@/lib/minigame/higherOrLower";
 import { incompleteChainSpeciesIds } from "@/lib/evolution/chains";
 import { computeSpeciesLegStatuses } from "@/lib/stats/legStatus";
@@ -802,6 +810,7 @@ export function ReviewSession() {
   // Ref so the cry auto-play effect can read the current card without
   // listing `cards` as a dep (which would re-fire on every grade).
   const cardsRef = useRef<ReviewableCard[] | null>(null);
+  const cardMapRef = useRef<Map<number, ReviewableCard>>(new Map());
   // MULTI-LOCALE: holds the complete multi-locale card array from the last load
   // or grade. `cards` state is always a subset: full.filter(c => locale matches).
   // Initialised to [] before the load effect fires; never null (avoids conditional
@@ -835,6 +844,13 @@ export function ReviewSession() {
   // Grading strictness for non-English typed entry (#1576).
   const [typedEntryStrictness, setTypedEntryStrictness] =
     useState<TypedEntryStrictness>("lenient");
+  // FSRS scheduling and audio reveal settings captured in state on load so
+  // render-time interval previews and reverse cards never invoke synchronous
+  // `loadSettings()` (localStorage + JSON.parse) on every render.
+  const [retentionTarget, setRetentionTarget] = useState<number | undefined>(undefined);
+  const [fsrsWeights, setFsrsWeights] = useState<number[] | null | undefined>(undefined);
+  const [playCryOnReveal, setPlayCryOnReveal] = useState<boolean>(true);
+  const [speakNameOnReveal, setSpeakNameOnReveal] = useState<boolean>(false);
   // Default true pre-hydration so the banner doesn't flash for users whose
   // persisted setting is true. The session-load effect (~line 939) overwrites
   // this with the actual persisted value (default false for new users).
@@ -1086,11 +1102,44 @@ export function ReviewSession() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showGame]);
 
-  // Kick off flavor-text fetch in the background so it is warm by the time
-  // the user reveals their first card. Non-blocking: the critical render path
-  // does not wait for this.
+  // Defer flavor-text fetch (1.35 MB JSON) until well after initial paint and
+  // first-card sprite load so it never competes with core seed JSON or the
+  // initial visible sprite on cold load. Also warmed immediately on first
+  // card reveal in handleReveal() if not yet fetched.
+  const hasCardsLoaded = cards !== null;
   useEffect(() => {
-    void loadFlavorTexts();
+    if (!hasCardsLoaded || isFlavorTextsReady()) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | null = null;
+    const timerId = window.setTimeout(() => {
+      if (isFlavorTextsReady()) return;
+      if (typeof win.requestIdleCallback === "function") {
+        idleId = win.requestIdleCallback(
+          () => {
+            void loadFlavorTexts();
+          },
+          { timeout: 3000 },
+        );
+      } else {
+        void loadFlavorTexts();
+      }
+    }, 4500);
+    return () => {
+      window.clearTimeout(timerId);
+      if (idleId !== null) win.cancelIdleCallback?.(idleId);
+    };
+  }, [hasCardsLoaded]);
+
+  // Kick off IndexedDB session read on mount in parallel with the async seed
+  // fetch so session hydration does not wait serially on IDB after seed ready.
+  const initialSessionLoadRef = useRef<Promise<Awaited<ReturnType<typeof loadSession>>> | null>(null);
+  useEffect(() => {
+    if (initialSessionLoadRef.current === null) {
+      initialSessionLoadRef.current = loadSession();
+    }
   }, []);
 
   // Serialises background persistence work across rapid grades (#1191).
@@ -1263,7 +1312,9 @@ export function ReviewSession() {
     if (seedData === null) return;
     async function load() {
       const settings = loadSettings();
-      const saved = await loadSession();
+      const inFlightSession = initialSessionLoadRef.current;
+      initialSessionLoadRef.current = null;
+      const saved = await (inFlightSession ?? loadSession());
       const now = new Date();
       let sessionCards: ReviewableCard[];
       let sessionLimits: DailyLimits;
@@ -1425,6 +1476,10 @@ export function ReviewSession() {
       setHeartedSpeciesIds(new Set(settings.heartedSpeciesIds ?? []));
       setVerifiedTypedEntryMode(settings.verifiedTypedEntryMode ?? false);
       setTypedEntryStrictness(settings.typedEntryStrictness ?? "lenient");
+      setRetentionTarget(settings.retentionTarget);
+      setFsrsWeights(settings.fsrsWeights);
+      setPlayCryOnReveal(settings.playCryOnReveal);
+      setSpeakNameOnReveal(settings.speakNameOnReveal);
       setMcCardOnboardingShown(settings.mcCardOnboardingShown ?? false);
       setFirstVisitDone(settings.onboarding?.firstVisitOnboardingDismissed === true);
       // Scope-nudge gate signals (#1482). Read from persisted settings.
@@ -1474,8 +1529,9 @@ export function ReviewSession() {
       // after navigation instead of resetting to the full step duration.
       const { learningCardIds } = buildSessionQueues(sessionCards, sessionLimits, today, undefined, shuffleSalt, (settings.activePokemonNameLocale ?? "en") as AppLocale, settings.priorityNewSpeciesIds);
 
+      const sessionCardById = new Map(sessionCards.map((c) => [c.id, c]));
       const initialLearning: LearningQueueEntry[] = learningCardIds.map((cardId) => {
-        const card = sessionCards.find((c) => c.id === cardId)!;
+        const card = sessionCardById.get(cardId)!;
         const stepMs = stepDurationMs(
           card.state.lastReview,
           card.state.learningStep ?? 0,
@@ -1532,9 +1588,12 @@ export function ReviewSession() {
     useCallback(() => setLearningQueue((q) => [...q]), []),
   );
 
-  // Keep the ref in sync with state so the cry effect can read it without
-  // listing `cards` as a dependency (which would re-fire on every grade).
-  useEffect(() => { cardsRef.current = cards; }, [cards]);
+  // Keep the refs in sync with state so the cry effect can read the card in O(1)
+  // without listing `cards` as a dependency (which would re-fire on every grade).
+  useEffect(() => {
+    cardsRef.current = cards;
+    cardMapRef.current = cardMap;
+  }, [cards, cardMap]);
 
   // Auto-play the cry when a cry card first becomes the current card.
   // Drives the "audio as prompt" loop without requiring a tap. Skipped
@@ -1545,7 +1604,7 @@ export function ReviewSession() {
   useEffect(() => {
     if (revealed) return;
     if (displayedCardId === null) return;
-    const card = cardsRef.current?.find((c) => c.id === displayedCardId);
+    const card = cardMapRef.current.get(displayedCardId);
     if (!card || card.cardType !== "cry") return;
     playCry(card.cryUrl ?? null);
   }, [displayedCardId, revealed]);
@@ -1667,6 +1726,14 @@ export function ReviewSession() {
       return false;
     }
 
+    function isActivatableFocused(): boolean {
+      const el = document.activeElement;
+      if (!el || el === document.body) return false;
+      return (
+        el.closest('a[href], button, summary, [role="button"], [role="link"]') !== null
+      );
+    }
+
     function onKey(e: KeyboardEvent) {
       // Never fire while a text field is focused (superuser chord, sign-in
       // fields, search boxes, etc.).
@@ -1692,7 +1759,15 @@ export function ReviewSession() {
       }
 
       // Space / Enter → reveal the current card (only when not yet revealed).
-      if ((e.key === " " || e.key === "Enter") && !revealed && !revealing) {
+      // A focused link or button keeps its own activation: Enter on the skip
+      // link must follow it, not spoil the card (the Reveal button itself
+      // still reveals through its native click).
+      if (
+        (e.key === " " || e.key === "Enter") &&
+        !revealed &&
+        !revealing &&
+        !isActivatableFocused()
+      ) {
         // Prevent the default scroll-on-space behaviour.
         e.preventDefault();
         void handleRevealRef.current();
@@ -1731,33 +1806,58 @@ export function ReviewSession() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revealed, grading, revealing]);
 
-  // Auto-pin the display lock when a card is on screen and the lock has not
-  // been claimed by a handler (#839). The lock pins the currently-displayed
-  // card across re-renders so a learning card whose dueAt passes mid-render
-  // cannot displace it. The effect recomputes currentCardId from the same
-  // inputs the render block uses and assigns it to displayedCardId when the
-  // lock is null; releases the lock when the session has no current card.
-  // Skipped while cards has not loaded yet.
-  useEffect(() => {
-    if (cards === null) return;
-    const today = todayString(new Date());
-    const effLimits: DailyLimits = extendedReview
-      ? {
-          name: { ...limits.name, maxReviewsPerDay: Number.POSITIVE_INFINITY },
-          evolution: { ...limits.evolution, maxReviewsPerDay: Number.POSITIVE_INFINITY },
-          reverse: { ...limits.reverse, maxReviewsPerDay: Number.POSITIVE_INFINITY },
-          cry: { ...limits.cry, maxReviewsPerDay: Number.POSITIVE_INFINITY },
-        }
-      : limits;
-    const { reviewQueue: rQ, newQueue: nQ } = buildSessionQueues(
+  // Memoised UTC day, effective limits, and session queues so unrelated UI
+  // renders (modals, swipe transitions, facts) never re-run the O(N log N)
+  // queue scan and seeded FNV-1a sort, and the auto-pin effect reuses the
+  // exact same computed queues without a redundant pass.
+  const today = todayString(new Date());
+
+  const effectiveLimits: DailyLimits = useMemo(
+    () =>
+      extendedReview
+        ? {
+            name: { ...limits.name, maxReviewsPerDay: Number.POSITIVE_INFINITY },
+            evolution: { ...limits.evolution, maxReviewsPerDay: Number.POSITIVE_INFINITY },
+            reverse: { ...limits.reverse, maxReviewsPerDay: Number.POSITIVE_INFINITY },
+            cry: { ...limits.cry, maxReviewsPerDay: Number.POSITIVE_INFINITY },
+          }
+        : limits,
+    [extendedReview, limits],
+  );
+
+  const sessionQueues = useMemo(() => {
+    if (cards === null) return null;
+    return buildSessionQueues(
       cards,
-      effLimits,
+      effectiveLimits,
       today,
       eligibleCardIds,
       shuffleSalt,
       activeLocale,
       priorityNewSpeciesIds,
     );
+  }, [
+    cards,
+    effectiveLimits,
+    today,
+    eligibleCardIds,
+    shuffleSalt,
+    activeLocale,
+    priorityNewSpeciesIds,
+  ]);
+
+  const outOfScopeLearningSet = useMemo(
+    () => new Set(sessionQueues?.outOfScopeLearningIds ?? []),
+    [sessionQueues],
+  );
+
+  // Auto-pin the display lock when a card is on screen and the lock has not
+  // been claimed by a handler (#839). The lock pins the currently-displayed
+  // card across re-renders so a learning card whose dueAt passes mid-render
+  // cannot displace it. Reuses the memoised `sessionQueues` above.
+  useEffect(() => {
+    if (cards === null || sessionQueues === null) return;
+    const { reviewQueue: rQ, newQueue: nQ } = sessionQueues;
     const nowMs = Date.now();
     const dueLearningEntries = learningQueue
       .filter((e) => e.dueAt <= nowMs)
@@ -1783,7 +1883,35 @@ export function ReviewSession() {
     // only the React state inputs; recomputing on `displayedCardId` itself
     // would race with the setState call inside this effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cards, learningQueue, eligibleCardIds, limits, extendedReview, priorityNewSpeciesIds]);
+  }, [cards, sessionQueues, learningQueue]);
+
+  // Persist a tiny validated WebP sprite hint for the current card so the next
+  // load of `/` can preload the initial visible sprite(s) in `<head>` before
+  // JS hydrates.
+  useEffect(() => {
+    if (cards === null || displayedCardId === null) return;
+    const active = cardMap.get(displayedCardId);
+    if (!active) return;
+    if (active.cardType === "name") {
+      writeBootSpriteHint([resolveSpriteDecodeUrl(active.spriteUrl, PRACTICE_SPRITE_SIZE)]);
+    } else if (active.cardType === "evolution") {
+      writeBootSpriteHint([resolveSpriteDecodeUrl(active.preEvoSpriteUrl, PRACTICE_SPRITE_SIZE)]);
+    } else if (active.cardType === "reverse-evolution") {
+      writeBootSpriteHint([resolveSpriteDecodeUrl(active.postEvoSpriteUrl, PRACTICE_SPRITE_SIZE)]);
+    } else if (active.cardType === "reverse") {
+      const target = seedById.get(active.pokemonId);
+      if (target) {
+        const distractors = pickDistractors(active.pokemonId, seedPokemon, 3, String(active.id));
+        writeBootSpriteHint(
+          [target, ...distractors].map((p) =>
+            resolveSpriteDecodeUrl(p.spriteUrl, PICKER_SPRITE_SIZE),
+          ),
+        );
+      }
+    } else {
+      writeBootSpriteHint([]);
+    }
+  }, [cards, displayedCardId, cardMap, seedById, seedPokemon]);
 
   // --- Seed error state ---
   // If the async seed fetch failed, surface a retry prompt. This is distinct
@@ -1813,16 +1941,37 @@ export function ReviewSession() {
   }
 
   // --- Loading skeleton (SSR + first client tick + waiting for async seed) ---
+  // Matches ReviewCardLayout ("flip") geometry and uses a distinct React key
+  // so React replaces the skeleton cleanly instead of shifting reused wrapper
+  // nodes when the real card (flip or 2x2 reverse picker) mounts.
   if (cards === null) {
     return (
       <div
-        className="flex flex-col items-center gap-6 animate-pulse"
+        key="review-loading-skeleton"
+        className="flex flex-col flex-1 min-h-0 w-full items-center gap-2 sm:gap-8 animate-pulse"
         aria-busy="true"
         aria-label={t("loadingAriaLabel")}
       >
-        <div className="rounded-xl bg-zinc-200 dark:bg-zinc-800" style={{ width: PRACTICE_SPRITE_SIZE, height: PRACTICE_SPRITE_SIZE }} />
-        <div className="h-10 w-40 rounded-md bg-zinc-200 dark:bg-zinc-800" />
-        <div className="h-11 w-32 rounded-lg bg-zinc-200 dark:bg-zinc-800" />
+        {/* ScopeControl slot */}
+        <div className="flex-none h-9 w-full rounded-lg bg-zinc-200 dark:bg-zinc-800" />
+        {/* QueueStateBadge slot */}
+        <div className="flex-none h-5 w-16 rounded-full bg-zinc-200 dark:bg-zinc-800" />
+        {/* Card region */}
+        <div className="flex flex-1 min-h-0 w-full items-center justify-center overflow-hidden">
+          <div className="flex flex-col items-center gap-1 sm:gap-4">
+            <div className="h-5 w-20 rounded-full bg-zinc-200 dark:bg-zinc-800" />
+            <div className="aspect-square h-36 w-36 rounded-xl bg-zinc-200 dark:bg-zinc-800 sm:h-80 sm:w-80" />
+            <div className="min-h-[7rem] flex flex-col items-center justify-center">
+              <div className="h-9 w-24 rounded-md bg-zinc-200 dark:bg-zinc-800" />
+            </div>
+          </div>
+        </div>
+        {/* Reveal button slot */}
+        <div className="flex-none flex flex-col items-center gap-2">
+          <div className="h-11 w-32 rounded-lg bg-zinc-200 dark:bg-zinc-800" />
+        </div>
+        {/* QueueCounterRow slot */}
+        <div className="flex-none h-5 w-44 rounded bg-zinc-200 dark:bg-zinc-800" />
       </div>
     );
   }
@@ -1903,46 +2052,8 @@ export function ReviewSession() {
     );
   }
 
-  // --- Derived state (recomputed every render - cheap, pure) ---
-  const today = todayString(new Date());
-
-  // While extendedReview is active, uncap all per-type review limits so all
-  // due cards are visible. Uncapping new cards is not allowed (per srs-expert
-  // policy).
-  const effectiveLimits: DailyLimits = extendedReview
-    ? {
-        name: { ...limits.name, maxReviewsPerDay: Number.POSITIVE_INFINITY },
-        evolution: { ...limits.evolution, maxReviewsPerDay: Number.POSITIVE_INFINITY },
-        reverse: { ...limits.reverse, maxReviewsPerDay: Number.POSITIVE_INFINITY },
-        cry: { ...limits.cry, maxReviewsPerDay: Number.POSITIVE_INFINITY },
-      }
-    : limits;
-
-  // Practice scope is enforced via the eligibility set passed into the queue
-  // builder, not by pre-filtering the cards array. This way the counters
-  // (`newIntroducedToday`, `reviewsDoneToday`) still see the full card set - 
-  // changing scope mid-day cannot reset daily caps (#333). Out-of-scope cards
-  // are snoozed by `reconcileHiddenState` at session-load time, so their
-  // dueDate doesn't drift while they're hidden.
-  //
-  // `eligibleCardIds` also gates out disabled-type cards (#835): saved progress
-  // is preserved in storage but excluded from the active queue. We always pass
-  // the set (even when scope is empty) so that disabled types are never queued.
-  const { reviewQueue, newQueue, perType, learningCardIds, outOfScopeLearningIds } = buildSessionQueues(
-    cards,
-    effectiveLimits,
-    today,
-    eligibleCardIds,
-    shuffleSalt,
-    activeLocale,
-    priorityNewSpeciesIds,
-  );
-
-  // Cards that are mid-learning-step but fall outside the active scope.
-  // Shown to the user as a subtle hint so the behaviour reads as intentional
-  // rather than a broken filter. Built inline (not a useMemo) because
-  // buildSessionQueues is already called every render.
-  const outOfScopeLearningSet = new Set(outOfScopeLearningIds);
+  // --- Derived state (memoised queues above) ---
+  const { reviewQueue, newQueue, perType, learningCardIds } = sessionQueues!;
 
   // --- Learning-queue priority (with learn-ahead) ---
   const now = Date.now();
@@ -1975,22 +2086,14 @@ export function ReviewSession() {
   }
 
   const currentCard =
-    currentCardId !== null ? cards.find((c) => c.id === currentCardId) ?? null : null;
+    currentCardId !== null ? (cardMap.get(currentCardId) ?? null) : null;
 
   // Maintain the display lock: once a card is on screen, keep it there until
   // the user explicitly advances by grading (#839). The lock is held in the
   // `displayedCardId` state. This render block reads it once and never
   // mutates it - writes happen only in event handlers / effects.
   //
-  // Drop the lock when the locked id is no longer scope-eligible (#1088). This
-  // is the read-only belt-and-braces guard that pairs with handleScopeChange
-  // clearing the lock explicitly: if any future code path mutates
-  // eligibleCardIds without remembering to release the lock, we still fall
-  // through to the freshly-computed currentCard so the user never sees a
-  // frozen out-of-scope card. The check only kicks in when a scope is active - 
-  // an empty scope means every card is eligible, so the eligibleCardIds set
-  // is intentionally empty and is not consulted (see the
-  // `isScopeEmpty(scope)` gate at line 1211).
+  // Drop the lock when the locked id is no longer scope-eligible (#1088).
   const lockedId = displayedCardId;
   const lockHonoured =
     lockedId !== null &&
@@ -2000,14 +2103,14 @@ export function ReviewSession() {
   // This prevents a learning card whose dueAt passes mid-render from
   // displacing the card the user is currently looking at.
   const lockedDisplayCard = lockHonoured
-    ? (cards.find((c) => c.id === lockedId) ?? null)
+    ? (cardMap.get(lockedId) ?? null)
     : null;
 
   // If the user has clicked Reveal, additionally lock that card for the
   // duration of the grading window so the grade buttons act on the right card.
   const lockedRevealCard =
     revealed && revealedCardId.current !== null
-      ? (cards.find((c) => c.id === revealedCardId.current) ?? null)
+      ? (cardMap.get(revealedCardId.current) ?? null)
       : null;
   const effectiveCard = lockedRevealCard ?? lockedDisplayCard ?? currentCard;
 
@@ -2037,7 +2140,7 @@ export function ReviewSession() {
   (() => {
     const ids = new Set<number>();
     for (const id of reviewQueue.slice(0, 2)) ids.add(id);
-    if (newQueue.length > 0) ids.add(newQueue[0]);
+    for (const id of newQueue.slice(0, 2)) ids.add(id);
     for (const e of dueLearning.slice(0, 2)) ids.add(e.cardId);
     if (effectiveCard !== null) ids.delete(effectiveCard.id);
 
@@ -2066,13 +2169,14 @@ export function ReviewSession() {
     }
   })();
 
-  // Per-button interval previews - computed for every render (O(1) per grade, cheap).
+  // Per-button interval previews - read FSRS params from state rather than
+  // calling synchronous loadSettings() (localStorage + JSON.parse) in render.
   const gradePreviewsOrNull =
     effectiveCard !== null
-      ? previewIntervals(effectiveCard.state, new Date(), (() => {
-          const s = loadSettings();
-          return { retentionTarget: s.retentionTarget, weights: s.fsrsWeights };
-        })())
+      ? previewIntervals(effectiveCard.state, new Date(), {
+          retentionTarget,
+          weights: fsrsWeights ?? undefined,
+        })
       : null;
 
   // Queue counters: sourced from buildSessionQueues so newCount and reviewCount
@@ -2421,12 +2525,17 @@ export function ReviewSession() {
     // session (before any card has been graded via handleGrade). Mirror of the
     // same call in handleGrade (#479).
     warmupTts();
+    // Warm flavour text in the background on first reveal if the idle timer
+    // has not already fetched it (non-blocking: core facts render immediately).
+    if (!isFlavorTextsReady()) {
+      void loadFlavorTexts();
+    }
 
     if (effectiveCard.cardType === "name") {
       const facts = getPokemonFacts(effectiveCard);
       setCurrentFact(selectFact(facts));
     } else if (effectiveCard.cardType === "evolution") {
-      const evoPokemon = seedPokemon.find((p) => p.id === effectiveCard.postEvoId);
+      const evoPokemon = seedById.get(effectiveCard.postEvoId);
       if (evoPokemon) {
         setCurrentFact(selectFact(getPokemonFacts(evoPokemon)));
       } else {
@@ -2435,7 +2544,7 @@ export function ReviewSession() {
       }
     } else if (effectiveCard.cardType === "reverse-evolution") {
       // Reverse direction: the answer is the pre-evo, so surface its facts.
-      const preEvo = seedPokemon.find((p) => p.id === effectiveCard.preEvoId);
+      const preEvo = seedById.get(effectiveCard.preEvoId);
       if (preEvo) {
         setCurrentFact(selectFact(getPokemonFacts(preEvo)));
       } else {
@@ -2504,10 +2613,10 @@ export function ReviewSession() {
     if (cryOn) {
       if (effectiveCard.cardType === "name") cryUrlOnReveal = effectiveCard.cryUrl ?? null;
       else if (effectiveCard.cardType === "evolution") {
-        const target = seedPokemon.find((p) => p.id === effectiveCard.postEvoId);
+        const target = seedById.get(effectiveCard.postEvoId);
         cryUrlOnReveal = target?.cryUrl ?? null;
       } else if (effectiveCard.cardType === "reverse-evolution") {
-        const target = seedPokemon.find((p) => p.id === effectiveCard.preEvoId);
+        const target = seedById.get(effectiveCard.preEvoId);
         cryUrlOnReveal = target?.cryUrl ?? null;
       }
     }
@@ -2756,6 +2865,7 @@ export function ReviewSession() {
               [target, ...distractors].map((p) => p.spriteUrl),
               DECODE_GRADE_TIMEOUT_MS,
               handleSlowSpriteLoad,
+              PICKER_SPRITE_SIZE,
             );
           }
         } else {
@@ -3125,6 +3235,7 @@ export function ReviewSession() {
   if (effectiveCard.cardType === "cry") {
     return (
       <ReviewCardLayout
+        key="review-card-layout"
         variant="flip"
         topChrome={
           <>
@@ -3238,11 +3349,11 @@ export function ReviewSession() {
 
   // Reverse cards use the SpritePicker (multiple-choice); no reveal step.
   if (effectiveCard.cardType === "reverse") {
-    // pokemonId is set from SEED_POKEMON at session-build time, so this find
+    // pokemonId is set from SEED_POKEMON at session-build time, so this lookup
     // only fails if the seed changes under a persisted session (e.g. after a
     // seed data update). Guard against a hard crash by rendering nothing in
     // that case; the user can reload to rebuild their session.
-    const reverseTarget = seedPokemon.find((p) => p.id === effectiveCard.pokemonId);
+    const reverseTarget = seedById.get(effectiveCard.pokemonId);
     if (!reverseTarget) return null;
     const reverseDistractors = pickDistractors(
       effectiveCard.pokemonId,
@@ -3250,13 +3361,11 @@ export function ReviewSession() {
       3,
       String(effectiveCard.id),
     );
-    // Read settings once before the return, matching the pattern in
-    // handleReveal which resolves loadSettings() in the handler, not in JSX.
-    const reverseSettings = loadSettings();
-    const playCryOnAnswer = reverseSettings.playCryOnReveal;
-    const speakNameOnAnswer = reverseSettings.speakNameOnReveal;
+    const playCryOnAnswer = playCryOnReveal;
+    const speakNameOnAnswer = speakNameOnReveal;
     return (
       <ReviewCardLayout
+        key="review-card-layout"
         variant="reverse"
         topChrome={
           <>
@@ -3372,6 +3481,7 @@ export function ReviewSession() {
 
   return (
     <ReviewCardLayout
+      key="review-card-layout"
       variant="flip"
       topChrome={
         <>

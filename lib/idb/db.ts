@@ -38,10 +38,16 @@ export function openAppDb(): Promise<IDBPDatabase> {
   }
   if (!dbPromise) {
     dbPromise = openDB(DB_NAME, DB_VERSION, {
-      upgrade(db, oldVersion) {
+      upgrade(db, oldVersion, _newVersion, transaction) {
+        // Observe the upgrade transaction's done promise before anything can
+        // abort it so an exception in upgrade never leaks an unhandled
+        // AbortError rejection (#2496).
+        transaction.done.catch(() => {});
         // Create kv store on fresh install or upgrade from before v1.
         if (oldVersion < 1) {
-          db.createObjectStore(STORE_KV);
+          if (!db.objectStoreNames.contains(STORE_KV)) {
+            db.createObjectStore(STORE_KV);
+          }
         }
         // Create offline-pack store when upgrading from v1 to v2, or on
         // fresh install (oldVersion === 0 falls through both guards).
@@ -84,12 +90,29 @@ export function isIdbAvailable(key?: string): boolean {
   return idbAvailable && (key === undefined ? offKeys.size === 0 : !offKeys.has(key));
 }
 
+/**
+ * Reads one key from the kv store inside an explicit readonly transaction
+ * whose `tx.done` promise is observed immediately and awaited before returning.
+ * `idb`'s shorthand `db.get()` creates a readonly transaction without awaiting
+ * `tx.done`, so an aborted read leaks an unhandled `AbortError` rejection
+ * (#2498), and returning before `tx.done` settles would hide a late abort
+ * (#2500).
+ */
+async function idbReadKey(db: IDBPDatabase, key: string): Promise<unknown> {
+  const tx = db.transaction(STORE_NAME, "readonly");
+  const done = tx.done;
+  done.catch(() => {});
+  const value = await tx.store.get(key);
+  await done;
+  return value;
+}
+
 /** Gets a value from the kv store. Returns null when unavailable or missing. */
 export async function idbGet(key: string): Promise<string | null> {
   if (typeof window === "undefined" || !isIdbAvailable(key)) return null;
   try {
     const db = await openAppDb();
-    const val: unknown = await db.get(STORE_NAME, key);
+    const val: unknown = await idbReadKey(db, key);
     return typeof val === "string" ? val : null;
   } catch (err) {
     console.warn("[poke-memory] idbGet failed:", err);
@@ -118,7 +141,7 @@ export async function idbTryGet(
     return { status: "unavailable" };
   }
   idbAvailable = wasAvailable;
-  const read = async (): Promise<unknown> => db.get(STORE_NAME, key);
+  const read = async (): Promise<unknown> => idbReadKey(db, key);
   try {
     const value = await read().catch(read);
     return { status: "ok", value: typeof value === "string" ? value : null };
@@ -301,7 +324,7 @@ export async function migrateFromLocalStorage(): Promise<void> {
     const db = await openAppDb();
 
     // Check the flag first with a separate read so we can bail cheaply.
-    const alreadyDone: unknown = await db.get(STORE_NAME, MIGRATION_FLAG_KEY);
+    const alreadyDone: unknown = await idbReadKey(db, MIGRATION_FLAG_KEY);
     if (alreadyDone === true) return;
 
     // Read both values from localStorage before opening the transaction.
@@ -311,6 +334,10 @@ export async function migrateFromLocalStorage(): Promise<void> {
     // Single readwrite transaction: set the flag + copy data atomically.
     // If another tab races and the tx fails, the next open will retry.
     const tx = db.transaction(STORE_NAME, "readwrite");
+    // Watch the end of the transaction before anything can abort or fail it,
+    // including the early tx.abort() below (#2498).
+    const done = tx.done;
+    done.catch(() => {});
     const store = tx.store;
 
     // Re-check inside the transaction to close the race window.
@@ -327,7 +354,7 @@ export async function migrateFromLocalStorage(): Promise<void> {
     if (gradeLogRaw !== null) {
       await store.put(gradeLogRaw, GRADE_LOG_LS_KEY);
     }
-    await tx.done;
+    await done;
 
     // Only delete from localStorage after the IDB write committed.
     if (sessionRaw !== null) {

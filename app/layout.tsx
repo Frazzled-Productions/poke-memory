@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { Suspense } from "react";
 import { splashStartupImages } from "@/lib/pwa/splashDevices";
 import { LocaleProvider } from "@/components/i18n/LocaleProvider";
+import { SkipLink } from "@/components/a11y/SkipLink";
 import { PokemonLocaleProvider } from "@/lib/i18n/PokemonLocaleContext";
 import { SeedProvider } from "@/lib/pokemon/SeedContext";
 import "./globals.css";
@@ -71,11 +72,13 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#fafafa" },
-    { media: "(prefers-color-scheme: dark)", color: "#0a0a0a" },
+    // Matches the dark --background in app/globals.css.
+    { media: "(prefers-color-scheme: dark)", color: "#111113" },
   ],
   colorScheme: "light dark",
-  maximumScale: 1,
-  userScalable: false,
+  // No maximumScale / userScalable: pinch-to-zoom stays available (WCAG 1.4.4).
+  // iOS focus auto-zoom is avoided instead by 16px (text-base) form controls
+  // on mobile.
   // Required for env(safe-area-inset-*) to resolve to non-zero values on iOS.
   // Without this, safe-area insets in BottomTabBar and MobileNavPaddingWrapper
   // collapse to zero, and the status-bar overlay set by black-translucent has
@@ -97,10 +100,9 @@ export default function RootLayout({
   // statically-generated routes (e.g. /pokedex/[id]) can prerender without
   // hitting "Uncached data accessed outside of <Suspense>" (#1260).
   //
-  // We default lang="en" on the <html> element here. The actual locale is
-  // available to Server Components via setRequestLocale() inside LocaleProvider,
-  // and to Client Components via NextIntlClientProvider. The lang attribute is
-  // an accessibility hint only - it does not need to be dynamic at the shell level.
+  // We default lang="en" on the <html> element here so the shell stays static.
+  // HtmlLangSync (rendered by LocaleProvider) then writes the active locale onto
+  // <html lang> so screen readers and CJK glyph selection follow the locale.
 
   return (
     <html
@@ -109,12 +111,30 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <head>
+        {/* Start discovering core Pokémon seed JSON immediately alongside HTML
+            parse instead of waiting for React hydration (#100x-perf).
+            crossOrigin="anonymous" matches same-origin fetch() credentials so
+            the browser reuses the preloaded response without duplicate fetches. */}
+        <link
+          rel="preload"
+          href="/pokemon-data/generated-core.json"
+          as="fetch"
+          crossOrigin="anonymous"
+          fetchPriority="high"
+        />
+        <link
+          rel="preload"
+          href="/pokemon-data/generated-chains.json"
+          as="fetch"
+          crossOrigin="anonymous"
+        />
         {/* Inline script applies saved theme before first paint to avoid flash of default palette.
             Also sets html background immediately so iOS WKWebView shows the correct colour
-            instead of black while the Tailwind stylesheet is being parsed. */}
+            instead of black while the Tailwind stylesheet is being parsed, and preloads
+            validated local sprite hints (returning Practice card + favourite mascot/watermark). */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `try{var r=document.documentElement;var d=window.matchMedia('(prefers-color-scheme: dark)').matches;var bg=d?'#111113':'#fafafa';r.style.background=bg;var s=JSON.parse(localStorage.getItem('poke-memory:settings:v1')||'null');if(s){var h=/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;var c=s.favouriteTheme&&s.favouriteTheme.colors;if(c&&h.test(c.primary))r.style.setProperty('--theme-primary',c.primary);if(c&&h.test(c.secondary))r.style.setProperty('--theme-secondary',c.secondary);if(c&&h.test(c.accent))r.style.setProperty('--theme-accent',c.accent);if(c&&h.test(c.fgOnPrimary))r.style.setProperty('--theme-fg-on-primary',c.fgOnPrimary);var i=s.themeIntensity;if(i==='tinted'||i==='full')r.setAttribute('data-intensity',i);}}catch(e){}`,
+            __html: `try{var r=document.documentElement;var d=window.matchMedia('(prefers-color-scheme: dark)').matches;var bg=d?'#111113':'#fafafa';r.style.background=bg;var hEl=document.head;var hiDpr=(window.devicePixelRatio||1)>1;var addPreload=function(u,hi){var l=document.createElement('link');l.rel='preload';l.as='image';l.href=u;if(hi)l.setAttribute('fetchpriority','high');hEl.appendChild(l);};var s=JSON.parse(localStorage.getItem('poke-memory:settings:v1')||'null');if(s){var h=/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;var c=s.favouriteTheme&&s.favouriteTheme.colors;if(c&&h.test(c.primary))r.style.setProperty('--theme-primary',c.primary);if(c&&h.test(c.secondary))r.style.setProperty('--theme-secondary',c.secondary);if(c&&h.test(c.accent))r.style.setProperty('--theme-accent',c.accent);if(c&&h.test(c.fgOnPrimary))r.style.setProperty('--theme-fg-on-primary',c.fgOnPrimary);var i=s.themeIntensity;if(i==='tinted'||i==='full')r.setAttribute('data-intensity',i);var fs=s.favouriteTheme&&typeof s.favouriteTheme.spriteUrl==='string'&&s.favouriteTheme.spriteUrl.match(/^\\/sprites\\/pokemon\\/(\\d+)\\.png$/);if(fs){addPreload('/sprites/pokemon/webp/'+fs[1]+'/'+(hiDpr?'64':'32')+'.webp',false);if(i==='tinted'||i==='full')addPreload('/sprites/pokemon/webp/'+fs[1]+'/'+(hiDpr?'320':'180')+'.webp',false);}}if(location.pathname==='/'){var now=Date.now();var bh=JSON.parse(localStorage.getItem('poke-memory:boot-sprite-hint:v1')||'null');if(bh&&typeof bh.updatedAt==='number'&&isFinite(bh.updatedAt)&&now-bh.updatedAt<=86400000&&bh.updatedAt<=now+60000&&Array.isArray(bh.urls)){var re=/^\\/sprites\\/pokemon\\/webp\\/\\d+\\/(?:150|320)\\.webp$/;for(var k=0;k<bh.urls.length&&k<4;k++){if(typeof bh.urls[k]==='string'&&re.test(bh.urls[k]))addPreload(bh.urls[k],true);}}}}catch(e){}`,
           }}
         />
         {/* Captures beforeinstallprompt synchronously - must run before React hydrates
@@ -160,6 +180,9 @@ export default function RootLayout({
               listeners, costing O(N) subscriptions for N cards on screen and
               pushing practice-page hydration past the WebKit CI timeout.
             */}
+            {/* Skip link: first focusable element, visible only on keyboard
+                focus. Inside LocaleProvider so its label is localised. */}
+            <SkipLink />
             <PokemonLocaleProvider>
             {/*
               SeedProvider kicks off the async fetch of generated-core.json and

@@ -573,23 +573,19 @@ Source: `components/settings/ReenableCardTypeDialog.tsx:58-85`, `components/sett
 
 ### Requirement: First-visit modal on Practice (baseline, current behaviour)
 
-`/` SHALL mount the modal, open while `firstVisitOnboardingDismissed` is not true, including after any
-save that clears it. Close, Get started, Escape and the Audio settings link SHALL set
-the flag. The guest storage section SHALL show only once auth resolves to no user. While open, `#app-root`
-SHALL be inert and aria-hidden, scroll locked and Tab trapped. On close it SHALL try to restore focus, but
-that call runs before `#app-root` stops being inert (open issue #2316).
+`/` SHALL mount the modal, wait until `authLoading` is `false`, and open while `firstVisitOnboardingDismissed` is not true, including after a reset. Close, Get started, Escape and the Audio settings link (`prefetch={false}`) SHALL set the flag. The guest storage section SHALL show only when auth resolves to no user. While open, `#app-root` SHALL be inert and aria-hidden, scroll locked and Tab trapped. On close it tries to restore focus before `#app-root` stops being inert (#2316).
+
+#### Scenario: Modal waits for auth before opening
+- **WHEN** `/` mounts while `useAuth().loading` is `true`
+- **THEN** the onboarding dialog does not render until `loading` becomes `false`, and then renders complete with the guest storage section for guests without shifting
 
 #### Scenario: Dismissed once
-
 - **WHEN** the user closes the modal and reloads
 - **THEN** it stays closed
 
 #### Scenario: Signed-in visitor
-
 - **WHEN** a signed-in user sees the modal
 - **THEN** the guest storage section is absent
-
-Source: `app/page.tsx:104`, `components/onboarding/FirstVisitOnboardingModal.tsx:60-70`, `components/onboarding/FirstVisitOnboardingModal.tsx:77-97`, `components/onboarding/FirstVisitOnboardingModal.tsx:99-164`, `components/onboarding/FirstVisitOnboardingModal.tsx:170`, `components/onboarding/FirstVisitOnboardingModal.tsx:259-262`, `e2e/onboarding.spec.ts:14`, `e2e/onboarding.spec.ts:254`.
 
 ### Requirement: One-shot hints (baseline, current behaviour)
 
@@ -863,3 +859,69 @@ unknown key. Multi-language is always on.
 - **THEN** it is dropped on read
 
 Source: `lib/labs/flags.ts:33`, `lib/labs/flags.ts:65-92`, `lib/labs/useLabsFlag.ts:22-48`, `lib/i18n/PokemonLocaleContext.tsx:12-14`, `lib/labs/flags.test.ts:1`.
+
+### Requirement: Saved favourite sprite restores synchronously before async palette refresh
+
+`FavouriteThemeProvider` SHALL restore the stored favourite into context state synchronously on mount so `FavouriteMascot` and `ThemeWatermark` render the saved sprite immediately without a fallback swap, while applying corrected palette colours once the on-demand palette module resolves. The inline `<head>` boot script SHALL preload the saved favourite's mascot and watermark WebP sprites at DPR-matched widths (`32`/`180` on 1x; `64`/`320` on 2x/3x).
+
+#### Scenario: Returning user with a saved favourite theme on 2x display
+- **WHEN** a returning user has a saved favourite with `themeIntensity: "tinted"` on a 2x display
+- **THEN** the inline `<head>` boot script preloads `/sprites/pokemon/webp/<id>/64.webp` and `/sprites/pokemon/webp/<id>/320.webp`, and `FavouriteThemeProvider` restores the saved favourite synchronously on mount
+
+### Requirement: The document language follows the app locale
+
+`<html lang>` SHALL equal the active app locale (`en`, `ja`, `zh-Hans`, `zh-Hant`) once the locale is known,
+and SHALL follow a locale switch without a reload. The body font SHALL be Geist with a CJK fallback chain that
+prefers Japanese, Simplified or Traditional Han faces by `lang`.
+
+#### Scenario: Japanese locale
+- **WHEN** the app locale is `ja`
+- **THEN** `<html lang="ja">` is set and Japanese text uses a Japanese face
+
+#### Scenario: Switch locale
+- **WHEN** the user switches from `en` to `zh-Hant`
+- **THEN** `<html lang>` becomes `zh-Hant` without a reload
+
+### Requirement: The app can be zoomed and skipped through
+
+The viewport SHALL NOT set `maximumScale` or `userScalable`, so pinch-to-zoom works. Form inputs SHALL be at least
+16 px on mobile so iOS does not zoom on focus. The first focusable element SHALL be a localised "Skip to main
+content" link that moves focus to the page content.
+
+#### Scenario: Pinch to zoom
+- **WHEN** a user pinches on any page on a phone
+- **THEN** the page zooms
+
+#### Scenario: Skip link
+- **WHEN** a keyboard user presses Tab once on a fresh page and then Enter
+- **THEN** focus moves past the navigation to `#main-content`
+
+### Requirement: Card and dialog text is readable in every theme intensity
+
+Cards, dialogs and chart tooltips SHALL sit on `--surface` with `--surface-fg` text, never on the mascot-coloured
+body. `--surface-fg` and `--surface-muted` SHALL meet 4.5:1 on `--surface` and `--surface-raised` for the brand
+default and every curated mascot in accents, tinted and full, light and dark. Every curated mascot SHALL pass the
+same palette checks as the generated palettes.
+
+#### Scenario: Full intensity, light mode
+- **WHEN** the theme intensity is full in light mode
+- **THEN** card text is dark on the light card surface (at least 7:1 for the brand default; it was 1.43:1)
+
+#### Scenario: Full intensity, dark mode
+- **WHEN** the theme intensity is full in dark mode with any curated mascot
+- **THEN** card text meets 4.5:1 on the card surface
+
+### Requirement: Toasts, celebrations and hints are localised and reachable
+
+Badge and protection toasts SHALL sit above the bottom tab bar on mobile and enter with motion only when Reduce
+Motion is off. The milestone celebration SHALL follow the system dark mode, be dismissed by a focusable button or
+Escape, and use localised copy. The swipe hint, toasts, celebration and Higher or Lower SHALL show no hard-coded
+English in non-English locales.
+
+#### Scenario: Toast with the bottom tab bar
+- **WHEN** a badge toast shows on a phone using the bottom tab bar
+- **THEN** it does not cover the tab bar
+
+#### Scenario: Japanese celebration
+- **WHEN** a streak milestone celebration shows in `ja`
+- **THEN** its copy is Japanese and Escape dismisses it

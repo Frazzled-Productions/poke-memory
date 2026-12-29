@@ -309,3 +309,43 @@ describe("LanguageSwitcher - mid-card lock (#1562)", () => {
     stopPropSpy.mockRestore();
   });
 });
+
+describe("LanguageSwitcher - modal semantics and arrow keys", () => {
+  beforeEach(() => {
+    mockCtx.mockReturnValue({
+      locale: "en",
+      languagesEnabled: true,
+      learningLocales: ALL_FOUR,
+    });
+  });
+
+  it("marks the panel modal and moves focus with ArrowUp and ArrowDown", () => {
+    renderWithIntl(<LanguageSwitcher />);
+    fireEvent.click(screen.getByRole("button", { name: /English/ }));
+    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
+
+    const radios = screen.getAllByRole("radio");
+    expect(radios[0]).toHaveFocus();
+    fireEvent.keyDown(document, { key: "ArrowDown" });
+    expect(radios[1]).toHaveFocus();
+    fireEvent.keyDown(document, { key: "ArrowUp" });
+    fireEvent.keyDown(document, { key: "ArrowUp" });
+    expect(radios[radios.length - 1]).toHaveFocus();
+    fireEvent.keyDown(document, { key: "ArrowDown" });
+    expect(radios[0]).toHaveFocus();
+    expect(mockSaveSettings).not.toHaveBeenCalled();
+  });
+
+  it("enters the list from outside it", () => {
+    renderWithIntl(<LanguageSwitcher />);
+    fireEvent.click(screen.getByRole("button", { name: /English/ }));
+    const radios = screen.getAllByRole("radio");
+    const link = screen.getByRole("link");
+    link.focus();
+    fireEvent.keyDown(document, { key: "ArrowDown" });
+    expect(radios[0]).toHaveFocus();
+    link.focus();
+    fireEvent.keyDown(document, { key: "ArrowUp" });
+    expect(radios[radios.length - 1]).toHaveFocus();
+  });
+});

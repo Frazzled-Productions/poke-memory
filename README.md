@@ -3,14 +3,6 @@
 [![Release](https://img.shields.io/github/v/release/Frazzled-Productions/poke-memory)](https://github.com/Frazzled-Productions/poke-memory/releases)
 [![Users](https://img.shields.io/endpoint?url=https%3A%2F%2Fpokememory.com%2Fapi%2Fstats%2Fusers)](https://pokememory.com)
 
-<p align="center">
-  <img src="public/sprites/pokemon/25.png" width="110" alt="Pikachu" />
-  <img src="public/sprites/pokemon/133.png" width="110" alt="Eevee" />
-  <img src="public/sprites/pokemon/6.png" width="110" alt="Charizard" />
-  <img src="public/sprites/pokemon/150.png" width="110" alt="Mewtwo" />
-  <img src="public/sprites/pokemon/448.png" width="110" alt="Lucario" />
-</p>
-
 ### Can you actually name all 1025 Pokémon?
 
 **poke-memory** is a spaced-repetition app that gives you a fighting chance. Each species becomes a flashcard. You grade yourself on each one. An Anki-style scheduler decides when the card comes back - easy ones drift out to weeks and months, the ones you fluff come back tomorrow.

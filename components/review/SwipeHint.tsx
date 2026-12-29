@@ -12,26 +12,19 @@
  * motion - the animation is suppressed but the interaction is preserved.
  */
 
+import { useTranslations } from "next-intl";
+import { GRADE_CLASSES, type GradeKey } from "@/lib/theme/grade-palette";
 import type { SwipeState } from "@/components/review/useSwipeGrade";
 import type { SwipeDirection } from "@/lib/review/swipeGesture";
 
-type LabelMap = Record<SwipeDirection, string>;
-
-const LABEL_MAP: LabelMap = {
-  right: "Good",
-  left: "Again",
-  up: "Easy",
-  down: "Hard",
+const GRADE_BY_DIRECTION: Record<SwipeDirection, GradeKey> = {
+  right: "good",
+  left: "again",
+  up: "easy",
+  down: "hard",
 };
 
-const COLOUR_MAP: LabelMap = {
-  right: "bg-emerald-600 text-white",
-  left: "bg-red-500 text-white",
-  up: "bg-sky-500 text-white",
-  down: "bg-amber-500 text-white",
-};
-
-const ARROW_MAP: LabelMap = {
+const ARROW_MAP: Record<SwipeDirection, string> = {
   right: "→",
   left: "←",
   up: "↑",
@@ -43,9 +36,11 @@ type Props = {
 };
 
 export function SwipeHint({ swipeState }: Props) {
+  const t = useTranslations("practice");
   if (!swipeState.active || swipeState.direction === null) return null;
 
   const { direction, committed } = swipeState;
+  const grade = GRADE_BY_DIRECTION[direction];
 
   return (
     <div
@@ -59,13 +54,13 @@ export function SwipeHint({ swipeState }: Props) {
       <span
         className={[
           "flex items-center gap-1.5 rounded-full px-4 py-2 text-sm font-bold shadow-lg",
-          COLOUR_MAP[direction],
+          GRADE_CLASSES[grade].button,
         ].join(" ")}
       >
         <span className="text-base leading-none" aria-hidden="true">
           {ARROW_MAP[direction]}
         </span>
-        {LABEL_MAP[direction]}
+        {t(grade)}
       </span>
     </div>
   );

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useTranslations, useFormatter } from "next-intl";
 import type { HeatmapCell } from "@/lib/stats/heatmap";
 import { intensityBucket } from "@/lib/stats/heatmap";
@@ -58,9 +58,15 @@ export function ReviewHeatmap({ columns }: Props) {
 
   const width = COLS * (CELL_SIZE + CELL_GAP) - CELL_GAP;
   const height = ROWS * (CELL_SIZE + CELL_GAP) - CELL_GAP;
-  const total = columns.flat().reduce((s, c) => s + c.count, 0);
+  const total = useMemo(
+    () => columns.flat().reduce((s, c) => s + c.count, 0),
+    [columns],
+  );
 
   const containerRef = useRef<HTMLDivElement>(null);
+  // Cached container rect captured on cell mouseenter so mousemove never forces
+  // synchronous layout reflows (getBoundingClientRect) at pointermove frequency.
+  const containerRectRef = useRef<DOMRect | null>(null);
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
 
@@ -94,6 +100,7 @@ export function ReviewHeatmap({ columns }: Props) {
     const container = containerRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
+    containerRectRef.current = rect;
     const pos = clampTooltipPos(
       e.clientX - rect.left,
       e.clientY - rect.top,
@@ -104,9 +111,9 @@ export function ReviewHeatmap({ columns }: Props) {
   }
 
   function handleCellMove(e: React.MouseEvent<SVGRectElement>, cell: HeatmapCell) {
-    const container = containerRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
+    const rect = containerRectRef.current ?? containerRef.current?.getBoundingClientRect() ?? null;
+    if (!rect) return;
+    containerRectRef.current = rect;
     setTooltip((prev) => {
       if (!prev) return null;
       const pos = clampTooltipPos(
@@ -119,6 +126,7 @@ export function ReviewHeatmap({ columns }: Props) {
   }
 
   function handleCellLeave() {
+    containerRectRef.current = null;
     setTooltip(null);
     setHoveredKey(null);
   }
