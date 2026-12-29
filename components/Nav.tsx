@@ -8,7 +8,7 @@ import { MobileNavSlot } from "@/components/MobileNavSlot";
 export async function Nav() {
   const t = await getTranslations("nav");
   return (
-    <header className="border-b border-theme-secondary bg-theme-primary pt-[env(safe-area-inset-top)] md:sticky md:top-0 md:z-30">
+    <header className="border-b border-theme-secondary bg-theme-primary pt-[env(safe-area-inset-top)]">
       <nav
         className="mx-auto flex min-h-[56px] max-w-5xl items-center justify-between px-4 py-3"
         aria-label={t("ariaLabel")}

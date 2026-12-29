@@ -16,7 +16,7 @@ export const FLASHCARD_SHELL =
 /** Large prompt sprite. The tallest size needs both width (md) and height, so
  *  landscape phones do not clip the controls. */
 export const PROMPT_SPRITE_CLASS =
-  "aspect-square h-36 w-36 max-h-36 object-contain md:h-48 md:w-48 md:max-h-48 md:[@media(min-height:700px)]:h-80 md:[@media(min-height:700px)]:w-80 md:[@media(min-height:700px)]:max-h-80";
+  "aspect-square h-36 w-36 max-h-36 object-contain md:h-48 md:w-48 md:max-h-48 md:[@media(min-height:820px)]:h-80 md:[@media(min-height:820px)]:w-80 md:[@media(min-height:820px)]:max-h-80";
 
 /** In-card fact label, on the surface text pair. */
 export const CARD_FACT_LABEL =
