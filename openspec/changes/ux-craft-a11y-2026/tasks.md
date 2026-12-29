@@ -17,7 +17,7 @@
 
 ## 3. Chrome, toasts, dialogs
 
-- [ ] 3.1 Nav and sign-in contrast on the mascot bar, focus rings, AA bottom tab bar, safe areas, sticky desktop nav, 44 px targets; verified by component tests.
+- [ ] 3.1 Nav and sign-in contrast on the mascot bar, focus rings, AA bottom tab bar, safe areas, 44 px targets (the desktop nav stays non-sticky so it never covers page controls); verified by component tests.
 - [ ] 3.2 Toast offsets and entrance, localised toast, celebration and hint copy, celebration dark mode and Escape; verified by component and i18n-leak tests.
 - [ ] 3.3 16 px inputs and scroll caps in the sign-in, feedback and delete-account dialogs, localised delete-account copy, quiet feedback counter; verified by component tests.
 
