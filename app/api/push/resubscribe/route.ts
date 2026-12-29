@@ -1,5 +1,6 @@
+import { sameOrigin } from "@/lib/api/sameOrigin";
 import { NextResponse } from "next/server";
-import { parseJsonBody } from "@/lib/api/parseJsonBody";
+import { parseJsonBody, validPushFields } from "@/lib/api/parseJsonBody";
 import { requireAuth } from "@/lib/auth/requireAuth";
 import { getDb } from "@/lib/db/env";
 import { forUser } from "@/lib/db/scope";
@@ -22,12 +23,23 @@ import { isKnownPushEndpoint } from "@/lib/push/endpoints";
  * stamps last_seen_at on insert (migration 049's trigger).
  */
 export async function POST(request: Request) {
-  const parsed = await parseJsonBody<{ endpoint?: unknown; p256dh?: unknown; auth?: unknown }>(request);
+  const response = await handlePost(request);
+  response.headers.set("Cache-Control", "no-store");
+  return response;
+}
+
+async function handlePost(request: Request) {
+  if (!sameOrigin(request)) return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
+  const authResult = await requireAuth(request, { withOkField: true });
+  if (authResult instanceof NextResponse) return authResult;
+
+  const parsed = await parseJsonBody<{ endpoint?: unknown; p256dh?: unknown; auth?: unknown }>(request, 8_192);
   if (parsed instanceof NextResponse) return parsed;
   const body = parsed.data;
 
   const { endpoint, p256dh, auth } = body;
   if (
+    !validPushFields({ endpoint, p256dh, auth_secret: auth }) ||
     typeof endpoint !== "string" || !isKnownPushEndpoint(endpoint) ||
     typeof p256dh !== "string" || p256dh.length === 0 ||
     typeof auth !== "string" || auth.length === 0
@@ -35,8 +47,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, error: "invalid_payload" }, { status: 400 });
   }
 
-  const authResult = await requireAuth(request, { withOkField: true });
-  if (authResult instanceof NextResponse) return authResult;
   const db = forUser(await getDb(), authResult.user.id);
 
   // Delete any existing row for this (user_id, endpoint) pair and re-insert.

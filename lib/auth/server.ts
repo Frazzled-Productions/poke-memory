@@ -41,6 +41,8 @@ const THROTTLED_PATHS: Readonly<Record<string, RateLimitAction>> = {
   "/sign-up/email": "signup",
   "/sign-in/username": "signin",
   "/sign-in/email": "signin",
+  "/is-username-available": "signin",
+  "/change-password": "signin",
 };
 
 /** Error code the client maps to "rate_limited" (lib/auth/actions.ts). */
@@ -145,7 +147,7 @@ export function createAuth(env: AuthEnv) {
         const ip = ctx.headers?.get("cf-connecting-ip") ?? "unknown";
         let allowed: boolean;
         try {
-          allowed = await checkRateLimit(env.DB, hashIp(ip, env.RATE_LIMIT_SALT), action);
+          allowed = await checkRateLimit(env.DB, hashIp(ip, env.RATE_LIMIT_SALT, env.DEPLOY_ENV), action);
         } catch {
           allowed = false; // Fail closed, as the old RPC error path did.
         }

@@ -54,3 +54,9 @@ describe("hashIp", () => {
     expect(hashIp("10.0.0.1", undefined)).not.toBe(hashIp("10.0.0.1", "env-salt"));
   });
 });
+
+it("requires a configured salt in production", () => {
+  for (const value of [undefined, "", " "]) {
+    expect(() => hashIp("unknown", value, "cloudflare-production")).toThrow("RATE_LIMIT_SALT");
+  }
+});

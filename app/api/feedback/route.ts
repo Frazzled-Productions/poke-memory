@@ -1,3 +1,4 @@
+import { sameOrigin } from "@/lib/api/sameOrigin";
 import { NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { hashIp } from "@/lib/auth/rateLimitIp";
@@ -29,6 +30,8 @@ import { sendBugReportAlert } from "@/lib/feedback/alerts";
  * Responses:
  *   200 { ok: true } - inserted successfully
  *   400 { ok: false, error } - invalid input
+ *   403 / 413 / 415 - refused origin, size or media type
+ *   503 - unavailable rate limiter
  *   429 { ok: false, error: 'rate_limited' } - too many requests from this IP
  *   500 { ok: false } - unexpected server error
  */
@@ -55,8 +58,22 @@ async function sessionUserId(request: Request): Promise<string | null> {
 }
 
 export async function POST(request: Request) {
+  if (!sameOrigin(request)) return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
+  const env = await getEnv();
+  // --- Per-IP rate limit (rate_limit_buckets, migrations 041 and 045; F28/F32) ---
+  try {
+    // Cloudflare sets CF-Connecting-IP; X-Forwarded-For is client-settable there.
+    const rawIp = request.headers.get("cf-connecting-ip")?.trim() || "unknown";
+    if (!(await checkRateLimit(env.DB, hashIp(rawIp, env.RATE_LIMIT_SALT, env.DEPLOY_ENV), "feedback"))) {
+      return NextResponse.json({ ok: false, error: "rate_limited" }, { status: 429 });
+    }
+  } catch {
+    console.warn("[feedback] rate-limit check failed");
+    return NextResponse.json({ ok: false, error: "unavailable" }, { status: 503 });
+  }
+
   // --- Parse body ---
-  const parsed = await parseJsonBody<FeedbackBody>(request);
+  const parsed = await parseJsonBody<FeedbackBody>(request, 16_384);
   if (parsed instanceof NextResponse) return parsed;
   const body = parsed.data;
 
@@ -89,23 +106,8 @@ export async function POST(request: Request) {
       ? body.appVersion.slice(0, FIELD_MAX_LENGTH)
       : null;
 
-  const env = await getEnv();
-
   // --- Resolve user_id from server-validated session (never from request body) ---
   const userId = await sessionUserId(request);
-
-  // --- Per-IP rate limit (rate_limit_buckets, migrations 041 and 045; F28/F32) ---
-  try {
-    // Cloudflare sets CF-Connecting-IP; X-Forwarded-For is client-settable there.
-    const rawIp = request.headers.get("cf-connecting-ip")?.trim() || "unknown";
-    if (!(await checkRateLimit(env.DB, hashIp(rawIp, env.RATE_LIMIT_SALT), "feedback"))) {
-      return NextResponse.json({ ok: false, error: "rate_limited" }, { status: 429 });
-    }
-  } catch (err) {
-    // Rate-limit check failure is non-fatal: log and continue so the endpoint
-    // stays available. Only an explicit refusal blocks the request.
-    console.warn("[feedback] rate-limit check failed, proceeding", err);
-  }
 
   // --- Insert ---
   let inserted: { id: string; created_at: string };
