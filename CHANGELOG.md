@@ -6,6 +6,23 @@ All notable user-facing changes to poke-memory. Format loosely based on [Keep a 
 
 <!-- Add changelog entries to changelog.d/unreleased/ - see changelog.d/README.md -->
 
+## [0.12.4] - 2026-12-29
+
+### Changed
+
+- Optimised Practice page loading on Cloudflare: preloaded core Pokémon seed data and returning-card sprites before hydration, deferred flavour-text and secondary route prefetches until idle, warmed WebP lookahead decoding, and eliminated initial layout shifts.
+- Eliminated 60/120Hz swipe drag re-renders, per-grade IndexedDB re-parse storms, sequential cloud sync waterfalls, background Pasture animation loops, and layout shifts across Practice, Pokédex, Pasture, Stats, Journey, Settings, and the Service Worker.
+- Made Practice, the Pokédex and every dialog easier to read and use: all grade buttons and type badges now meet WCAG AA contrast, Good is always green and Easy always blue, cards stay readable in the full mascot theme, pinch-to-zoom works again, the app uses its Geist typeface with proper Japanese and Chinese fonts, screen readers hear the right language, and animations respect Reduce Motion.
+
+### Fixed
+
+- Prevent aborted IndexedDB upgrade, read, and localStorage migration transactions from leaking unhandled `AbortError` promise rejections (#2498, #2496).
+- Await readonly transaction completion (`tx.done`) in `idbReadKey` so a late transaction abort after `get` resolves still triggers key isolation in `idbGet` and retries in `idbTryGet` (#2500).
+
+### Security
+
+- Hardened browser security policies, account and sync requests, feedback limits and diagnostic privacy. Updated vulnerable dependencies.
+
 ## [0.12.3] - 2026-12-25
 
 ### Fixed
@@ -1971,7 +1988,8 @@ All notable user-facing changes to poke-memory. Format loosely based on [Keep a 
 - **Planner scope warning + `/split`** - when a plan touches too many files or surfaces, the planner appends a scope warning and a suggested split. Commenting `/split` creates the proposed child issues as native GitHub sub-issues of the parent, inheriting its priority label.
 - **Standalone `auto-review.yml`** - code-review now runs as its own workflow on `pull_request` open instead of as a final step inside `auto-issue.yml`'s implement job. Bot-opened PRs still get exactly one review on creation; manually-opened PRs (e.g. when an App-permissions block forces a manual push) can opt in by adding an `auto-review` label, restoring the `/fix` loop. Closes [#33](https://github.com/fraserbrookhouse/poke-memory/issues/33).
 
-[Unreleased]: https://github.com/fraserbrookhouse/poke-memory/compare/v0.12.3...HEAD
+[Unreleased]: https://github.com/fraserbrookhouse/poke-memory/compare/v0.12.4...HEAD
+[0.12.4]: https://github.com/fraserbrookhouse/poke-memory/releases/tag/v0.12.4
 [0.12.3]: https://github.com/fraserbrookhouse/poke-memory/releases/tag/v0.12.3
 [0.12.2]: https://github.com/fraserbrookhouse/poke-memory/releases/tag/v0.12.2
 [0.12.1]: https://github.com/fraserbrookhouse/poke-memory/releases/tag/v0.12.1
