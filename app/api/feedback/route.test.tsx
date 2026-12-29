@@ -48,7 +48,7 @@ beforeEach(() => {
   bob = createTestUser(d1);
   sessionUser = null;
   waitUntil = vi.fn();
-  env = { DB: d1, DEPLOY_ENV: "cloudflare-production", RESEND_API_KEY: "re_test" };
+  env = { DB: d1, RATE_LIMIT_SALT: "test-salt", DEPLOY_ENV: "cloudflare-production", RESEND_API_KEY: "re_test" };
   getCloudflareContext.mockImplementation(async () => ({ env, ctx: { waitUntil } }));
   requireAuth.mockReset();
   requireAuth.mockImplementation(async () =>
@@ -70,7 +70,7 @@ let ipCounter = 0;
 function makeRequest(body: unknown, ip = `198.51.100.${++ipCounter}`, headers: Record<string, string> = {}): Request {
   return new Request("http://localhost/api/feedback", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip, ...headers },
+    headers: { Origin: "http://localhost", "Content-Type": "application/json", "CF-Connecting-IP": ip, ...headers },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
 }
@@ -209,13 +209,13 @@ describe("POST /api/feedback - rate limit (#1883)", () => {
     }
   });
 
-  it("proceeds (fail-open) when the rate-limit check fails", async () => {
+  it("fails closed when the rate-limit check fails", async () => {
     installDb({
       before: (s) => {
         if (s.table === "rate_limit_buckets") throw new Error("D1_ERROR: down");
       },
     });
-    expect((await POST(makeRequest({ category: "other", message: "x" }))).status).toBe(200);
+    expect((await POST(makeRequest({ category: "other", message: "x" }))).status).toBe(503);
   });
 });
 
@@ -272,4 +272,24 @@ describe("POST /api/feedback - bug-report email (design D3)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(await allFeedback()).toHaveLength(1);
   });
+});
+
+it("rejects missing and sibling origins before reading the body", async () => {
+  for (const origin of [null, "https://qa.pokememory.com"]) {
+    const req = makeRequest({});
+    if (origin) req.headers.set("Origin", origin);
+    else req.headers.delete("Origin");
+    expect((await POST(req)).status).toBe(403);
+    expect(req.bodyUsed).toBe(false);
+  }
+});
+
+it("requires a bounded JSON object", async () => {
+  const req = makeRequest({});
+  req.headers.set("Content-Type", "text/plain");
+  expect((await POST(req)).status).toBe(415);
+  expect((await POST(makeRequest(null))).status).toBe(400);
+  expect((await POST(makeRequest([null]))).status).toBe(400);
+  const large = await POST(makeRequest({ value: "é".repeat(16384 / 2) }));
+  expect(large.status).toBe(413);
 });

@@ -265,7 +265,7 @@ export async function mergeUserSettings(
           .prepare(
             "INSERT INTO user_settings (user_id, settings, updated_at) VALUES (?, ?, ?) ON CONFLICT (user_id) DO NOTHING",
           )
-          .bind(userId, JSON.stringify(patchObject), nextTimestamp(null))
+          .bind(userId, boundedSettings(patchObject), nextTimestamp(null))
           .run();
         if (inserted.meta.changes === 1) return;
         continue; // Another request created the row first: merge into it.
@@ -277,7 +277,7 @@ export async function mergeUserSettings(
       assertOptimiserCooldown(stored, merged);
       const updated = await db
         .prepare("UPDATE user_settings SET settings = ?, updated_at = ? WHERE user_id = ? AND updated_at = ?")
-        .bind(JSON.stringify(merged), nextTimestamp(row.updated_at), userId, row.updated_at)
+        .bind(boundedSettings(merged), nextTimestamp(row.updated_at), userId, row.updated_at)
         .run();
       if (updated.meta.changes === 1) return;
     }
@@ -285,4 +285,12 @@ export async function mergeUserSettings(
     throw toDbError(err);
   }
   throw new DbError("40001", "merge_user_settings: the settings row kept changing, retry shortly");
+}
+
+function boundedSettings(value: JsonObject): string {
+  const json = JSON.stringify(value);
+  if (new TextEncoder().encode(json).length > 128 * 1024) {
+    throw new DbError("22P02", "settings exceed 128 KiB");
+  }
+  return json;
 }

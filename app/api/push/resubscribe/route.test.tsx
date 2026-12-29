@@ -50,7 +50,7 @@ afterEach(() => d1.close());
 function makeRequest(body: unknown): Request {
   return new Request("https://pokememory.com/api/push/resubscribe", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { Origin: "https://pokememory.com", "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
 }
@@ -71,7 +71,7 @@ describe("POST /api/push/resubscribe", () => {
     const res = await POST(
       new Request("https://pokememory.com/api/push/resubscribe", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { Origin: "https://pokememory.com", "Content-Type": "application/json" },
         body: "not-json",
       }),
     );
@@ -144,4 +144,32 @@ describe("POST /api/push/resubscribe", () => {
       expect((await subscriptionsOf(bob)).map((r) => [r.user_id, r.p256dh])).toEqual([[bob, "bob"]]);
     });
   });
+});
+
+it("rejects missing and sibling origins before reading the body", async () => {
+  for (const origin of [null, "https://qa.pokememory.com"]) {
+    const req = makeRequest({});
+    if (origin) req.headers.set("Origin", origin);
+    else req.headers.delete("Origin");
+    expect((await POST(req)).status).toBe(403);
+    expect(req.bodyUsed).toBe(false);
+  }
+});
+
+it("requires a bounded JSON object", async () => {
+  const req = makeRequest({});
+  req.headers.set("Content-Type", "text/plain");
+  expect((await POST(req)).status).toBe(415);
+  expect((await POST(makeRequest(null))).status).toBe(400);
+  expect((await POST(makeRequest([null]))).status).toBe(400);
+  const large = await POST(makeRequest({ value: "é".repeat(8192 / 2) }));
+  expect(large.status).toBe(413);
+});
+
+it("limits rotation fields", async () => {
+  for (const patch of [{ endpoint: ENDPOINT + "x".repeat(2048) }, { p256dh: "x".repeat(257) }, { auth: "x".repeat(129) }]) {
+    const res = await POST(makeRequest({ endpoint: ENDPOINT, p256dh: "p", auth: "a", ...patch }));
+    expect(res.status).toBe(400);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  }
 });

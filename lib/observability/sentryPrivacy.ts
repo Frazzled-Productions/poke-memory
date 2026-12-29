@@ -62,6 +62,9 @@ function scrubNavigationData(
 }
 
 function scrubBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb {
+  if (breadcrumb.category === "navigation" && typeof breadcrumb.message === "string") {
+    breadcrumb = { ...breadcrumb, message: stripUrlQueryAndFragment(breadcrumb.message) };
+  }
   if (breadcrumb.category === undefined || breadcrumb.data === undefined) {
     return breadcrumb;
   }
