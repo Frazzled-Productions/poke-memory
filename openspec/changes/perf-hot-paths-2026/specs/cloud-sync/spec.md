@@ -91,9 +91,9 @@ SHALL apply over `DEFAULT_SETTINGS` when local has no settings, `lastSettingsPul
 #### Scenario: Incremental pull falls back to full pull on reset or cold device
 
 - **WHEN** a pull detects a newer `last_reset_at` or has no local session or no `lastPullAt`
-- **THEN** full `card_reviews` rows are fetched before merging, while `grade_log` always pulls in full concurrently so late offline cloud grades and older failed local grades are reconciled completely
+- **THEN** full `card_reviews` rows are fetched before merging, while `grade_log` always pulls in full concurrently and merges against fresh IDB contents inside the serialised `readwrite` transaction so overlapping local appends, late offline cloud grades, and older failed local grades are all preserved
 
-Source: `lib/sync/settings.ts`, `lib/sync/pullAndMerge.ts`, `lib/settings/lastPushedSnapshot.ts`.
+Source: `lib/sync/settings.ts`, `lib/sync/pullAndMerge.ts`, `lib/gradelog/persistence.ts`, `lib/settings/lastPushedSnapshot.ts`.
 
 ### Requirement: Per-grade push queue (baseline)
 

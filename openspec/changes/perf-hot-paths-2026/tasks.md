@@ -20,7 +20,7 @@
 
 ## 5. Sync waterfall, incremental pulls, and batched per-grade pushes
 
-- [x] 5.1 Fold regional prefs into `pullUserSettingsRow` in `lib/sync/settings.ts`, add optional `sinceUpdatedAt` to `pullSession` (`lib/sync/cloud.ts`), and parallelise independent reads in `lib/sync/pullAndMerge.ts` with `Promise.all` (using safe incremental `card_reviews` cursors and full parallel `grade_log` reconciliation); verified by `lib/sync/pullAndMerge.test.ts` and `lib/db/perfIndexes.test.ts`.
+- [x] 5.1 Fold regional prefs into `pullUserSettingsRow` in `lib/sync/settings.ts`, add optional `sinceUpdatedAt` to `pullSession` (`lib/sync/cloud.ts`), and parallelise independent reads in `lib/sync/pullAndMerge.ts` with `Promise.all` (using safe incremental `card_reviews` cursors and full parallel `grade_log` reconciliation merged atomically via `mergeGradeLogAtomic` inside the serialised IDB `readwrite` transaction); verified by `lib/sync/pullAndMerge.test.ts`, `lib/gradelog/persistence.test.ts`, `components/sync/undoHoldAcceptance.test.tsx`, and `lib/db/perfIndexes.test.ts`.
 - [x] 5.2 Batch multi-card drains in `lib/sync/usePerGradeSync.ts` via `pushCardBatch` chunked into `<= 200`-row batches with `23514` per-row fallback; verified by `components/sync/usePerGradeSync.test.tsx` and `lib/db/perfIndexes.test.ts`.
 
 ## 6. Page/component memoisation, Pasture rAF cleanup, CLS, and root contexts

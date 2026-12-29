@@ -21,7 +21,7 @@ import {
   saveStreakData,
   STREAK_UPDATED_EVENT,
 } from "@/lib/streak/persistence";
-import { loadGradeLog, saveGradeLog } from "@/lib/gradelog/persistence";
+import { mergeGradeLogAtomic } from "@/lib/gradelog/persistence";
 import {
   preserveDeviceLocalKeys,
   keepDeviceFavouriteKeys,
@@ -564,18 +564,23 @@ export async function pullAndMerge(
     }
 
     // Apply grade_log fetched in the parallel wave (#575).
+    // Merge against fresh IDB contents inside the same serialised readwrite
+    // transaction used by appendGradeEntry and removeGradeEntry so an in-flight
+    // same-tab or cross-tab append/undo is never erased by a stale snapshot.
     try {
       if (cloudLog !== null) {
-        const localLog = await loadGradeLog();
-        const mergedLog = mergeGradeLog(localLog, cloudLog);
-        if (mergedLog.length !== localLog.length) {
-          await saveGradeLog(mergedLog);
-          bumpSessionStorageKey();
-        }
-        if (!superuserPaused) {
-          await repushLocalGradeLog(client, userId, localLog, cloudLog, {
-            lastResetAt: pulledRow?.lastResetAt ?? null,
-          });
+        const result = await mergeGradeLogAtomic((current) =>
+          mergeGradeLog(current, cloudLog),
+        );
+        if (result !== null) {
+          if (result.changed) {
+            bumpSessionStorageKey();
+          }
+          if (!superuserPaused) {
+            await repushLocalGradeLog(client, userId, result.localLog, cloudLog, {
+              lastResetAt: pulledRow?.lastResetAt ?? null,
+            });
+          }
         }
       }
     } catch (e) {

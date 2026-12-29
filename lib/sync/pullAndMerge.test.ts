@@ -111,11 +111,36 @@ vi.mock("@/lib/sync/gradeLog", async () => {
   };
 });
 
-vi.mock("@/lib/gradelog/persistence", () => ({
-  loadGradeLog: vi.fn(async () => []),
-  saveGradeLog: vi.fn(async () => {}),
-  isCloudPushHeld: vi.fn(() => false),
-}));
+vi.mock("@/lib/gradelog/persistence", () => {
+  const loadGradeLog = vi.fn(async () => [] as import("@/lib/gradelog/persistence").GradeLog);
+  const saveGradeLog = vi.fn(
+    async (_log: import("@/lib/gradelog/persistence").GradeLog) => {},
+  );
+  const mergeGradeLogAtomic = vi.fn(
+    async (
+      merge: (
+        current: import("@/lib/gradelog/persistence").GradeLog,
+      ) => import("@/lib/gradelog/persistence").GradeLog,
+    ) => {
+      const localLog = await loadGradeLog();
+      const mergedLog = merge(localLog);
+      const existingKeys = new Set(localLog.map((e) => e.occurredAt));
+      const changed =
+        mergedLog.length !== localLog.length ||
+        mergedLog.some((e) => !existingKeys.has(e.occurredAt));
+      if (changed) {
+        await saveGradeLog(mergedLog);
+      }
+      return { localLog, mergedLog, changed };
+    },
+  );
+  return {
+    loadGradeLog,
+    saveGradeLog,
+    mergeGradeLogAtomic,
+    isCloudPushHeld: vi.fn(() => false),
+  };
+});
 
 const mockPullSession = vi.mocked(pullSession);
 const mockPullUserSettingsRow = vi.mocked(pullUserSettingsRow);

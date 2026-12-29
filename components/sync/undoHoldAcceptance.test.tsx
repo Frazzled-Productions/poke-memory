@@ -365,4 +365,58 @@ describe("#2052 acceptance: undo leaves no trace in the cloud", () => {
     expect(cloud.cardUpserts).toHaveLength(1);
     expect([...cloud.gradeLog.keys()]).toEqual([appended.occurredAt]);
   });
+
+  it("overlapping local append and pullAndMerge with a cloud-only grade preserves both entries", async () => {
+    let clock = now.getTime();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => {
+      clock += 100;
+      return clock;
+    });
+    try {
+      // Seed an initial local entry so the read cache is warm before overlap.
+      const initial = await appendGradeEntry({
+        date: iso(now),
+        grade: 4,
+        cardType: "name",
+        subjectKey: "1",
+        locale: "en",
+      });
+      expect(initial).not.toBeNull();
+      expect(await loadGradeLog()).toHaveLength(1);
+
+      // Cloud holds a distinct entry from another device.
+      const cloudOnlyTs = now.getTime() - 60_000;
+      cloud.gradeLog.set(cloudOnlyTs, {
+        user_id: CURRENT_USER.id,
+        occurred_at: cloudOnlyTs,
+        entry_date: iso(new Date(cloudOnlyTs)),
+        card_type: "name",
+        grade: 5,
+        subject_key: "150",
+        locale: "en",
+        learning_step: null,
+        step_started_at: null,
+      });
+
+      // Overlap an in-flight local append with pullAndMerge.
+      const [appended, pullOutcome] = await Promise.all([
+        appendGradeEntry({
+          date: iso(now),
+          grade: 2,
+          cardType: "name",
+          subjectKey: "25",
+          locale: "en",
+        }),
+        pullAndMerge(cloud as unknown as DataClient, CURRENT_USER.id),
+      ]);
+
+      expect(appended).not.toBeNull();
+      expect(pullOutcome).toBe("ok");
+
+      const finalLog = await loadGradeLog();
+      expect(finalLog.map((e) => e.subjectKey)).toEqual(["150", "1", "25"]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

@@ -260,15 +260,21 @@ function ensureCacheWindow(): void {
   }
 }
 
+type AtomicUpdateResult = {
+  current: GradeLog;
+  next: GradeLog;
+  written: boolean;
+};
+
 /**
  * Runs an atomic read-modify-write against IndexedDB (single `readwrite`
  * transaction on `STORE_KV`, serialised by IDB across all tabs) or falls back
  * to a fresh localStorage read-modify-write when IDB is unavailable.
- * Returns the updated log on success, or `null` if the write was blocked/failed.
+ * Returns `{ current, next, written }` on success, or `null` if blocked/failed.
  */
-async function atomicMutateGradeLog(
-  mutate: (current: GradeLog) => GradeLog,
-): Promise<GradeLog | null> {
+async function atomicUpdateGradeLog(
+  mutate: (current: GradeLog) => { next: GradeLog; write: boolean },
+): Promise<AtomicUpdateResult | null> {
   if (pageIsStale()) return null;
 
   if (isIdbAvailable(STORAGE_KEY)) {
@@ -279,13 +285,18 @@ async function atomicMutateGradeLog(
       done.catch(() => {});
       const raw: unknown = await tx.store.get(STORAGE_KEY);
       const current = typeof raw === "string" ? parseGradeLog(raw) : loadGradeLogLS();
-      const next = mutate(current);
-      await tx.store.put(JSON.stringify(next), STORAGE_KEY);
+      const { next, write } = mutate(current);
+      if (write) {
+        await tx.store.put(JSON.stringify(next), STORAGE_KEY);
+      }
       await done;
+      const finalLog = write ? next : current;
       ensureCacheWindow();
-      cachedGradeLog = next.slice();
-      notifyOtherTabs();
-      return next;
+      cachedGradeLog = finalLog.slice();
+      if (write) {
+        notifyOtherTabs();
+      }
+      return { current, next: finalLog, written: write };
     } catch (err) {
       console.warn("[poke-memory] atomic grade log IDB mutation failed, falling back:", err);
       idbTurnOff(STORAGE_KEY);
@@ -294,13 +305,18 @@ async function atomicMutateGradeLog(
   }
 
   const current = loadGradeLogLS();
-  const next = mutate(current);
-  const ok = saveGradeLogLS(next);
-  if (!ok) return null;
+  const { next, write } = mutate(current);
+  if (write) {
+    const ok = saveGradeLogLS(next);
+    if (!ok) return null;
+  }
+  const finalLog = write ? next : current;
   ensureCacheWindow();
-  cachedGradeLog = next.slice();
-  notifyOtherTabs();
-  return next;
+  cachedGradeLog = finalLog.slice();
+  if (write) {
+    notifyOtherTabs();
+  }
+  return { current, next: finalLog, written: write };
 }
 
 /** Invalidate the in-memory grade-log cache (used by tests or external resets). */
@@ -435,8 +451,11 @@ export async function appendGradeEntry(
         ...(entry.stepStartedAt !== undefined ? { stepStartedAt: entry.stepStartedAt } : {}),
       };
 
-      const written = await atomicMutateGradeLog((existing) => [...existing, stamped]);
-      if (written === null) return null;
+      const updated = await atomicUpdateGradeLog((existing) => ({
+        next: [...existing, stamped],
+        write: true,
+      }));
+      if (updated === null) return null;
 
       if (opts?.holdCloudPush) {
         cloudPushHeld.add(stamped.occurredAt);
@@ -471,10 +490,11 @@ export async function removeGradeEntry(occurredAt: number): Promise<void> {
   cloudPushHeld.delete(occurredAt);
   await enqueueMutation(async () => {
     try {
-      const written = await atomicMutateGradeLog((existing) =>
-        existing.filter((e) => e.occurredAt !== occurredAt),
-      );
-      if (written !== null) {
+      const updated = await atomicUpdateGradeLog((existing) => ({
+        next: existing.filter((e) => e.occurredAt !== occurredAt),
+        write: true,
+      }));
+      if (updated !== null) {
         window.dispatchEvent(new CustomEvent(GRADE_LOG_CHANGED_EVENT));
       }
     } catch (err) {
@@ -522,7 +542,48 @@ export function todayGradeSequence(log: GradeLog, today: string): Grade[] {
     .map((entry) => entry.grade);
 }
 
-/** Overwrites the grade log store with the given log. Used by sync after merging. */
+/**
+ * Atomically merges incoming entries (e.g. cloud grade-log rows during
+ * `pullAndMerge`) against fresh persisted contents inside the same serialised
+ * mutation queue and IDB `readwrite` transaction used by `appendGradeEntry`
+ * and `removeGradeEntry`.
+ *
+ * Never merges against `cachedGradeLog` or replaces the store with a stale
+ * pre-transaction snapshot, so an overlapping same-tab or cross-tab append or
+ * undo that commits beforehand is always preserved.
+ */
+export async function mergeGradeLogAtomic(
+  merge: (current: GradeLog) => GradeLog,
+): Promise<{ localLog: GradeLog; mergedLog: GradeLog; changed: boolean } | null> {
+  if (typeof window === "undefined") return null;
+  return enqueueMutation(async () => {
+    try {
+      const result = await atomicUpdateGradeLog((current) => {
+        const merged = merge(current);
+        const existingKeys = new Set(current.map((e) => e.occurredAt));
+        const changed =
+          merged.length !== current.length ||
+          merged.some((e) => !existingKeys.has(e.occurredAt));
+        return { next: merged, write: changed };
+      });
+      if (result === null) return null;
+      if (result.written) {
+        window.dispatchEvent(new CustomEvent(GRADE_LOG_CHANGED_EVENT));
+      }
+      return {
+        localLog: result.current,
+        mergedLog: result.next,
+        changed: result.written,
+      };
+    } catch (err) {
+      cachedGradeLog = null;
+      console.error("poke-memory: grade log merge failed", err);
+      return null;
+    }
+  });
+}
+
+/** Overwrites the grade log store with the given log. Used for deliberate full replacements (restore/reset/QA seed). */
 export async function saveGradeLog(log: GradeLog): Promise<void> {
   if (typeof window === "undefined") return;
   await enqueueMutation(async () => {

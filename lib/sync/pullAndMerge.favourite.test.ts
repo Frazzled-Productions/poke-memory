@@ -59,6 +59,7 @@ vi.mock("@/lib/sync/gradeLog", async () => {
 vi.mock("@/lib/gradelog/persistence", () => ({
   loadGradeLog: vi.fn(async () => []),
   saveGradeLog: vi.fn(async () => {}),
+  mergeGradeLogAtomic: vi.fn(async () => ({ localLog: [], mergedLog: [], changed: false })),
   isCloudPushHeld: vi.fn(() => false),
 }));
 
