@@ -1,5 +1,5 @@
 import { openDB, type IDBPDatabase } from "idb";
-import { KEY_REVIEW_SESSION, KEY_GRADE_LOG } from "@/lib/storage/keys";
+import { KEY_REVIEW_SESSION, KEY_GRADE_LOG, KEY_PENDING_GRADE_QUEUE } from "@/lib/storage/keys";
 import { pageIsStale } from "@/lib/sync/deviceOwner";
 
 // Module-level availability flag. Set to false on the first open() failure
@@ -525,5 +525,68 @@ export async function migrateFromLocalStorage(): Promise<void> {
   } catch (err) {
     console.warn("[poke-memory] migrateFromLocalStorage failed:", err);
     idbAvailable = false;
+  }
+}
+
+export const PENDING_QUEUE_SWEEP_FLAG_KEY = "pending_queue_sweep_v1";
+
+/**
+ * Pure decision rule for the one-time upgrade sweep (#2373): an IndexedDB
+ * pending-grade queue with no matching localStorage entry was orphaned by a
+ * pre-#2366 reset or account deletion and should be removed; when a localStorage
+ * queue exists, keep the IndexedDB mirror intact.
+ */
+export function shouldDeleteOrphanedQueue(lsPendingQueueRaw: string | null): boolean {
+  return lsPendingQueueRaw === null;
+}
+
+/**
+ * One-time idempotent sweep for devices upgrading past #2366 (#2373).
+ *
+ * Pre-#2366 resets and account deletions cleared localStorage but left the
+ * IndexedDB copy of `KEY_PENDING_GRADE_QUEUE` behind. Runs at most once per
+ * device (guarded atomically inside a single readwrite transaction by
+ * `PENDING_QUEUE_SWEEP_FLAG_KEY`) and deletes the IndexedDB queue only when
+ * localStorage holds no live pending queue. Never flips `idbAvailable` on
+ * error so a transient sweep failure cannot hide the user's review session.
+ */
+export async function sweepOrphanedPendingQueueOnce(): Promise<boolean> {
+  if (typeof window === "undefined" || !idbAvailable) return false;
+
+  let lsPendingQueueRaw: string | null;
+  try {
+    lsPendingQueueRaw = window.localStorage.getItem(KEY_PENDING_GRADE_QUEUE);
+  } catch {
+    // localStorage inaccessible (e.g. Safari ITP): skip safely without
+    // stamping the flag so a future healthy load can still sweep.
+    return false;
+  }
+
+  try {
+    const db = await openAppDb();
+    const alreadyDone: unknown = await idbReadKey(db, PENDING_QUEUE_SWEEP_FLAG_KEY);
+    if (alreadyDone === true) return false;
+
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    const done = tx.done;
+    done.catch(() => {});
+    const store = tx.store;
+
+    const flagInTx: unknown = await store.get(PENDING_QUEUE_SWEEP_FLAG_KEY);
+    if (flagInTx === true) {
+      tx.abort();
+      return false;
+    }
+
+    const shouldDelete = shouldDeleteOrphanedQueue(lsPendingQueueRaw);
+    await store.put(true, PENDING_QUEUE_SWEEP_FLAG_KEY);
+    if (shouldDelete) {
+      await store.delete(KEY_PENDING_GRADE_QUEUE);
+    }
+    await done;
+    return shouldDelete;
+  } catch (err) {
+    console.warn("[poke-memory] sweepOrphanedPendingQueueOnce failed:", err);
+    return false;
   }
 }
