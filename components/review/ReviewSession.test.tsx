@@ -4891,6 +4891,212 @@ describe("persistenceChainRef: split-write guard (#1196)", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows the storage-full banner on the All caught up end screen when the last card's save fails (#2346)", async () => {
+    // 1-card session: grading with Easy graduates the only card and transitions
+    // directly to the All caught up end screen while saveSession rejects with quota.
+    vi.mocked(saveSession)
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValue({ ok: false, reason: "quota" });
+    mockLoadSettings.mockReturnValue(nameOnlySettings);
+
+    const user = userEvent.setup();
+    renderWithIntl(<ReviewSession />);
+
+    const revealBtn = await screen.findByRole("button", { name: /reveal/i });
+    expect(screen.queryByText(/progress saving is disabled/i)).not.toBeInTheDocument();
+
+    await user.click(revealBtn);
+    await user.click(screen.getByRole("button", { name: /easy/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/all caught up|new cards locked for today/i),
+      ).toBeInTheDocument();
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/progress saving is disabled/i);
+
+    // Dismissing the banner removes it from the end screen.
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(/progress saving is disabled/i)).not.toBeInTheDocument();
+  });
+
+  it("keeps the storage-full banner visible on the Higher or Lower end-of-session game view (#2346)", async () => {
+    // Seed 2 cards: 1 already seen so seenPokemon.length >= 2 after grading the
+    // last due card, enabling the Play Higher or Lower entry button.
+    const seenNotDue = {
+      ...FIXTURE_CARDS_4[0],
+      cardType: "name" as const,
+      subjectKey: String(FIXTURE_CARDS_4[0].id),
+      locale: "en" as const,
+      state: {
+        stability: 10,
+        difficulty: 5,
+        elapsedDays: 1,
+        scheduledDays: 10,
+        reps: 2,
+        lapses: 0,
+        fsrsState: "review" as const,
+        dueDate: "2099-01-01",
+        lastReview: "2026-01-01",
+        firstSeen: "2026-01-01",
+        learningStep: null,
+        stepStartedAt: null,
+        hiddenSince: null,
+        seenInPasture: false,
+      },
+    };
+    const lastDue = {
+      ...FIXTURE_CARDS_4[1],
+      cardType: "name" as const,
+      subjectKey: String(FIXTURE_CARDS_4[1].id),
+      locale: "en" as const,
+      state: {
+        stability: 10,
+        difficulty: 5,
+        elapsedDays: 1,
+        scheduledDays: 10,
+        reps: 2,
+        lapses: 0,
+        fsrsState: "review" as const,
+        dueDate: "2020-01-01",
+        lastReview: "2020-01-01",
+        firstSeen: "2020-01-01",
+        learningStep: null,
+        stepStartedAt: null,
+        hiddenSince: null,
+        seenInPasture: false,
+      },
+    };
+    mockSeedPokemon.mockReturnValue(FIXTURE_CARDS_4.slice(0, 2));
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: [seenNotDue, lastDue],
+      limits: {
+        name: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        evolution: { maxNewPerDay: 5, maxReviewsPerDay: 50 },
+        reverse: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        cry: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+      },
+    });
+    vi.mocked(saveSession).mockResolvedValue({ ok: false, reason: "quota" });
+    mockLoadSettings.mockReturnValue(nameOnlySettings);
+
+    const user = userEvent.setup();
+    renderWithIntl(<ReviewSession />);
+
+    const revealBtn = await screen.findByRole("button", { name: /reveal/i });
+    await user.click(revealBtn);
+    await user.click(screen.getByRole("button", { name: /easy/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/all caught up|new cards locked for today/i),
+      ).toBeInTheDocument();
+    });
+    expect(await screen.findByText(/progress saving is disabled/i)).toBeInTheDocument();
+
+    const playBtn = screen.getByRole("button", { name: /play higher or lower/i });
+    await user.click(playBtn);
+    expect(screen.getByText(/progress saving is disabled/i)).toBeInTheDocument();
+  });
+
+  it("shows the storage-full banner on the countdown screen when the last playable card's save fails (#2346)", async () => {
+    const now = Date.now();
+    // Card 0: due review card; Card 1: already in a learning step > 20 min ahead
+    // so after Card 0 graduates, ReviewSession renders CountdownScreen.
+    const dueCard = {
+      ...FIXTURE_CARDS_4[0],
+      cardType: "name" as const,
+      subjectKey: String(FIXTURE_CARDS_4[0].id),
+      locale: "en" as const,
+      state: {
+        stability: 10,
+        difficulty: 5,
+        elapsedDays: 1,
+        scheduledDays: 10,
+        reps: 2,
+        lapses: 0,
+        fsrsState: "review" as const,
+        dueDate: "2020-01-01",
+        lastReview: "2020-01-01",
+        firstSeen: "2020-01-01",
+        learningStep: null,
+        stepStartedAt: null,
+        hiddenSince: null,
+        seenInPasture: false,
+      },
+    };
+    const futureLearningCard = {
+      ...FIXTURE_CARDS_4[1],
+      cardType: "name" as const,
+      subjectKey: String(FIXTURE_CARDS_4[1].id),
+      locale: "en" as const,
+      state: {
+        stability: 1,
+        difficulty: 5,
+        elapsedDays: 0,
+        scheduledDays: 0,
+        reps: 1,
+        lapses: 0,
+        fsrsState: "learning" as const,
+        dueDate: "2099-01-01",
+        lastReview: null,
+        firstSeen: "2026-01-01",
+        learningStep: 0,
+        stepStartedAt: now + 30 * 60_000,
+        hiddenSince: null,
+        seenInPasture: false,
+      },
+    };
+    mockSeedPokemon.mockReturnValue(FIXTURE_CARDS_4.slice(0, 2));
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: [dueCard, futureLearningCard],
+      limits: {
+        name: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        evolution: { maxNewPerDay: 5, maxReviewsPerDay: 50 },
+        reverse: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        cry: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+      },
+    });
+    vi.mocked(saveSession).mockResolvedValue({ ok: false, reason: "quota" });
+    mockLoadSettings.mockReturnValue(nameOnlySettings);
+
+    const user = userEvent.setup();
+    renderWithIntl(<ReviewSession />);
+
+    const revealBtn = await screen.findByRole("button", { name: /reveal/i });
+    await user.click(revealBtn);
+    await user.click(screen.getByRole("button", { name: /easy/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/next card in/i)).toBeInTheDocument();
+    });
+    expect(await screen.findByText(/progress saving is disabled/i)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["ja", /めくる/, /簡単/, "ストレージが満杯のため進捗の保存が無効になっています。"],
+    ["zh-Hans", /翻牌/, /简单/, "存储空间已满，进度无法保存。"],
+    ["zh-Hant", /翻牌/, /簡單/, "儲存空間已滿，進度無法儲存。"],
+  ] as const)(
+    "renders the localised storage-full banner on the end screen in %s (#2346)",
+    async (locale, revealRe, easyRe, expectedBanner) => {
+      vi.mocked(saveSession)
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValue({ ok: false, reason: "quota" });
+      mockLoadSettings.mockReturnValue(nameOnlySettings);
+
+      const user = userEvent.setup();
+      renderWithIntl(<ReviewSession />, { locale });
+
+      const revealBtn = await screen.findByRole("button", { name: revealRe });
+      await user.click(revealBtn);
+      await user.click(screen.getByRole("button", { name: easyRe }));
+
+      expect(await screen.findByText(expectedBanner)).toBeInTheDocument();
+    },
+  );
+
   it("calls appendGradeEntry on the happy path when saveSession succeeds", async () => {
     // Regression guard: the guard must not suppress the grade-log write on success.
     vi.mocked(saveSession).mockResolvedValue({ ok: true });

@@ -84,3 +84,21 @@ describe("UndoButton hit target", () => {
     expect(screen.getByRole("button")).toHaveClass("min-h-11", "min-w-11");
   });
 });
+
+describe("ReviewCardLayout - countdown floatingNotices (#2346)", () => {
+  it("renders floatingNotices in the top FloatingOverlay on the countdown variant", () => {
+    renderWithIntl(
+      <ReviewCardLayout
+        variant="countdown"
+        floatingNotices={<div role="alert">Storage full</div>}
+        cardRegion={<div>countdown</div>}
+        showOutOfScopeHint={false}
+        queueCounts={{ newCount: 0, learningCount: 1, reviewCount: 0 }}
+        hasUndoSnapshot={false}
+        onUndo={() => {}}
+      />,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Storage full");
+  });
+});

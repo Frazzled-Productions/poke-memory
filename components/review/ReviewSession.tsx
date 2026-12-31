@@ -79,6 +79,7 @@ import {
   type SessionDirectionTally,
 } from "@/lib/stats/direction-breakdown";
 import { ReviewCardLayout } from "@/components/review/ReviewCardLayout";
+import { FloatingOverlay } from "@/components/ui/FloatingOverlay";
 import { ShareTodayButton } from "@/components/review/ShareTodayButton";
 import { previewIntervals } from "@/lib/srs/intervalPreview";
 import { isMastered } from "@/lib/stats/derive";
@@ -2236,6 +2237,23 @@ export function ReviewSession() {
     return "SESSION_COMPLETE";
   }
 
+  // Alert notices (storage-full & grade-error) must show on EVERY post-load
+  // screen - active cards, countdown, end-of-session summary, and end-of-session
+  // Higher or Lower - so a failed save on the last card never goes silent (#2346).
+  const alertNotices =
+    quotaExceeded || gradeError !== null ? (
+      <>
+        {quotaExceeded && <StorageQuotaBanner onDismiss={dismiss} />}
+        {gradeError !== null && (
+          <GradeErrorBanner message={gradeError} onDismiss={() => setGradeError(null)} />
+        )}
+      </>
+    ) : null;
+  const alertOverlay =
+    alertNotices !== null ? (
+      <FloatingOverlay position="top">{alertNotices}</FloatingOverlay>
+    ) : null;
+
   if (effectiveCard === null) {
     // If there are pending (future-due) learning cards beyond the learn-ahead
     // window, show the countdown. Cards within LEARN_AHEAD_MS are already
@@ -2248,6 +2266,7 @@ export function ReviewSession() {
         return (
           <ReviewCardLayout
             variant="countdown"
+            floatingNotices={alertNotices}
             queueCounts={{ newCount, learningCount, reviewCount }}
             hasUndoSnapshot={hasUndoSnap}
             onUndo={handleUndo}
@@ -2411,6 +2430,7 @@ export function ReviewSession() {
               firstTileRef={firstTileRef}
             />
           </div>
+          {alertOverlay}
           {badgeToastSlot}
         </div>
       );
@@ -2421,6 +2441,7 @@ export function ReviewSession() {
       /* No game is mounted in this view, so the container is scrollable to
          accommodate the full EndOfSessionScreen on very small viewports. */
       <div className="flex flex-col flex-1 min-h-0 w-full items-center overflow-y-auto">
+        {alertOverlay}
         <div className="w-full">
           {/* When a scope filter is active, show ScopeControl so the user can
               see what filter is set and modify or clear it. This mirrors the
@@ -3175,10 +3196,7 @@ export function ReviewSession() {
   // alerts and discovery nudges never compress or shift the flashcard.
   const sharedFloatingNotices = (
     <>
-      {quotaExceeded && <StorageQuotaBanner onDismiss={dismiss} />}
-      {gradeError !== null && (
-        <GradeErrorBanner message={gradeError} onDismiss={() => setGradeError(null)} />
-      )}
+      {alertNotices}
       {higherOrLowerNudge}
       {scopeNudge}
       {masteryBlockersNudge}

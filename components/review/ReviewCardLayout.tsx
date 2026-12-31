@@ -284,6 +284,9 @@ export function ReviewCardLayout({
   if (variant === "countdown") {
     return (
       <div className="flex flex-col items-center gap-6">
+        {floatingNotices !== undefined && floatingNotices !== null && (
+          <FloatingOverlay position="top">{floatingNotices}</FloatingOverlay>
+        )}
         <QueueCounterRow
           newCount={newCount}
           learningCount={learningCount}
