@@ -25,8 +25,6 @@ import { hydrateSession } from "@/lib/review/session";
 import type { NameReviewCard } from "@/lib/review/session";
 import type { AnchorSlot, SubRegion } from "@/lib/pasture/zones";
 import { useSeed } from "@/lib/pokemon/SeedContext";
-import { resolveSeedLoadPhase } from "@/lib/pokemon/seedLoadViewState";
-import { SeedLoadError } from "@/components/ui/SeedLoadError";
 import { initialReviewState } from "@/lib/srs/scheduler";
 import { loadSettings, SETTINGS_SAVED_EVENT } from "@/lib/settings/persistence";
 import { generationOf } from "@/lib/stats/derive";
@@ -34,6 +32,8 @@ import { getLocaleName, getTransliteration } from "@/lib/pokemon/localeNames";
 import type { PokemonNameLocale, TransliterationLocale } from "@/lib/pokemon/seed";
 import { OnboardingHint } from "@/components/onboarding/OnboardingHint";
 import { PageShell } from "@/components/ui/PageShell";
+import { SeedLoadError } from "@/components/ui/SeedLoadError";
+import { resolveSeedLoadPhase } from "@/lib/pokemon/seedLoadViewState";
 import { pageTitle } from "@/lib/utils/class-names";
 
 type Placement = {
