@@ -1,7 +1,7 @@
 import type { ReviewableCard, DailyLimits, PerTypeLimits } from "@/lib/review/session";
 import { DEFAULT_LIMITS } from "@/lib/review/session";
 import { Subject } from "@/lib/cards/subjectKey";
-import { idbGet, idbReconnect, idbSet, idbTryGet, idbTrySet, idbTurnOff, isIdbAvailable, openAppDb, STORE_KV } from "@/lib/idb/db";
+import { idbGet, idbReconnect, idbSet, idbTryGet, idbTrySet, idbTurnOff, idbUpdateKey, isIdbAvailable, openAppDb } from "@/lib/idb/db";
 import { KEY_REVIEW_SESSION } from "@/lib/storage/keys";
 import { pageIsStale } from "@/lib/sync/deviceOwner";
 import { isBaseCardShaped, isNonNullObject } from "@/lib/review/card-shape";
@@ -513,34 +513,52 @@ function dispatchStorageEvent(session?: SavedSession): void {
   }
 }
 
-export async function saveSession(session: SavedSession): Promise<SaveResult> {
-  if (typeof window === "undefined") return { ok: true };
+function serializeSession(session: SavedSession): string {
+  return JSON.stringify({ cards: session.cards.map(serializeCard), limits: session.limits });
+}
+
+function saveSessionToLocalStorage(session: SavedSession): SaveResult {
+  const result = saveSessionLS(session);
+  if (result.ok) {
+    dispatchStorageEvent(session);
+  }
+  return result;
+}
+
+async function mergeSessionFallbackLS(
+  merge: (current: SavedSession | null) => SavedSession,
+): Promise<MergeSessionResult> {
+  const found = await lookAtSession();
+  if (found.kind === "unseen") return { ok: false, reason: "unseen" };
+  if (pageIsStale()) return { ok: false, reason: "unknown" };
+  const before = found.session;
+  const after = merge(before);
+  const saved = saveSessionToLocalStorage(after);
+  return saved.ok ? { ok: true, before, after } : saved;
+}
+
+function runSessionWrite(write: () => Promise<SaveResult>): Promise<SaveResult> {
+  if (typeof window === "undefined") return Promise.resolve({ ok: true });
   return enqueueSessionMutation(async () => {
     // The device is another account's by now: these cards must not become theirs.
     if (pageIsStale()) return { ok: false, reason: "unknown" };
+    return write();
+  });
+}
 
-    const payload = { cards: session.cards.map(serializeCard), limits: session.limits };
-    const json = JSON.stringify(payload);
-
+export async function saveSession(session: SavedSession): Promise<SaveResult> {
+  return runSessionWrite(async () => {
     if (!isIdbAvailable(STORAGE_KEY)) {
-      const result = saveSessionLS(session);
-      if (result.ok) {
-        dispatchStorageEvent(session);
-      }
-      return result;
+      return saveSessionToLocalStorage(session);
     }
 
-    await idbSet(STORAGE_KEY, json);
+    await idbSet(STORAGE_KEY, serializeSession(session));
 
     // idbSet swallows internal errors without throwing - it just flips
     // idbAvailable to false. Check after the await so a silently-failed write
     // falls back to localStorage instead of returning a false-positive ok.
     if (!isIdbAvailable(STORAGE_KEY)) {
-      const result = saveSessionLS(session);
-      if (result.ok) {
-        dispatchStorageEvent(session);
-      }
-      return result;
+      return saveSessionToLocalStorage(session);
     }
 
     dispatchStorageEvent(session);
@@ -580,42 +598,26 @@ export async function mergeSessionAtomic(
 
   return enqueueSessionMutation(async () => {
     if (pageIsStale()) return { ok: false, reason: "unknown" };
-
-    if (!isIdbAvailable(STORAGE_KEY)) {
-      const found = await lookAtSession();
-      if (found.kind === "unseen") return { ok: false, reason: "unseen" };
-      if (pageIsStale()) return { ok: false, reason: "unknown" };
-      const before = found.session;
-      const after = merge(before);
-      const saved = saveSessionLS(after);
-      if (!saved.ok) return saved;
-      dispatchStorageEvent(after);
-      return { ok: true, before, after };
-    }
+    if (!isIdbAvailable(STORAGE_KEY)) return mergeSessionFallbackLS(merge);
 
     let before: SavedSession | null = null;
     let after: SavedSession | null = null;
     try {
       const db = await openAppDb();
-      const tx = db.transaction(STORE_KV, "readwrite");
-      const done = tx.done;
-      done.catch(() => {});
-      const raw: unknown = await tx.store.get(STORAGE_KEY);
-      before = typeof raw === "string" ? parseSession(raw) : loadSessionLS();
-      after = merge(before);
-      if (pageIsStale()) {
-        try {
-          tx.abort();
-        } catch {
-          // Transaction may already be finished.
+      const outcome = await idbUpdateKey<MergeSessionResult>(db, STORAGE_KEY, (raw) => {
+        before = typeof raw === "string" ? parseSession(raw) : loadSessionLS();
+        after = merge(before);
+        if (pageIsStale()) {
+          return { action: "abort", result: { ok: false, reason: "unknown" } };
         }
-        return { ok: false, reason: "unknown" };
-      }
-      const payload = { cards: after.cards.map(serializeCard), limits: after.limits };
-      await tx.store.put(JSON.stringify(payload), STORAGE_KEY);
-      await done;
-      dispatchStorageEvent(after);
-      return { ok: true, before, after };
+        return {
+          action: "put",
+          value: serializeSession(after),
+          result: { ok: true, before, after },
+        };
+      });
+      if (outcome.ok) dispatchStorageEvent(outcome.after);
+      return outcome;
     } catch (err) {
       console.warn("[poke-memory] mergeSessionAtomic IDB path failed, falling back:", err);
       idbTurnOff(STORAGE_KEY);
@@ -624,10 +626,8 @@ export async function mergeSessionAtomic(
         before = loadSessionLS();
         after = merge(before);
       }
-      const saved = saveSessionLS(after);
-      if (!saved.ok) return saved;
-      dispatchStorageEvent(after);
-      return { ok: true, before, after };
+      const saved = saveSessionToLocalStorage(after);
+      return saved.ok ? { ok: true, before, after } : saved;
     }
   });
 }
@@ -646,9 +646,7 @@ export async function mergeSessionAtomic(
  * the record is left as it is.
  */
 export async function replaceSession(session: SavedSession): Promise<SaveResult> {
-  if (typeof window === "undefined") return { ok: true };
-  return enqueueSessionMutation(async () => {
-    if (pageIsStale()) return { ok: false, reason: "unknown" };
+  return runSessionWrite(async () => {
     if (!isIdbAvailable(STORAGE_KEY)) {
       const found = await lookAtSession();
       if (found.kind === "unseen") {
@@ -656,16 +654,15 @@ export async function replaceSession(session: SavedSession): Promise<SaveResult>
         return { ok: false, reason: "unknown" };
       }
       if (found.kind === "unreadable") {
-        const result = saveSessionLS(session);
-        if (result.ok) dispatchStorageEvent(session);
-        return result;
+        return saveSessionToLocalStorage(session);
       }
     }
-    const payload = { cards: session.cards.map(serializeCard), limits: session.limits };
-    const written = await idbTrySet(STORAGE_KEY, JSON.stringify(payload));
+    const written = await idbTrySet(STORAGE_KEY, serializeSession(session));
     if (written === "failed") return { ok: false, reason: "unknown" };
-    const result: SaveResult = written === "ok" ? { ok: true } : saveSessionLS(session);
-    if (result.ok) dispatchStorageEvent(session);
-    return result;
+    if (written === "ok") {
+      dispatchStorageEvent(session);
+      return { ok: true };
+    }
+    return saveSessionToLocalStorage(session);
   });
 }

@@ -107,6 +107,44 @@ async function idbReadKey(db: IDBPDatabase, key: string): Promise<unknown> {
   return value;
 }
 
+/**
+ * Atomically reads and optionally updates one key in the kv store inside a
+ * single `readwrite` transaction whose `tx.done` promise is observed before
+ * any request can abort it (#2498).
+ *
+ * `compute(raw)` runs synchronously inside the transaction and returns:
+ *   - `{ action: "put", value, result }` to write `value` and commit;
+ *   - `{ action: "keep", result }` to commit without writing;
+ *   - `{ action: "abort", result }` to abort the transaction cleanly.
+ */
+export async function idbUpdateKey<T>(
+  db: IDBPDatabase,
+  key: string,
+  compute: (raw: unknown) =>
+    | { action: "put"; value: string; result: T }
+    | { action: "keep"; result: T }
+    | { action: "abort"; result: T },
+): Promise<T> {
+  const tx = db.transaction(STORE_NAME, "readwrite");
+  const done = tx.done;
+  done.catch(() => {});
+  const raw: unknown = await tx.store.get(key);
+  const outcome = compute(raw);
+  if (outcome.action === "abort") {
+    try {
+      tx.abort();
+    } catch {
+      // Transaction may already be finished.
+    }
+    return outcome.result;
+  }
+  if (outcome.action === "put") {
+    await tx.store.put(outcome.value, key);
+  }
+  await done;
+  return outcome.result;
+}
+
 /** Gets a value from the kv store. Returns null when unavailable or missing. */
 export async function idbGet(key: string): Promise<string | null> {
   if (typeof window === "undefined" || !isIdbAvailable(key)) return null;
