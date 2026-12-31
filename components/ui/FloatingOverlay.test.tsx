@@ -28,6 +28,8 @@ describe("FloatingOverlay", () => {
     expect(wrapper!.className).toBe(FLOATING_TOP_STACK_CLASS);
     expect(wrapper!.className).toContain("fixed");
     expect(wrapper!.className).toContain("pointer-events-none");
+    expect(wrapper!.className).toContain("z-[25]");
+    expect(wrapper!.className).toContain("top-[calc(11.25rem+env(safe-area-inset-top,0px))]");
     expect(screen.getByRole("alert")).toHaveTextContent("Top notice");
   });
 

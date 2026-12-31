@@ -10,9 +10,18 @@ export const FLOATING_BOTTOM_STACK_ID = "floating-bottom-stack";
  * Classes for the top floating notice stack mounted once in `app/layout.tsx`.
  * `pointer-events-none` keeps the page behind it interactive; each notice card
  * opts back in with `pointer-events-auto`.
+ *
+ * Placement & stacking:
+ * - On mobile (`< md`), anchored below the Nav + StatusChips/LanguageSwitcher +
+ *   ScopeControl header chrome (`11.25rem` / `180px` + top safe-area inset) and
+ *   layered at `z-[25]` so open dropdowns (`ScopeControl` `z-30`,
+ *   `LanguageSwitcher` `z-50`) and `BottomTabBar` (`z-30`) always stay clickable
+ *   and never have pointer events intercepted by an active nudge or banner.
+ * - On desktop (`md+`), docked cleanly to the top-right edge below the top bar
+ *   so centred header controls and cards remain unobstructed.
  */
 export const FLOATING_TOP_STACK_CLASS =
-  "pointer-events-none fixed inset-x-0 top-[calc(3.75rem+env(safe-area-inset-top,0px))] z-40 flex max-h-[45dvh] flex-col items-center gap-2 overflow-y-auto overscroll-contain px-4 md:top-[calc(6.25rem+env(safe-area-inset-top,0px))]";
+  "pointer-events-none fixed inset-x-0 top-[calc(11.25rem+env(safe-area-inset-top,0px))] z-[25] flex max-h-[40dvh] flex-col items-center gap-2 overflow-y-auto overscroll-contain px-4 [@media(max-height:500px)]:top-[calc(3.75rem+env(safe-area-inset-top,0px))] md:left-auto md:right-4 md:top-[calc(4.25rem+env(safe-area-inset-top,0px))] md:w-full md:max-w-md md:items-end md:px-0";
 
 /**
  * Classes for the bottom floating toast stack mounted once in `app/layout.tsx`.
