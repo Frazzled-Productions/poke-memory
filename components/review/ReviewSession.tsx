@@ -3206,6 +3206,26 @@ export function ReviewSession() {
     </>
   );
 
+  const sharedLayoutProps = {
+    keyboardShortcutsOverlay: shortcutsOverlay,
+    showOutOfScopeHint: outOfScopeLearningSet.has(effectiveCard.id),
+    queueCounts: { newCount, learningCount, reviewCount },
+    hasUndoSnapshot: hasUndoSnap,
+    onUndo: handleUndo,
+    badgeToastSlot,
+  };
+
+  const gradeButtonsEl = (
+    <GradeButtons
+      onGrade={handleGrade}
+      disabled={grading}
+      previews={gradePreviewsOrNull ?? undefined}
+      showShortcuts={showKeyboardShortcuts}
+      onOpenShortcuts={() => setShowKeyboardShortcuts(true)}
+      onCloseShortcuts={() => setShowKeyboardShortcuts(false)}
+    />
+  );
+
   // Cry cards: cry plays as the prompt; sprite + name + grade buttons
   // appear after the user taps Reveal (or the visually-merged Play tile).
   if (effectiveCard.cardType === "cry") {
@@ -3271,14 +3291,7 @@ export function ReviewSession() {
         }
         controls={
           revealed ? (
-            <GradeButtons
-              onGrade={handleGrade}
-              disabled={grading}
-              previews={gradePreviewsOrNull ?? undefined}
-              showShortcuts={showKeyboardShortcuts}
-              onOpenShortcuts={() => setShowKeyboardShortcuts(true)}
-              onCloseShortcuts={() => setShowKeyboardShortcuts(false)}
-            />
+            gradeButtonsEl
           ) : (
             <button
               type="button"
@@ -3290,11 +3303,7 @@ export function ReviewSession() {
             </button>
           )
         }
-        keyboardShortcutsOverlay={shortcutsOverlay}
-        showOutOfScopeHint={outOfScopeLearningSet.has(effectiveCard.id)}
-        queueCounts={{ newCount, learningCount, reviewCount }}
-        hasUndoSnapshot={hasUndoSnap}
-        onUndo={handleUndo}
+        {...sharedLayoutProps}
         statsPanel={
           /* Session stats are hidden on mobile to keep grade buttons in view (#1087) */
           <div className="hidden sm:block sm:w-full flex-none">
@@ -3308,7 +3317,6 @@ export function ReviewSession() {
             />
           </div>
         }
-        badgeToastSlot={badgeToastSlot}
       />
     );
   }
@@ -3335,7 +3343,6 @@ export function ReviewSession() {
         key="review-card-layout"
         variant="reverse"
         floatingNotices={sharedFloatingNotices}
-        keyboardShortcutsOverlay={shortcutsOverlay}
         topChrome={
           <>
             <SpritePreloader urls={preloadSpriteUrls} sizedUrls={preloadPickerUrls} />
@@ -3363,10 +3370,7 @@ export function ReviewSession() {
           />
         }
         belowCard={undefined}
-        showOutOfScopeHint={outOfScopeLearningSet.has(effectiveCard.id)}
-        queueCounts={{ newCount, learningCount, reviewCount }}
-        hasUndoSnapshot={hasUndoSnap}
-        onUndo={handleUndo}
+        {...sharedLayoutProps}
         statsPanel={
           /* Session stats are hidden on mobile to keep the picker in view (#1087) */
           <div className="hidden sm:flex sm:flex-col sm:items-center sm:gap-4 sm:w-full flex-none">
@@ -3389,7 +3393,6 @@ export function ReviewSession() {
             />
           </div>
         }
-        badgeToastSlot={badgeToastSlot}
       />
     );
   }
@@ -3549,14 +3552,7 @@ export function ReviewSession() {
           // inline; the layout's controls slot is left empty.
           undefined
         ) : revealed ? (
-          <GradeButtons
-            onGrade={handleGrade}
-            disabled={grading}
-            previews={gradePreviewsOrNull ?? undefined}
-            showShortcuts={showKeyboardShortcuts}
-            onOpenShortcuts={() => setShowKeyboardShortcuts(true)}
-            onCloseShortcuts={() => setShowKeyboardShortcuts(false)}
-          />
+          gradeButtonsEl
         ) : (
           <div className="flex flex-col items-center gap-2">
             <button
@@ -3570,11 +3566,7 @@ export function ReviewSession() {
           </div>
         )
       }
-      keyboardShortcutsOverlay={shortcutsOverlay}
-      showOutOfScopeHint={outOfScopeLearningSet.has(effectiveCard.id)}
-      queueCounts={{ newCount, learningCount, reviewCount }}
-      hasUndoSnapshot={hasUndoSnap}
-      onUndo={handleUndo}
+      {...sharedLayoutProps}
       statsPanel={
         /* Session stats are hidden on mobile to keep grade buttons in view (#1087) */
         <div className="hidden sm:flex sm:flex-col sm:items-center sm:gap-4 sm:w-full flex-none">
@@ -3596,7 +3588,6 @@ export function ReviewSession() {
           />
         </div>
       }
-      badgeToastSlot={badgeToastSlot}
     />
   );
 }
