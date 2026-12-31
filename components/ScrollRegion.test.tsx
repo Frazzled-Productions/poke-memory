@@ -102,4 +102,23 @@ describe("ScrollRegion", () => {
     const el = container.querySelector("[data-scroll-region]") as HTMLElement;
     expect(el.className).toContain("md:overflow-visible");
   });
+
+  it("sets data-ax5-scroll='true' on Practice when root font size is 32px", () => {
+    mockPathname.value = "/";
+    const originalGetComputedStyle = window.getComputedStyle;
+    window.getComputedStyle = ((elt: Element) => {
+      if (elt === document.documentElement) {
+        return { fontSize: "32px" } as CSSStyleDeclaration;
+      }
+      return originalGetComputedStyle(elt);
+    }) as typeof window.getComputedStyle;
+
+    try {
+      const { container } = render(<ScrollRegion>x</ScrollRegion>);
+      const el = container.querySelector("[data-scroll-region]") as HTMLElement;
+      expect(el).toHaveAttribute("data-ax5-scroll", "true");
+    } finally {
+      window.getComputedStyle = originalGetComputedStyle;
+    }
+  });
 });

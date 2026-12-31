@@ -25,4 +25,5 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
-      - run: true
+      - run: | # Keep the command a YAML string for Knip.
+          true

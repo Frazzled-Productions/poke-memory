@@ -36,8 +36,18 @@ import { loadSettings, saveSettings } from "@/lib/settings/persistence";
 import { mtBannerDismissedKey } from "@/lib/storage/keys";
 import { readLocalStorage } from "@/lib/storage/readLocalStorage";
 import { writeLocalStorageRaw } from "@/lib/storage/writeLocalStorage";
+import { FloatingOverlay } from "@/components/ui/FloatingOverlay";
 
-export function MachineTranslationBanner() {
+type Props = {
+  /**
+   * When true (inside FirstVisitOnboardingModal), renders inline in the
+   * modal's scrollable body. When false (root layout), floats in the top
+   * overlay stack so it never shifts or squashes page content.
+   */
+  inline?: boolean;
+};
+
+export function MachineTranslationBanner({ inline = false }: Props = {}) {
   const t = useTranslations("banner");
   const locale = useAppLocale();
 
@@ -80,15 +90,19 @@ export function MachineTranslationBanner() {
 
   const language = LOCALE_ENDONYMS[locale];
 
-  return (
+  const bannerCard = (
     <div
       role="note"
       data-testid="machine-translation-banner"
-      className="w-full bg-amber-50 dark:bg-amber-950 border-b border-amber-200 dark:border-amber-800"
+      className={
+        inline
+          ? "w-full rounded-xl border border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-950"
+          : "pointer-events-auto w-full max-w-lg rounded-xl border border-amber-300 bg-amber-50/95 shadow-lg backdrop-blur-sm dark:border-amber-700 dark:bg-amber-950/95"
+      }
     >
-      <div className="mx-auto flex max-w-3xl items-start gap-3 px-4 py-3 sm:items-center">
+      <div className="mx-auto flex items-start gap-3 px-4 py-2.5 sm:items-center">
         {/* Warning icon - decorative, aria-hidden */}
-        <span aria-hidden="true" className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400 sm:mt-0">
+        <span aria-hidden="true" className="mt-1 shrink-0 text-amber-600 dark:text-amber-400 sm:mt-0">
           &#9888;&#xFE0F;
         </span>
 
@@ -100,11 +114,15 @@ export function MachineTranslationBanner() {
           type="button"
           onClick={handleDismiss}
           aria-label={t("dismiss")}
-          className="shrink-0 rounded p-1 text-sm font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2"
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg px-2 text-sm font-medium text-amber-800 hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 dark:text-amber-200 dark:hover:bg-amber-900"
         >
           {t("dismiss")}
         </button>
       </div>
     </div>
   );
+
+  if (inline) return bannerCard;
+
+  return <FloatingOverlay position="top">{bannerCard}</FloatingOverlay>;
 }

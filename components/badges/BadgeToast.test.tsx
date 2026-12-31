@@ -84,13 +84,14 @@ describe("BadgeToast", () => {
 
 describe("BadgeToast - placement and locale", () => {
   it("sits above the bottom tab bar on mobile and animates only with motion allowed", () => {
-    renderWithIntl(
+    const { container } = renderWithIntl(
       <BadgeToast badgeName="Cascade Badge" badgeDescription="x" onDismiss={() => {}} />,
     );
-    expect(screen.getByRole("status").className).toContain(
-      "bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))]",
-    );
-    expect(screen.getByRole("status").className).toContain("md:bottom-4");
+    const overlay = container.querySelector('[data-floating-overlay="bottom"]');
+    expect(overlay).not.toBeNull();
+    expect(overlay!.className).toContain("bottom-[calc(var(--bottom-nav-height)+0.75rem)]");
+    expect(overlay!.className).toContain("md:bottom-4");
+    expect(overlay!.className).toContain("pointer-events-none");
     expect(screen.getByRole("button").className).toContain("motion-safe:animate-toast-in");
   });
 

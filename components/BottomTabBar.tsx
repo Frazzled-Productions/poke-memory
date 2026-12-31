@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useLayoutEffect, useRef } from "react";
 import { useTranslations } from "next-intl";
 import { usePastureMasteryState } from "@/lib/pasture/usePastureMasteryState";
-import { loadSettings, SETTINGS_SAVED_EVENT } from "@/lib/settings/persistence";
+import { useMobileNav } from "@/components/useMobileNav";
 
 // ─── SVG icons ──────────────────────────────────────────────────────────────
 
@@ -148,7 +148,24 @@ const STATIC_TAB_DEFS = [
   { href: "/settings", key: "settings", Icon: SettingsIcon },
 ] as const;
 
-const ICON_PILL = "flex h-7 w-11 items-center justify-center rounded-full";
+const ICON_PILL =
+  "flex h-[28px] w-[44px] max-w-full items-center justify-center rounded-full";
+
+const BAR_CLASS =
+  "fixed inset-x-0 bottom-0 z-30 border-t border-theme-secondary bg-theme-primary [transform:translateZ(0)] md:hidden";
+
+const TAB_ITEM_BASE = [
+  "group",
+  // Safe-area-aware bottom padding so the interactive area extends into the
+  // iOS home-indicator strip with no dead tap zone below the icons.
+  // min-h-[44px] keeps the Apple HIG 44pt minimum above the safe-area inset.
+  "flex w-full min-h-[44px] flex-col items-center justify-center gap-[2px] px-0.5 pt-[8px] text-theme-fg-on-primary",
+  "pb-[max(12px,env(safe-area-inset-bottom,0px))]",
+  // No opacity on inactive tabs: white on the brand red is only 4.81:1, so any
+  // fade drops the label below AA. The pill and the heavier label mark the
+  // active tab instead.
+  "text-[11px] leading-[1.2] transition-colors",
+].join(" ");
 
 // ─── Inner component (requires client hooks) ─────────────────────────────
 
@@ -158,23 +175,44 @@ function BottomTabBarInner() {
   const { showPasture } = usePastureMasteryState();
   // Track mobileNav setting so the bar disappears immediately when the user
   // switches to hamburger mode on the Settings page.
-  //
-  // Initialise to null so the first client render matches the server render
-  // (both produce the "bottom" layout), avoiding a React hydration mismatch
-  // for users whose persisted setting is "hamburger". The real value is applied
-  // in useEffect after mount.
-  const [mobileNav, setMobileNav] = useState<"bottom" | "hamburger" | null>(null);
+  const mobileNav = useMobileNav();
+  const navRef = useRef<HTMLElement>(null);
 
-  useEffect(() => {
-    // Apply the persisted value now that we are safely past hydration.
-    setMobileNav(loadSettings().mobileNav);
-
-    function onSaved() {
-      setMobileNav(loadSettings().mobileNav);
+  // Keep --bottom-nav-height in step with the rendered bar height so content
+  // clearance and floating bottom toasts stay exact across safe-area insets
+  // and text-size changes, and collapse to 0px in hamburger mode.
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (mobileNav === "hamburger") {
+      root.style.setProperty("--bottom-nav-height", "0px");
+      return () => {
+        root.style.removeProperty("--bottom-nav-height");
+      };
     }
-    window.addEventListener(SETTINGS_SAVED_EVENT, onSaved);
-    return () => window.removeEventListener(SETTINGS_SAVED_EVENT, onSaved);
-  }, []);
+
+    const nav = navRef.current;
+    if (!nav) return;
+
+    function syncHeight() {
+      const h = nav?.getBoundingClientRect().height ?? 0;
+      if (h > 0) {
+        root.style.setProperty("--bottom-nav-height", `${Math.ceil(h)}px`);
+      }
+    }
+
+    syncHeight();
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        root.style.removeProperty("--bottom-nav-height");
+      };
+    }
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(nav);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--bottom-nav-height");
+    };
+  }, [mobileNav, showPasture]);
 
   // Hidden in hamburger mode - the NavDrawer handles navigation instead.
   // While mobileNav is null (pre-mount), render the bottom bar to match the
@@ -197,8 +235,9 @@ function BottomTabBarInner() {
 
   return (
     <nav
+      ref={navRef}
       aria-label={t("mobileTabAriaLabel")}
-      className="flex-none border-t border-theme-secondary bg-theme-primary md:hidden"
+      className={BAR_CLASS}
     >
       <ul
         role="list"
@@ -209,24 +248,13 @@ function BottomTabBarInner() {
             pathname === href ||
             (href !== "/" && pathname.startsWith(href + "/"));
           return (
-            <li key={href} className="flex-1">
+            <li key={href} className="min-w-0 flex-1">
               <Link
                 href={href}
                 prefetch={false}
                 aria-current={isActive ? "page" : undefined}
                 className={[
-                  "group",
-                  // pt-2 top padding + safe-area-aware bottom padding so the
-                  // interactive area extends into the iOS home-indicator strip - 
-                  // no dead tap zone below the visible icons.
-                  // min-h-[44px] ensures the Apple HIG 44pt minimum above the
-                  // safe-area inset (the inset itself is additional space).
-                  "flex flex-col items-center gap-0.5 px-0.5 pt-2 min-h-[44px] text-theme-fg-on-primary",
-                  "pb-[max(12px,env(safe-area-inset-bottom))]",
-                  // No opacity on inactive tabs: white on the brand red is only
-                  // 4.81:1, so any fade drops the label below AA. The pill and
-                  // the heavier label mark the active tab instead.
-                  "text-[11px] transition-colors",
+                  TAB_ITEM_BASE,
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-fg-on-primary)] focus-visible:ring-inset",
                   isActive ? "font-bold" : "font-medium",
                 ].join(" ")}
@@ -238,7 +266,7 @@ function BottomTabBarInner() {
                 >
                   <Icon />
                 </span>
-                <span>{label}</span>
+                <span className="max-w-full truncate">{label}</span>
               </Link>
             </li>
           );
@@ -262,21 +290,21 @@ export function BottomTabBarFallback() {
   return (
     <div
       aria-hidden="true"
-      className="flex-none border-t border-theme-secondary bg-theme-primary md:hidden"
+      className={BAR_CLASS}
     >
       <ul
         role="list"
         className="mx-auto flex max-w-5xl items-stretch justify-around"
       >
         {STATIC_TAB_DEFS.map(({ href, key, Icon }) => (
-          <li key={href} className="flex-1">
+          <li key={href} className="min-w-0 flex-1">
             <span
-              className="flex flex-col items-center gap-0.5 px-0.5 pt-2 min-h-[44px] pb-[max(12px,env(safe-area-inset-bottom))] text-[11px] font-medium text-theme-fg-on-primary"
+              className={`${TAB_ITEM_BASE} font-medium`}
             >
               <span className={ICON_PILL}>
                 <Icon />
               </span>
-              <span>{t(key)}</span>
+              <span className="max-w-full truncate">{t(key)}</span>
             </span>
           </li>
         ))}

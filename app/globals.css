@@ -11,6 +11,7 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
+  overflow-x: clip;
 }
 
 :root {
@@ -26,6 +27,12 @@ html {
   --theme-secondary: #FF9DA6;
   --theme-accent: #C2162A;
   --theme-fg-on-primary: #FFFFFF;
+
+  /* Mobile BottomTabBar height including iOS home-indicator safe area.
+     BottomTabBar keeps this synced via ResizeObserver (and sets it to 0px
+     when mobileNav === "hamburger") so content padding and floating bottom
+     toasts always clear the bar cleanly without layout shift. */
+  --bottom-nav-height: calc(56px + max(12px, env(safe-area-inset-bottom, 0px)));
 
   /* Light-mode baseline. Surfaces carry a faint mascot wash so a chosen
      mascot is visible everywhere (not just on the nav). */
@@ -211,6 +218,23 @@ body {
   overscroll-behavior: contain;
 }
 
+
+/* AX5 / large-text Practice safety net: when root font-size >= 22px, allow
+   Practice to scroll vertically inside ScrollRegion and let the card region
+   render at its full natural height so sprites and SpritePicker tiles never
+   clip or vanish. */
+[data-scroll-region][data-ax5-scroll="true"] {
+  overflow-y: auto;
+}
+[data-scroll-region][data-ax5-scroll="true"] [data-page-content] {
+  min-height: auto;
+  flex: 1 0 auto;
+}
+[data-scroll-region][data-ax5-scroll="true"] [data-card-region] {
+  flex: 0 0 auto;
+  overflow: visible;
+  min-height: auto;
+}
 
 /* Reduce Motion safety net. Components opt into motion with `motion-safe:`,
    but any animation or transition that slips through (third-party CSS,

@@ -38,9 +38,10 @@ import { LanguageSwitcher } from "@/components/i18n/LanguageSwitcher";
 // Constants
 // ---------------------------------------------------------------------------
 
-/** Height of the bar in CSS - kept as a named constant so the skeleton and
- *  the populated bar share the same fixed height, preventing layout shift. */
-const BAR_HEIGHT_CLASS = "h-9";
+/** Minimum height of the bar in CSS - kept as a named constant so the skeleton
+ *  and the populated bar reserve the same initial height while allowing chips
+ *  to wrap cleanly under AX5 large-text scaling. */
+const BAR_HEIGHT_CLASS = "min-h-9";
 
 // ---------------------------------------------------------------------------
 // Component
@@ -70,7 +71,7 @@ export function ProfileStatusBar() {
     return (
       <div
         aria-hidden="true"
-        className={`${BAR_HEIGHT_CLASS} w-full bg-background ${isPracticePage ? "hidden md:block" : ""}`}
+        className={`${BAR_HEIGHT_CLASS} min-h-[44px] w-full bg-background ${isPracticePage ? "hidden md:block" : ""}`}
       />
     );
   }
@@ -88,7 +89,7 @@ export function ProfileStatusBar() {
       className={`w-full bg-background ${isPracticePage ? "hidden md:block" : ""}`}
     >
       <div
-        className={`mx-auto flex ${BAR_HEIGHT_CLASS} max-w-5xl items-center justify-center gap-3 px-4`}
+        className={`mx-auto flex ${BAR_HEIGHT_CLASS} min-h-[44px] max-w-5xl flex-wrap items-center justify-center gap-x-2 gap-y-0 px-4`}
       >
         {/*
           Single-language users (languagesEnabled === false): original order,

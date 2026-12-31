@@ -145,7 +145,7 @@ export function TrainerCard({
       </p>
       {partner === null && (
         <p className={`mt-1 ${mutedTextXs}`}>
-          <Link href="/pokedex" className={inlineLink}>
+          <Link href="/pokedex" className={`${inlineLink} inline-flex min-h-[44px] items-center sm:min-h-0`}>
             {tFavourite("chooseFavourite")}
           </Link>{" "}
           {tFavourite("chooseFavouriteBody")}

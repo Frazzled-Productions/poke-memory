@@ -1,4 +1,32 @@
 {
+  "competitive": {
+    "title": "対戦練習",
+    "traps": "複合タイプの落とし穴",
+    "abilities": "相性を変える特性",
+    "speed": "Lv.50 の素早さ",
+    "next": "次のカード",
+    "faster": "Lv.50 で先に動くのは？ 両者とも素早さの個体値31、努力値252、上昇性格で他の補正なし。",
+    "values": "素早さの種族値 → 最高値 · {a} {left} → {x} · {b} {right} → {y}",
+    "damage": "{name}（{types}）· {skill}。{move}技のダメージは何倍？",
+    "chart": "タイプ相性のみ",
+    "immune": "相性は{chart}。{skill}で{move}技を無効化 → {result}。",
+    "half": "相性は{chart}。{skill}で{move}技のダメージを半減 → {result}。",
+    "guard": "相性は{chart}。{skill}で{move}など効果抜群以外の技を無効化 → {result}。",
+    "right": "正解！",
+    "wrong": "答え",
+    "levitate": "ふゆう",
+    "flash": "もらいび",
+    "volt": "ちくでん",
+    "water": "ちょすい",
+    "earth": "どしょく",
+    "heat": "たいねつ",
+    "sap": "そうしょく",
+    "rod": "ひらいしん",
+    "storm": "よびみず",
+    "dry": "かんそうはだ",
+    "fat": "あついしぼう",
+    "wonder": "ふしぎなまもり"
+  },
   "nav": {
     "brand": "ポケメモリー",
     "practice": "練習",
@@ -265,7 +293,7 @@
     "offline": {
       "downloadHeading": "ダウンロード",
       "downloadTitle": "オフライン用にダウンロード",
-      "downloadDescription": "すべてのスプライトと鳴き声をキャッシュしてオフラインで練習できるようにします。Wi-Fi での使用を推奨します。約166MB。",
+      "downloadDescription": "すべてのスプライトと鳴き声をダウンロードして、オフラインでも練習できるようにします。Wi-Fi での使用を推奨します。約166MB。",
       "storageUsage": "{totalGb} のうち {usedGb} 使用中。",
       "downloadedOn": "{date} にダウンロード済み。",
       "downloadButton": "ダウンロード",
@@ -626,7 +654,7 @@
       "formCategoryMega": "メガ進化",
       "formCategoryGmax": "キョダイマックス",
       "formCategoryPrimal": "ゲンシカイキ",
-      "noAlternateForms": "現在のシードに異なるフォルムはありません。",
+      "noAlternateForms": "利用できる異なるフォルムはありません。",
       "matchCount": "{total} 匹中 {match} 匹が一致",
       "hiddenCardsPaused": "非表示のカードは一時停止されています。スコープを削除してもレビュー期限切れのカードが溢れることはありません。",
       "presetFavourites": "お気に入り",
@@ -672,7 +700,7 @@
     },
     "masteryBlockersNudge": {
       "title": "ヒント：習得のギャップを素早く縮める",
-      "body": "「習得間近」スコープフィルターを使って、片方向が完了済みの種類の遅れている方向だけを練習しましょう。"
+      "body": "「習得間近」のスコープフィルターを使うと、あと少しで習得できるポケモンの未完了の側だけを練習できます。"
     }
   },
   "review": {
@@ -762,7 +790,7 @@
     "sortAlphabetical": "名前順",
     "sortClosestToMastery": "習得に近い順",
     "sortClosestToMasteryInfoAriaLabel": "「習得に近い順」について",
-    "sortClosestToMasteryInfoPanel": "習得に最も近いポケモンを上位に表示します。習得済み、次に学習中（復習回数と間隔順）、最後に未開始の順です。スーパーユーザーモードで全て習得済みを装うが有効の場合、全国図鑑番号順になります。",
+    "sortClosestToMasteryInfoPanel": "習得に最も近いポケモンを上位に表示します。習得済み、次に学習中（復習回数と間隔順）、最後に未開始の順です。",
     "masteryAll": "すべて",
     "masteryNew": "未学習",
     "masteryLearning": "学習中",
@@ -984,7 +1012,7 @@
     },
     "gameBreakdown": {
       "heading": "ゲーム別",
-      "noData": "ゲームデータがありません。Pokémon データを再シードしてください。",
+      "noData": "現在、ゲームデータはありません。",
       "listAriaLabel": "世代別の習得状況",
       "speciesMastered": "{mastered}/{total} 種族習得済み",
       "gameListAriaLabel": "{name} のゲーム一覧",

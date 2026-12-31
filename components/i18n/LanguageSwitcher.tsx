@@ -214,10 +214,12 @@ export function LanguageSwitcher() {
         aria-expanded={open}
         aria-label={t("pillAriaLabel", { language: LOCALE_ENDONYMS[locale] })}
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1 rounded-full border border-zinc-300 px-2.5 py-0.5 text-xs font-medium text-foreground transition-colors [@media(hover:hover)]:hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-1 dark:border-zinc-600 dark:[@media(hover:hover)]:hover:bg-zinc-800"
+        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-1"
       >
-        <span lang={locale}>{LOCALE_ENDONYMS[locale]}</span>
-        <ChevronDownIcon />
+        <span className="inline-flex items-center gap-1 rounded-full border border-zinc-300 px-2.5 py-0.5 text-xs font-medium text-foreground transition-colors [@media(hover:hover)]:hover:bg-zinc-100 dark:border-zinc-600 dark:[@media(hover:hover)]:hover:bg-zinc-800">
+          <span lang={locale}>{LOCALE_ENDONYMS[locale]}</span>
+          <ChevronDownIcon />
+        </span>
       </button>
 
       {/* Anchored dropdown directly below the pill (not a detached bottom

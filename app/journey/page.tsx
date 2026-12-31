@@ -253,14 +253,14 @@ function MasteryRings({ stats }: { stats: MasterySnapshot }) {
       </SectionHeading>
 
       <div
-        className="grid grid-cols-3 gap-3"
+        className="grid grid-cols-[repeat(auto-fit,minmax(min(6.5rem,100%),1fr))] gap-3"
         role="img"
         aria-label={`${t("masteryDistribution")}: ${mastered} ${t("masteryMastered")}, ${learning} ${t("masteryLearning")}, ${locked} ${t("masteryLocked")}`}
       >
         {rings.map(({ key, label, count, rawCount, pct: ringPct, colour, dotClass }) => (
           <div
             key={key}
-            className="flex flex-col items-center gap-2 rounded-xl border border-zinc-200 bg-background px-3 py-4 dark:border-zinc-800"
+            className="flex min-w-0 flex-col items-center gap-2 rounded-xl border border-zinc-200 bg-background px-3 py-4 dark:border-zinc-800"
             aria-hidden="true"
           >
             <RadialRing
@@ -365,10 +365,10 @@ function GenerationBreakdown({ stats }: { stats: MasterySnapshot }) {
                 <Link
                   href={`/pokedex?gen=${gen.gen}`}
                   aria-label={tCommon("viewInPokedex", { name: gen.name })}
-                  className="grid grid-cols-[1fr_auto] items-center gap-3 px-4 py-2.5 hover:bg-zinc-50 focus:bg-zinc-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 dark:hover:bg-zinc-900 dark:focus:bg-zinc-900"
+                  className="flex min-h-[44px] flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-4 py-2.5 hover:bg-zinc-50 focus:bg-zinc-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 dark:hover:bg-zinc-900 dark:focus:bg-zinc-900"
                 >
-                  <span className="text-foreground">{gen.name}</span>
-                  <span className="flex items-center justify-end gap-3">
+                  <span className="min-w-0 text-foreground">{gen.name}</span>
+                  <span className="flex max-w-full items-center justify-end gap-3">
                     <MeterBar
                       value={gen.mastered}
                       max={gen.total}
@@ -376,7 +376,7 @@ function GenerationBreakdown({ stats }: { stats: MasterySnapshot }) {
                       label={`${gen.name}: ${gen.mastered} of ${gen.total} mastered (${masteredPct}%)`}
                       trackClass="dark:bg-zinc-800"
                       transitionClass=""
-                      className="w-20"
+                      className="w-20 max-w-full shrink-0"
                     />
                     <span className="min-w-[64px] text-right tabular-nums text-zinc-500 dark:text-zinc-400">
                       {gen.mastered} / {gen.total}

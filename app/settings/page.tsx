@@ -943,8 +943,8 @@ export default function SettingsPage() {
                 id="feedback-row"
                 className={`${cardPanelPadded} mb-3`}
               >
-                <div className="flex min-h-[44px] items-center justify-between gap-4">
-                  <div>
+                <div className="flex min-h-[44px] flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium text-foreground">
                       {t("settings.feedback.rowLabel")}
                     </p>
@@ -955,7 +955,7 @@ export default function SettingsPage() {
                   <button
                     type="button"
                     onClick={() => setFeedbackOpen(true)}
-                    className="min-h-[44px] shrink-0 rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold text-foreground transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                    className="min-h-[44px] max-w-full shrink-0 rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold text-foreground transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:border-zinc-700 dark:hover:bg-zinc-800"
                   >
                     {t("settings.feedback.rowLabel")}
                   </button>

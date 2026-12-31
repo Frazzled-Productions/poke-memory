@@ -115,12 +115,12 @@ export default function PokedexFilterBar({
         >
           {t("sortBy")}
         </label>
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <select
             id="pokedex-sort"
             value={sort}
             onChange={(e) => onSortChange(e.target.value as PokedexSortOrder)}
-            className="rounded-lg border border-zinc-300 bg-surface px-3 py-2 text-base text-surface-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg sm:w-auto sm:text-sm dark:border-zinc-700"
+            className="min-w-0 w-full max-w-full flex-1 rounded-lg border border-zinc-300 bg-surface px-3 py-2 text-base text-surface-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-surface-fg sm:w-auto sm:flex-none sm:text-sm dark:border-zinc-700"
           >
             {SORT_OPTIONS.map(({ value, label }) => (
               <option key={value} value={value}>
