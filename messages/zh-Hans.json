@@ -354,6 +354,7 @@
       "exportLabel": "导出进度",
       "exportDescription": "将所有卡片进度和设置下载为 JSON 备份文件。",
       "exportButton": "导出",
+      "exportFailed": "无法读取你保存的进度，因此未下载任何内容。请重新加载页面后重试。",
       "downloadReviewHistory": "下载复习记录",
       "downloadReviewHistoryDescription": "将完整的复习记录下载为 CSV 文件（日期、宝可梦、卡片类型、评分）。适合个人分析，满足 GDPR 数据可携性要求。",
       "downloadCsv": "下载 CSV",

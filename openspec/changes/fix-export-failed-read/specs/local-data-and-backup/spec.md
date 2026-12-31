@@ -1,0 +1,56 @@
+## MODIFIED Requirements
+
+### Requirement: The JSON backup holds cards, limits and settings only (baseline)
+
+`exportProgress` SHALL download `poke-memory-backup-<date>.json` with `version` 1, `exportedAt`, `cards`,
+`limits` and `settings`, for guests and signed-in users, from local data with no network call, and SHALL
+return `{ ok: true }`. It SHALL use an empty card list and default limits only when `readSessionForExport`
+confirms no session is stored. The grade log, streak, daily summary and sync state are not in the file.
+
+#### Scenario: Offline export
+
+- **WHEN** a guest with no network presses Export
+- **THEN** the file downloads from local data and contains their saved cards
+
+#### Scenario: No saved session
+
+- **WHEN** neither IndexedDB nor localStorage holds a stored session
+- **THEN** `exportProgress` returns `{ ok: true }` and downloads a file with an empty `cards` array and default limits
+
+Source: `lib/backup/io.ts` (`buildBackupPayload`, `exportProgress`), `lib/backup/schema.ts`, `lib/backup/io.test.ts`, `lib/backup/export.invariant.test.ts`.
+
+## ADDED Requirements
+
+### Requirement: Backup export fails closed when saved progress cannot be read safely
+
+`readSessionForExport` SHALL retry a transient IndexedDB read failure once without changing IndexedDB
+availability flags on the open page. Whenever stored progress cannot be read safely or stores have
+diverged, `exportProgress` SHALL download nothing and return `{ ok: false, reason: "read-failed" }`,
+and Settings SHALL show `settings.backup.exportFailed` as an inline `role="alert"` in the active locale.
+
+#### Scenario: Single transient IndexedDB read failure
+
+- **WHEN** two reviewed cards are saved in IndexedDB and the first read attempt fails while the retry succeeds
+- **THEN** `exportProgress` returns `{ ok: true }` and downloads a backup containing both saved cards
+
+#### Scenario: Persistent IndexedDB read failure
+
+- **WHEN** both IndexedDB read attempts fail while the user clicks Export in Settings
+- **THEN** `exportProgress` downloads nothing and returns `{ ok: false, reason: "read-failed" }`, IndexedDB remains enabled on the page, and Settings renders `settings.backup.exportFailed` in a `role="alert"` element
+
+#### Scenario: Earlier IndexedDB failure on the page
+
+- **WHEN** an earlier failure turned IndexedDB off for the session on this page and the user clicks Export
+- **THEN** if IndexedDB is readable and localStorage is empty or only holds an unreviewed stand-in session, the IndexedDB cards are exported; if localStorage covers every reviewed card in IndexedDB, the newer localStorage copy is exported; if both stores hold independent reviewed progress that neither covers, nothing downloads and Settings shows `settings.backup.exportFailed`
+
+#### Scenario: Non-English locale export failure
+
+- **WHEN** a user in `ja`, `zh-Hans`, or `zh-Hant` clicks Export and `exportProgress` returns `{ ok: false, reason: "read-failed" }`
+- **THEN** Settings renders the locale's translated `settings.backup.exportFailed` message in a `role="alert"` element, and a subsequent successful Export clears the alert
+
+#### Scenario: Seeded read-state combinations
+
+- **WHEN** 250 deterministic seeded combinations vary IndexedDB status, IndexedDB presence, earlier-failure fallback state, and localStorage state in `resolveSessionForExport`
+- **THEN** every outcome matches the independent oracle and no reviewed card from a readable store is ever silently dropped
+
+Source: `lib/review/persistence.ts` (`resolveSessionForExport`, `readSessionForExport`), `lib/backup/io.ts` (`exportProgress`), `app/settings/page.tsx` (`handleExport`), `messages/{en,ja,zh-Hans,zh-Hant,xx-pseudo}.json`, `lib/backup/export.invariant.test.ts`, `app/settings/page.test.tsx`.

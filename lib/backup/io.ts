@@ -1,4 +1,9 @@
-import { loadSession, migrateReviewCard, type SaveResult } from "@/lib/review/persistence";
+import {
+  migrateReviewCard,
+  readSessionForExport,
+  type SavedSession,
+  type SaveResult,
+} from "@/lib/review/persistence";
 import { loadSettings } from "@/lib/settings/persistence";
 import { saveSessionAndSettings, settingsFromBackup } from "@/lib/sync/replaceLocal";
 import type { SeedPokemon } from "@/lib/pokemon/seed";
@@ -7,7 +12,7 @@ import { getSeedIfLoaded } from "@/lib/pokemon/seed-async";
 import { DEFAULT_LIMITS } from "@/lib/review/session";
 import type { ReviewableCard, DailyLimits } from "@/lib/review/session";
 import type { UserSettings } from "@/lib/settings/persistence";
-import { BACKUP_VERSION, isBackupFile } from "./schema";
+import { BACKUP_VERSION, isBackupFile, type BackupFile } from "./schema";
 import { isoDate } from "@/lib/utils/format-date";
 
 // Lazy valid-id set - memoised only once the seed has loaded.
@@ -33,32 +38,49 @@ export type ValidatedBackup = {
   settings: UserSettings;
 };
 
-export async function exportProgress(): Promise<void> {
-  if (typeof window === "undefined") return;
+export type ExportResult = { ok: true } | { ok: false; reason: "read-failed" };
 
-  const session = (await loadSession()) ?? { cards: [], limits: DEFAULT_LIMITS };
-  const settings = loadSettings();
-
-  const now = new Date();
-  const backup = {
-    version: BACKUP_VERSION,
-    exportedAt: now.toISOString(),
-    cards: session.cards,
-    limits: session.limits,
-    settings,
+/** Builds the serialisable backup payload and filename from a read session and settings. */
+export function buildBackupPayload(
+  session: SavedSession | null,
+  settings: UserSettings,
+  now: Date = new Date(),
+): { backup: BackupFile; filename: string } {
+  const effective = session ?? { cards: [], limits: DEFAULT_LIMITS };
+  return {
+    backup: {
+      version: BACKUP_VERSION,
+      exportedAt: now.toISOString(),
+      cards: effective.cards,
+      limits: effective.limits,
+      settings,
+    },
+    filename: `poke-memory-backup-${isoDate(now)}.json`,
   };
+}
+
+export async function exportProgress(): Promise<ExportResult> {
+  if (typeof window === "undefined") return { ok: true };
+
+  const read = await readSessionForExport();
+  if (!read.ok) {
+    return { ok: false, reason: "read-failed" };
+  }
+
+  const settings = loadSettings();
+  const { backup, filename } = buildBackupPayload(read.session, settings, new Date());
 
   const json = JSON.stringify(backup, null, 2);
   const blob = new Blob([json], { type: "application/json" });
   const url = URL.createObjectURL(blob);
-  const date = isoDate(now);
 
   const a = document.createElement("a");
   a.href = url;
-  a.download = `poke-memory-backup-${date}.json`;
+  a.download = filename;
   a.click();
   // Defer revocation so the download has time to start before the URL is freed.
   setTimeout(() => URL.revokeObjectURL(url), 0);
+  return { ok: true };
 }
 
 export async function validateBackup(

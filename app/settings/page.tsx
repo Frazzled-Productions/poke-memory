@@ -463,6 +463,7 @@ export default function SettingsPage() {
   // Re-enable dialog: set when toggling a card type from disabled to enabled.
   // Holds the settings key being re-enabled so the dialog knows what to label.
   const [reenableKey, setReenableKey] = useState<keyof UserSettings | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [toggleError, setToggleError] = useState<string | null>(null);
   const [toggleErrorKey, setToggleErrorKey] = useState<keyof UserSettings | null>(null);
@@ -743,6 +744,14 @@ export default function SettingsPage() {
     }
     updateFavourite(null);
     await signOut();
+  }
+
+  async function handleExport() {
+    setExportError(null);
+    const result = await exportProgress();
+    if (!result.ok) {
+      setExportError(t("settings.backup.exportFailed"));
+    }
   }
 
   async function handleImport(e: React.ChangeEvent<HTMLInputElement>) {
@@ -1988,11 +1997,16 @@ export default function SettingsPage() {
                     <p className={`mt-1 ${mutedTextXs}`}>{t("settings.backup.exportDescription")}</p>
                     <button
                       type="button"
-                      onClick={() => void exportProgress()}
+                      onClick={() => void handleExport()}
                       className="mt-3 min-h-[44px] rounded-lg border border-zinc-300 bg-background px-5 py-2 text-sm font-semibold text-foreground transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:border-zinc-700"
                     >
                       {t("settings.backup.exportButton")}
                     </button>
+                    {exportError !== null && (
+                      <p role="alert" className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">
+                        {exportError}
+                      </p>
+                    )}
                   </div>
 
                   {/* Review history CSV export - authenticated users only (#918) */}
