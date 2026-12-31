@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   isMastered,
+  hasBeenSeen,
   classifyCard,
   computeStats,
   generationOf,
@@ -12,7 +13,10 @@ import {
   STRUGGLING_MIN_REPS,
   STRUGGLING_DIFFICULTY_CUTOFF,
 } from "./derive";
-import type { ReviewState } from "@/lib/srs/scheduler";
+import { initialReviewState, nextReview, type Grade, type ReviewState } from "@/lib/srs/scheduler";
+import { computeSpeciesLegStatuses } from "@/lib/stats/legStatus";
+import { nextArrivals } from "@/lib/pasture/nextArrivals";
+import { createRng } from "@/lib/testing/property";
 import type { NameReviewCard, ReverseReviewCard, ReviewableCard } from "@/lib/review/session";
 import { REVERSE_ID_OFFSET } from "@/lib/pokemon/seed";
 
@@ -269,6 +273,73 @@ describe("classifyCard", () => {
 
   it("classifies card with stability at threshold as mastered", () => {
     expect(classifyCard(card(1, { lastReview: TODAY, stability: MASTERY_STABILITY_DAYS }))).toBe("mastered");
+  });
+
+  it("classifies a newly-graded card in its first learning step (firstSeen set, lastReview null) as learning (#2344)", () => {
+    const now = new Date(`${TODAY}T12:00:00Z`);
+    const firstStep = nextReview(initialReviewState(now), 4, now);
+    expect(firstStep.firstSeen).toBe(TODAY);
+    expect(firstStep.lastReview).toBeNull();
+    expect(firstStep.reps).toBe(0);
+    expect(firstStep.learningStep).toBe(0);
+
+    expect(classifyCard(card(1, firstStep))).toBe("learning");
+  });
+
+  it("satisfies classification, leg-status, scheduler, and Next-arrivals invariants across 1,000 seeded states (#2344)", () => {
+    const rng = createRng(2344_2026);
+    const GRADES: readonly Grade[] = [1, 2, 4, 5];
+    const baseMs = Date.parse(`${TODAY}T12:00:00Z`);
+
+    // Part 1: 500 seeded real FSRS grade sequences - once any grade lands,
+    // the card must never read as locked, and Pasture Next arrivals never
+    // lists a locked species.
+    for (let i = 0; i < 500; i++) {
+      let currentMs = baseMs;
+      let s = initialReviewState(new Date(currentMs));
+      expect(hasBeenSeen(s)).toBe(false);
+      expect(classifyCard(card(1, s))).toBe("locked");
+
+      const steps = 1 + rng.int(0, 5);
+      for (let step = 0; step < steps; step++) {
+        const grade = rng.pick(GRADES);
+        s = nextReview(s, grade, new Date(currentMs));
+        currentMs += (1 + rng.int(0, 14)) * 24 * 60 * 60 * 1000;
+
+        const nameCard = card(1, s);
+        const cls = classifyCard(nameCard);
+        expect(hasBeenSeen(s)).toBe(true);
+        expect(cls).not.toBe("locked");
+        expect(cls).toBe(isMastered(s) ? "mastered" : "learning");
+
+        const leg = computeSpeciesLegStatuses([nameCard]).get(1)!;
+        expect(leg.name).toBe(cls);
+
+        const arrivals = nextArrivals([nameCard]);
+        for (const arrival of arrivals) {
+          expect(classifyCard(nameCard)).toBe("learning");
+          expect(arrival.id).toBe(1);
+        }
+      }
+    }
+
+    // Part 2: 500 arbitrary state tuples covering all combinations of
+    // firstSeen, lastReview, learningStep, and stability.
+    for (let i = 0; i < 500; i++) {
+      const firstSeen = rng.bool() ? TODAY : null;
+      const lastReview = rng.bool() ? TODAY : null;
+      const learningStep = rng.bool() ? rng.int(0, 2) : null;
+      const stability = rng.pick([0, 0.4, 5, 20.99, MASTERY_STABILITY_DAYS, 45]);
+      const s = state({ firstSeen, lastReview, learningStep, stability });
+      const nameCard = card(7, s);
+
+      const seen = firstSeen !== null || lastReview !== null;
+      expect(hasBeenSeen(s)).toBe(seen);
+
+      const expected = !seen ? "locked" : stability >= MASTERY_STABILITY_DAYS ? "mastered" : "learning";
+      expect(classifyCard(nameCard)).toBe(expected);
+      expect(computeSpeciesLegStatuses([nameCard]).get(7)!.name).toBe(expected);
+    }
   });
 });
 

@@ -77,12 +77,26 @@ export function isMastered(state: ReviewState): boolean {
 }
 
 /**
- * Locked: card has never been graded (lastReview === null).
- * Learning: graded at least once, but not yet mastered.
- * Mastered: stability >= MASTERY_STABILITY_DAYS.
+ * Returns true once a card has been graded at least once - either in its first
+ * learning step (`firstSeen !== null`, while `lastReview` is still null) or
+ * after graduation/lapse (`lastReview !== null`).
+ *
+ * Checking both keeps newly-started learning-step species unlocked (#2344)
+ * while preserving backwards compatibility with legacy records and fixtures
+ * that only populate `lastReview`.
+ */
+export function hasBeenSeen(state: ReviewState): boolean {
+  return state.firstSeen !== null || state.lastReview !== null;
+}
+
+/**
+ * Locked: card has never been graded (firstSeen === null && lastReview === null).
+ * Learning: graded at least once (including during its first learning step),
+ *   but not yet mastered.
+ * Mastered: seen and stability >= MASTERY_STABILITY_DAYS.
  */
 export function classifyCard(card: ReviewableCard): CardClass {
-  if (card.state.lastReview === null) return "locked";
+  if (!hasBeenSeen(card.state)) return "locked";
   if (isMastered(card.state)) return "mastered";
   return "learning";
 }

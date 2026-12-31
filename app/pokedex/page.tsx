@@ -70,8 +70,9 @@ export default function PokedexPage() {
     if (cards !== null) {
       for (const card of cards) {
         if (card.cardType !== "name") continue;
-        cardClassById.set(card.id, classifyCard(card));
-        if (card.state.lastReview !== null) {
+        const cardClass = classifyCard(card);
+        cardClassById.set(card.id, cardClass);
+        if (cardClass !== "locked") {
           introducedCount += 1;
           masteryProgressById.set(card.id, {
             reps: card.state.reps,
