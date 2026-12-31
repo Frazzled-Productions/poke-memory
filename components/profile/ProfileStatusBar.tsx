@@ -71,7 +71,7 @@ export function ProfileStatusBar() {
     return (
       <div
         aria-hidden="true"
-        className={`${BAR_HEIGHT_CLASS} w-full bg-background ${isPracticePage ? "hidden md:block" : ""}`}
+        className={`${BAR_HEIGHT_CLASS} min-h-[44px] w-full bg-background ${isPracticePage ? "hidden md:block" : ""}`}
       />
     );
   }
@@ -89,7 +89,7 @@ export function ProfileStatusBar() {
       className={`w-full bg-background ${isPracticePage ? "hidden md:block" : ""}`}
     >
       <div
-        className={`mx-auto flex ${BAR_HEIGHT_CLASS} max-w-5xl flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 py-1`}
+        className={`mx-auto flex ${BAR_HEIGHT_CLASS} min-h-[44px] max-w-5xl flex-wrap items-center justify-center gap-x-2 gap-y-0 px-4`}
       >
         {/*
           Single-language users (languagesEnabled === false): original order,

@@ -18,7 +18,7 @@ export const FLASHCARD_SHELL =
  *  never clips the card shell and AX5 dynamic type (32px root font) does not
  *  double the sprite height off screen. */
 export const PROMPT_SPRITE_CLASS =
-  "aspect-square h-[min(8.5rem,21dvh)] w-[min(8.5rem,21dvh)] max-h-[144px] max-w-[144px] object-contain md:h-48 md:w-48 md:max-h-[192px] md:max-w-[192px] md:[@media(min-height:820px)]:h-80 md:[@media(min-height:820px)]:w-80 md:[@media(min-height:820px)]:max-h-[320px] md:[@media(min-height:820px)]:max-w-[320px]";
+  "aspect-square min-h-[96px] min-w-[96px] h-[min(8.5rem,21dvh)] w-[min(8.5rem,21dvh)] max-h-[144px] max-w-[144px] object-contain md:h-48 md:w-48 md:max-h-[192px] md:max-w-[192px] md:[@media(min-height:820px)]:h-80 md:[@media(min-height:820px)]:w-80 md:[@media(min-height:820px)]:max-h-[320px] md:[@media(min-height:820px)]:max-w-[320px]";
 
 /** In-card fact label, on the surface text pair. */
 export const CARD_FACT_LABEL =
@@ -298,7 +298,7 @@ export function ReviewCardLayout({
   // Outer gap differs between flip and reverse variants.
   // md: (not sm:) so landscape phones (640-767 px wide, ~375 px tall) keep the
   // compact mobile spacing; the body is still a fixed-height shell there.
-  const outerGap = variant === "reverse" ? "gap-2 md:gap-4" : "gap-2 md:gap-8";
+  const outerGap = variant === "reverse" ? "gap-[8px] md:gap-4" : "gap-[8px] md:gap-8";
 
   // Allow vertical scrolling inside the card region if a card exceeds the
   // available height (e.g. AX5 32px root font or long flavour text) while

@@ -58,7 +58,7 @@ export function PokemonCard({ spriteUrl, name, revealed, fact, direction = "name
         ~9rem worst case) in the unrevealed state too, so the card's bounding
         box is the same height either way (#1104).
       */}
-      <div className="min-h-[5.25rem] sm:min-h-[7rem] flex w-full flex-col items-center justify-center" aria-live="polite">
+      <div className="min-h-[min(5.25rem,88px)] sm:min-h-[min(7rem,112px)] flex w-full flex-col items-center justify-center" aria-live="polite">
         {revealed ? (
           <div className="flex w-full flex-col items-center motion-safe:animate-card-rise">
             <div className="flex max-w-full items-center gap-2">

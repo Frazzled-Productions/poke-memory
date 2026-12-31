@@ -176,7 +176,7 @@ export function EvolutionCardLayout({
         the sprite drifting upward when Reveal grows the answer area (#1104).
       */}
       <div
-        className="min-h-[5.25rem] sm:min-h-[7rem] flex w-full flex-col items-center justify-center"
+        className="min-h-[min(5.25rem,88px)] sm:min-h-[min(7rem,112px)] flex w-full flex-col items-center justify-center"
         aria-live="polite"
         aria-atomic="true"
       >

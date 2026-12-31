@@ -183,8 +183,8 @@ export function StreakBadge() {
   if (streak === null) {
     return (
       <div aria-hidden="true">
-        <div className="mb-1 h-6 md:hidden" />
-        <div className="mb-2 h-4 sm:mb-4" />
+        <div className="min-h-[44px] md:hidden" />
+        <div className="mb-1 h-4 sm:mb-4" />
       </div>
     );
   }
@@ -198,7 +198,7 @@ export function StreakBadge() {
       <div
         role="group"
         aria-label={tProfile("barAriaLabel")}
-        className="mb-1 flex min-h-6 flex-wrap items-center justify-center gap-x-2 gap-y-1 md:hidden"
+        className="flex min-h-[44px] flex-wrap items-center justify-center gap-x-2 gap-y-0 md:hidden"
       >
         {/*
           Single-language users (languagesEnabled === false): original order
@@ -244,7 +244,7 @@ export function StreakBadge() {
           </>
         )}
       </div>
-      <div className="mb-2 min-h-[1rem] sm:mb-4">
+      <div className="mb-1 min-h-[1rem] sm:mb-4">
         {daysToNextMilestone !== null && (
           <p className={`text-center ${mutedTextXs}`}>
             {tChip("milestoneLabel", { count: daysToNextMilestone })}

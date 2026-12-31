@@ -219,6 +219,23 @@ body {
 }
 
 
+/* AX5 / large-text Practice safety net: when root font-size >= 22px, allow
+   Practice to scroll vertically inside ScrollRegion and let the card region
+   render at its full natural height so sprites and SpritePicker tiles never
+   clip or vanish. */
+[data-scroll-region][data-ax5-scroll="true"] {
+  overflow-y: auto;
+}
+[data-scroll-region][data-ax5-scroll="true"] [data-page-content] {
+  min-height: auto;
+  flex: 1 0 auto;
+}
+[data-scroll-region][data-ax5-scroll="true"] [data-card-region] {
+  flex: 0 0 auto;
+  overflow: visible;
+  min-height: auto;
+}
+
 /* Reduce Motion safety net. Components opt into motion with `motion-safe:`,
    but any animation or transition that slips through (third-party CSS,
    keyframes in CSS modules) is cut to an instant change here. */

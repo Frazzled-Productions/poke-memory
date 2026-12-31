@@ -140,7 +140,7 @@ export function AccuracySparkline({ points, rolling7d, rolling30d, rolling365d, 
               aria-selected={activeWindow === val}
               tabIndex={activeWindow === val ? 0 : -1}
               className={
-                "inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 sm:min-h-[32px] sm:min-w-[36px] " +
+                "inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 " +
                 (activeWindow === val
                   ? "bg-background text-foreground shadow-sm dark:bg-zinc-700"
                   : "text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200")

@@ -54,6 +54,45 @@ const DETERMINISTIC_ONE_NAME_CARD_SESSION = {
 
 const SETTINGS_KEY = "poke-memory:settings:v1";
 
+const DETERMINISTIC_ONE_REVERSE_CARD_SESSION = {
+  ...BASE_COMPLETED_SESSION,
+  cards: (
+    BASE_COMPLETED_SESSION.cards as Array<{
+      id: number;
+      cardType?: string;
+      [key: string]: unknown;
+    }>
+  ).map((c) =>
+    c.cardType === "reverse" && c.pokemonId === 1
+      ? {
+          ...c,
+          state: {
+            stability: 10,
+            difficulty: 5,
+            elapsedDays: 10,
+            scheduledDays: 10,
+            reps: 3,
+            lapses: 0,
+            fsrsState: "review",
+            dueDate: "2026-01-01",
+            lastReview: "2026-04-01",
+            firstSeen: "2026-03-01",
+            learningStep: null,
+            stepStartedAt: null,
+            hiddenSince: null,
+            seenInPasture: false,
+          },
+        }
+      : c,
+  ),
+  limits: {
+    name: { maxNewPerDay: 0, maxReviewsPerDay: 0 },
+    evolution: { maxNewPerDay: 0, maxReviewsPerDay: 0 },
+    reverse: { maxNewPerDay: 0, maxReviewsPerDay: 100 },
+    cry: { maxNewPerDay: 0, maxReviewsPerDay: 0 },
+  },
+};
+
 async function seedCleanMobileSettings(
   page: Page,
   extraOnboarding: Record<string, unknown> = {},
@@ -259,7 +298,23 @@ test.describe("Zero horizontal overflow across 375px, 390px, and AX5", () => {
             content: `html { font-size: ${vp.rootFontPx}px !important; }`,
           });
         }
-        await page.waitForTimeout(150);
+        // Assert zero overflow even during initial skeleton paint on /pokedex.
+        if (route === "/pokedex") {
+          const loadingOverflow = await page.evaluate(() => {
+            const region = document.querySelector("[data-scroll-region]");
+            return {
+              docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+              regionOverflow: region ? region.scrollWidth - region.clientWidth : 0,
+            };
+          });
+          expect(loadingOverflow.docOverflow, `/pokedex skeleton doc overflow at ${vp.name}`).toBeLessThanOrEqual(0);
+          expect(loadingOverflow.regionOverflow, `/pokedex skeleton region overflow at ${vp.name}`).toBeLessThanOrEqual(0);
+          await expect(page.getByRole("button", { name: "Filters" })).toBeVisible({ timeout: 15_000 });
+        } else if (route === "/") {
+          await expect(page.locator("[data-card-region]")).toBeVisible({ timeout: 15_000 });
+        } else {
+          await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 15_000 });
+        }
 
         const overflow = await page.evaluate(() => {
           const region = document.querySelector("[data-scroll-region]");
@@ -269,8 +324,23 @@ test.describe("Zero horizontal overflow across 375px, 390px, and AX5", () => {
           };
         });
 
-        expect(overflow.docOverflow, `${route} document overflow at ${vp.name}`).toBeLessThanOrEqual(1);
-        expect(overflow.regionOverflow, `${route} scroll-region overflow at ${vp.name}`).toBeLessThanOrEqual(1);
+        expect(overflow.docOverflow, `${route} document overflow at ${vp.name}`).toBeLessThanOrEqual(0);
+        expect(overflow.regionOverflow, `${route} scroll-region overflow at ${vp.name}`).toBeLessThanOrEqual(0);
+
+        // Also verify /pokedex with Filters expanded at AX5 never overflows.
+        if (route === "/pokedex" && vp.rootFontPx) {
+          await page.getByRole("button", { name: "Filters" }).click();
+          await expect(page.getByLabel("Search Pokémon")).toBeVisible();
+          const filterOverflow = await page.evaluate(() => {
+            const region = document.querySelector("[data-scroll-region]");
+            return {
+              docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+              regionOverflow: region ? region.scrollWidth - region.clientWidth : 0,
+            };
+          });
+          expect(filterOverflow.docOverflow, `/pokedex filters doc overflow at ${vp.name}`).toBeLessThanOrEqual(0);
+          expect(filterOverflow.regionOverflow, `/pokedex filters region overflow at ${vp.name}`).toBeLessThanOrEqual(0);
+        }
       }
     });
   }
@@ -288,9 +358,11 @@ test.describe("Ordered screen-to-screen journey continuity", () => {
       practiceSessionsCount: 5,
       practiceScopeNudgeDismissed: false,
     });
+    await seedSessionIdb(page, DETERMINISTIC_ONE_NAME_CARD_SESSION);
 
     // 1. Practice with an active floating nudge
     await page.goto("/", { waitUntil: "domcontentloaded" });
+    await awaitSeedIdb(page);
     const tabBar = page.getByRole("navigation", { name: "Mobile tab navigation" });
     await expect(tabBar).toBeVisible({ timeout: 15_000 });
     await expect(tabBar.getByRole("link", { name: "Practice" })).toHaveAttribute(
@@ -349,5 +421,134 @@ test.describe("Ordered screen-to-screen journey continuity", () => {
     expect(advancedBox).not.toBeNull();
     expect(navBox).not.toBeNull();
     expect(advancedBox!.y + advancedBox!.height).toBeLessThanOrEqual(navBox!.y + 1);
+  });
+});
+
+test.describe("AX5 Practice card visibility and SpritePicker non-clipping", () => {
+  test("390x844 @ 32px keeps the name-card sprite visible and unclipped", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "AX5 layout check runs once on chromium");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await seedCleanMobileSettings(page);
+    await seedSessionIdb(page, DETERMINISTIC_ONE_NAME_CARD_SESSION);
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await awaitSeedIdb(page);
+    await page.addStyleTag({ content: "html { font-size: 32px !important; }" });
+
+    const revealBtn = page.getByRole("button", { name: "Reveal" });
+    await expect(revealBtn).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator("[data-scroll-region]")).toHaveAttribute(
+      "data-ax5-scroll",
+      "true",
+    );
+
+    const sprite = page.locator("[data-card-region] img").first();
+    await expect(sprite).toBeVisible();
+
+    const regionBox = await page.locator("[data-card-region]").boundingBox();
+    const spriteBox = await sprite.boundingBox();
+    expect(regionBox).not.toBeNull();
+    expect(spriteBox).not.toBeNull();
+
+    // Sprite must render at full visible dimensions (>= 96x96) and stay
+    // completely unclipped inside [data-card-region] and within the viewport.
+    expect(spriteBox!.width).toBeGreaterThanOrEqual(96);
+    expect(spriteBox!.height).toBeGreaterThanOrEqual(96);
+    expect(spriteBox!.y).toBeGreaterThanOrEqual(regionBox!.y - 1);
+    expect(spriteBox!.y + spriteBox!.height).toBeLessThanOrEqual(
+      regionBox!.y + regionBox!.height + 1,
+    );
+    expect(spriteBox!.y + spriteBox!.height).toBeLessThanOrEqual(844);
+  });
+
+  test("390x844 @ 32px keeps all four SpritePicker tiles visible and unclipped", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "AX5 picker check runs once on chromium");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await seedCleanMobileSettings(page);
+    await seedSessionIdb(page, DETERMINISTIC_ONE_REVERSE_CARD_SESSION);
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await awaitSeedIdb(page);
+    await page.addStyleTag({ content: "html { font-size: 32px !important; }" });
+
+    const firstOption = page.getByRole("button", { name: "Option 1 of 4" });
+    await expect(firstOption).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator("[data-scroll-region]")).toHaveAttribute(
+      "data-ax5-scroll",
+      "true",
+    );
+
+    const regionBox = await page.locator("[data-card-region]").boundingBox();
+    expect(regionBox).not.toBeNull();
+
+    for (let i = 1; i <= 4; i += 1) {
+      const tile = page.getByRole("button", { name: `Option ${i} of 4` });
+      await expect(tile).toBeVisible();
+      const box = await tile.boundingBox();
+      expect(box, `Option ${i} of 4 boundingBox`).not.toBeNull();
+      expect(box!.width).toBeGreaterThanOrEqual(72);
+      expect(box!.height).toBeGreaterThanOrEqual(72);
+      expect(box!.y).toBeGreaterThanOrEqual(regionBox!.y - 1);
+      expect(box!.y + box!.height).toBeLessThanOrEqual(
+        regionBox!.y + regionBox!.height + 1,
+      );
+    }
+  });
+});
+
+test.describe("Touch targets >= 44x44px on mobile and desktop", () => {
+  for (const vp of [
+    { name: "375x667", width: 375, height: 667 },
+    { name: "390x844", width: 390, height: 844 },
+  ] as const) {
+    test(`StatusChips and LanguageSwitcher meet 44x44px at ${vp.name}`, async ({
+      page,
+      browserName,
+    }) => {
+      test.skip(browserName !== "chromium", "touch-target check runs once on chromium");
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await seedCleanMobileSettings(page);
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+
+      const group = page.getByRole("group", { name: "Profile status" });
+      await expect(group).toBeVisible({ timeout: 15_000 });
+
+      const buttons = group.getByRole("button");
+      const count = await buttons.count();
+      expect(count).toBeGreaterThanOrEqual(2);
+      for (let i = 0; i < count; i += 1) {
+        const box = await buttons.nth(i).boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.width).toBeGreaterThanOrEqual(44);
+        expect(box!.height).toBeGreaterThanOrEqual(44);
+      }
+    });
+  }
+
+  test("AccuracySparkline window tabs meet 44x44px at 1440x900 desktop", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "desktop target check runs once on chromium");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seedCleanMobileSettings(page);
+    await page.goto("/stats", { waitUntil: "domcontentloaded" });
+
+    const tablist = page.getByRole("tablist", { name: "Accuracy window" });
+    await expect(tablist).toBeVisible({ timeout: 15_000 });
+
+    const tabs = tablist.getByRole("tab");
+    const count = await tabs.count();
+    expect(count).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < count; i += 1) {
+      const box = await tabs.nth(i).boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.width).toBeGreaterThanOrEqual(44);
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+    }
   });
 });

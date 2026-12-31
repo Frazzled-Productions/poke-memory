@@ -70,7 +70,7 @@ function PokemonCell({
       : t("tileLearningAriaLabel", { name: displayName });
 
   return (
-    <li className="flex flex-col items-center gap-1">
+    <li className="flex min-w-0 flex-col items-center gap-1">
       <Link
         href={"/pokedex/" + id}
         aria-label={linkLabel}
@@ -168,7 +168,7 @@ function PokemonCell({
       {!isLocked && (
         <span
           lang={displayLang}
-          className="text-center text-[11px] leading-tight text-zinc-700 dark:text-zinc-300 line-clamp-2"
+          className="max-w-full break-words text-center text-[11px] leading-tight text-zinc-700 dark:text-zinc-300 line-clamp-2"
         >
           {displayName}
         </span>
@@ -205,10 +205,10 @@ function GenerationSection({
     <section aria-labelledby={`gen-${gen}-heading`}>
       <h2
         id={`gen-${gen}-heading`}
-        className="mb-3 text-sm font-semibold text-zinc-500 dark:text-zinc-400"
+        className="mb-3 flex flex-wrap items-baseline gap-x-2 text-sm font-semibold text-zinc-500 dark:text-zinc-400"
       >
-        {name}
-        <span className="ml-2 font-normal tabular-nums">
+        <span>{name}</span>
+        <span className="font-normal tabular-nums">
           · {t("masteryCount", { mastered, total })}
         </span>
       </h2>
@@ -244,7 +244,7 @@ export function LoadingSkeleton() {
     >
       {GEN_RANGES.map((range) => (
         <div key={range.gen} className="flex flex-col gap-3">
-          <div className="h-4 w-48 animate-pulse rounded bg-zinc-200 dark:bg-zinc-800" />
+          <div className="h-4 w-48 max-w-full animate-pulse rounded bg-zinc-200 dark:bg-zinc-800" />
           <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10">
             {Array.from({ length: Math.min(range.last - range.first + 1, 16) }).map(
               (_, i) => (

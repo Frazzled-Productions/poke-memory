@@ -383,3 +383,21 @@ describe("popover viewport clamping", () => {
     expect(screen.getByRole("tooltip").style.transform).toBe("");
   });
 });
+
+describe("StatusChips - 44x44px minimum touch targets", () => {
+  it("applies min-h-[44px] and min-w-[44px] to streak, token, and mastery chip buttons", () => {
+    renderWithIntl(
+      <>
+        <StreakChip streak={0} />
+        <TokenChip tokenBalance={2} />
+        <MasteryChip masteryCount={0} totalSpecies={1025} masteryPercent={0} />
+      </>,
+    );
+    const buttons = screen.getAllByRole("button");
+    expect(buttons).toHaveLength(3);
+    for (const btn of buttons) {
+      expect(btn.className).toContain("min-h-[44px]");
+      expect(btn.className).toContain("min-w-[44px]");
+    }
+  });
+});

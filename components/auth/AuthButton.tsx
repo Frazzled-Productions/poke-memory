@@ -10,7 +10,7 @@ import { SignInSheet } from "@/components/auth/SignInSheet";
 // mascot-coloured bar, so the label uses the bar's own foreground: zinc-600 on
 // the brand red was 1.9:1 and near-invisible.
 const TRIGGER_CLASS =
-  "inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded px-3 py-1.5 text-sm font-semibold text-theme-fg-on-primary underline-offset-4 transition-colors [@media(hover:hover)]:hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-fg-on-primary)] disabled:opacity-50";
+  "inline-flex min-h-[44px] min-w-[44px] items-center justify-center whitespace-nowrap rounded px-3 py-1.5 text-[clamp(14px,3.8vw,16px)] font-semibold text-theme-fg-on-primary underline-offset-4 transition-colors [@media(hover:hover)]:hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-fg-on-primary)] disabled:opacity-50";
 
 export function AuthButton() {
   const t = useTranslations("auth");
