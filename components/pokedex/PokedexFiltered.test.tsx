@@ -16,9 +16,9 @@
  *   - i18n (#1369): "Filters" button and active-filter badge render via t() keys.
  */
 
-import { renderWithIntl, renderJa, screen, act, waitFor } from "@/components/test-utils/renderWithIntl";
+import { renderWithIntl, renderJa, screen, act, waitFor, fireEvent } from "@/components/test-utils/renderWithIntl";
 import userEvent from "@testing-library/user-event";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // ---------------------------------------------------------------------------
 // next/navigation mocks - must be declared before the component import.
@@ -591,6 +591,106 @@ describe("PokedexFiltered - URL updates from FilterBar callbacks", () => {
         expect.any(Object),
       );
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tests - search debounce race & unmount cleanup (#2345)
+// ---------------------------------------------------------------------------
+
+describe("PokedexFiltered - search debounce safety (#2345)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    vi.useFakeTimers();
+    mockSearchParams.value = new URLSearchParams();
+    mockFlags.pretendAllMastered = false;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    localStorage.clear();
+  });
+
+  it("cancels pending debounce and keeps both query and type when a type filter is toggled within 150 ms", () => {
+    renderWithIntl(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    // Open filter panel and type into the search box.
+    act(() => {
+      screen.getByRole("button", { name: /Filters/i }).click();
+    });
+    const input = screen.getByLabelText("filter-query") as HTMLInputElement;
+    act(() => {
+      fireEvent.change(input, { target: { value: "bul" } });
+    });
+
+    // Within 150 ms, toggle Fire type.
+    act(() => {
+      vi.advanceTimersByTime(50);
+      screen.getByRole("button", { name: "Toggle Fire" }).click();
+    });
+
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&type=fire", { scroll: false });
+
+    // Advance well past 150 ms: no stale timer may overwrite type=fire.
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["Gen 1", "/pokedex?q=bul&gen=1"],
+    ["Has Forms", "/pokedex?q=bul&forms=1"],
+    ["Mastered", "/pokedex?q=bul&mastery=mastered"],
+    ["Sort Alphabetical", "/pokedex?q=bul&sort=alphabetical"],
+  ] as const)(
+    "cancels pending debounce and preserves query when %s is clicked within 150 ms",
+    (buttonName, expectedUrl) => {
+      renderWithIntl(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+      act(() => {
+        screen.getByRole("button", { name: /Filters/i }).click();
+      });
+      const input = screen.getByLabelText("filter-query") as HTMLInputElement;
+      act(() => {
+        fireEvent.change(input, { target: { value: "bul" } });
+        vi.advanceTimersByTime(50);
+        screen.getByRole("button", { name: buttonName }).click();
+      });
+
+      expect(mockReplace).toHaveBeenCalledTimes(1);
+      expect(mockReplace).toHaveBeenLastCalledWith(expectedUrl, { scroll: false });
+
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(mockReplace).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not call router.replace after unmounting within the 150 ms debounce window", () => {
+    const { unmount } = renderWithIntl(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    act(() => {
+      screen.getByRole("button", { name: /Filters/i }).click();
+    });
+    const input = screen.getByLabelText("filter-query") as HTMLInputElement;
+    act(() => {
+      fireEvent.change(input, { target: { value: "bul" } });
+      vi.advanceTimersByTime(50);
+    });
+
+    // Leave the page before the debounce fires.
+    unmount();
+
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+
+    expect(mockReplace).not.toHaveBeenCalled();
   });
 });
 

@@ -8,6 +8,14 @@ import type { PokemonCellData, PokedexFilters, MasteryStatus } from "@/lib/pokem
 import { useSuperuser } from "@/lib/superuser/SuperuserContext";
 import { sortPokemon, parseSort } from "@/lib/pokedex/sort";
 import type { PokedexSortOrder } from "@/lib/pokedex/sort";
+import {
+  createPokedexUrlState,
+  reducePokedexUrlState,
+  SEARCH_DEBOUNCE_MS,
+  type PokedexUrlAction,
+  type PokedexUrlState,
+} from "@/lib/pokedex/urlState";
+import { useLatestRef } from "@/lib/hooks/useLatestRef";
 import { usePokemonLocaleContext } from "@/lib/i18n/PokemonLocaleContext";
 import { loadLocaleNames } from "@/lib/pokemon/localeNames";
 import { DEFAULT_LOCALE } from "@/i18n/locales";
@@ -28,22 +36,6 @@ function countActiveFilters(filters: PokedexFilters): number {
   if (filters.hasAlternateForms) count += 1;
   if (filters.masteryStatus !== "all") count += 1;
   return count;
-}
-
-// ---------------------------------------------------------------------------
-// URL builder
-// ---------------------------------------------------------------------------
-
-function buildUrl(filters: PokedexFilters, sort: PokedexSortOrder): string {
-  const params = new URLSearchParams();
-  if (filters.query) params.set("q", filters.query);
-  if (filters.types.length > 0) params.set("type", filters.types.join(","));
-  if (filters.gen !== null) params.set("gen", String(filters.gen));
-  if (filters.hasAlternateForms) params.set("forms", "1");
-  if (filters.masteryStatus !== "all") params.set("mastery", filters.masteryStatus);
-  if (sort !== "national") params.set("sort", sort);
-  const qs = params.toString();
-  return qs ? `/pokedex?${qs}` : "/pokedex";
 }
 
 // ---------------------------------------------------------------------------
@@ -116,6 +108,55 @@ export default function PokedexFiltered({ enrichedPokemon }: Props) {
   // are debounced so we don't push a new history entry on every keystroke.
   const [localQuery, setLocalQuery] = useState(filters.query);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const urlStateRef = useRef<PokedexUrlState>(createPokedexUrlState(filters, sort));
+  const routerRef = useLatestRef(router);
+
+  const cancelDebounce = useCallback(() => {
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+  }, []);
+
+  const dispatchUrlAction = useCallback(
+    (action: PokedexUrlAction) => {
+      function apply(nextAction: PokedexUrlAction): void {
+        const { state, navigateTo, timer } = reducePokedexUrlState(
+          urlStateRef.current,
+          nextAction,
+        );
+        urlStateRef.current = state;
+        if (timer === "cancel") {
+          cancelDebounce();
+        } else if (timer === "schedule") {
+          cancelDebounce();
+          debounceRef.current = setTimeout(() => {
+            debounceRef.current = null;
+            apply({ type: "debounceFire" });
+          }, SEARCH_DEBOUNCE_MS);
+        }
+        if (navigateTo !== null) {
+          routerRef.current.replace(navigateTo, { scroll: false });
+        }
+      }
+      apply(action);
+    },
+    [cancelDebounce, routerRef],
+  );
+
+  // Cancel any pending debounce on unmount so leaving the Pokédex within 150 ms
+  // of typing never pulls the user back via a stale router.replace (#2345).
+  useEffect(() => {
+    dispatchUrlAction({ type: "mount" });
+    return () => {
+      dispatchUrlAction({ type: "unmount" });
+    };
+  }, [dispatchUrlAction]);
+
+  // Keep the URL state machine aligned with external search-param / sort updates.
+  useEffect(() => {
+    dispatchUrlAction({ type: "syncExternal", filters, sort });
+  }, [dispatchUrlAction, filters, sort]);
 
   // Locale names: loaded once per locale switch. Empty map until loaded.
   const [localeNames, setLocaleNames] = useState<ReadonlyMap<number, LocaleNameOverride>>(
@@ -150,55 +191,43 @@ export default function PokedexFiltered({ enrichedPokemon }: Props) {
   const handleQueryChange = useCallback(
     (q: string) => {
       setLocalQuery(q);
-      if (debounceRef.current !== null) clearTimeout(debounceRef.current);
-      debounceRef.current = setTimeout(() => {
-        router.replace(buildUrl({ ...filters, query: q }, sort), { scroll: false });
-      }, 150);
+      dispatchUrlAction({ type: "query", query: q });
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [router, filters.types, filters.gen, sort],
+    [dispatchUrlAction],
   );
 
   const handleTypeToggle = useCallback(
     (type: string) => {
-      const newTypes = filters.types.includes(type)
-        ? filters.types.filter((t) => t !== type)
-        : [...filters.types, type];
-      router.replace(buildUrl({ ...filters, types: newTypes }, sort), {
-        scroll: false,
-      });
+      dispatchUrlAction({ type: "toggleType", pokemonType: type });
     },
-    [router, filters, sort],
+    [dispatchUrlAction],
   );
 
   const handleGenChange = useCallback(
     (gen: number | null) => {
-      router.replace(buildUrl({ ...filters, gen }, sort), { scroll: false });
+      dispatchUrlAction({ type: "gen", gen });
     },
-    [router, filters, sort],
+    [dispatchUrlAction],
   );
 
   const handleAlternateFormsToggle = useCallback(() => {
-    router.replace(
-      buildUrl({ ...filters, hasAlternateForms: !filters.hasAlternateForms }, sort),
-      { scroll: false },
-    );
-  }, [router, filters, sort]);
+    dispatchUrlAction({ type: "toggleForms" });
+  }, [dispatchUrlAction]);
 
   const handleMasteryChange = useCallback(
     (masteryStatus: MasteryStatus) => {
-      router.replace(buildUrl({ ...filters, masteryStatus }, sort), { scroll: false });
+      dispatchUrlAction({ type: "mastery", masteryStatus });
     },
-    [router, filters, sort],
+    [dispatchUrlAction],
   );
 
   const handleSortChange = useCallback(
     (newSort: PokedexSortOrder) => {
       // Persist to localStorage for sticky behaviour across navigation.
       writeStoredSort(newSort);
-      router.replace(buildUrl(filters, newSort), { scroll: false });
+      dispatchUrlAction({ type: "sort", sort: newSort });
     },
-    [router, filters],
+    [dispatchUrlAction],
   );
 
   // When pretendAllMastered is on, every Pokémon reads as mastered in the grid,
