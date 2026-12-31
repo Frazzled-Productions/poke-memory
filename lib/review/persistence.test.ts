@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { loadSession, saveSession } from "./persistence";
+import { loadSession, saveSession, mergeSessionAtomic } from "./persistence";
+import { setPageOwner } from "@/lib/sync/deviceOwner";
 import { __resetForTests } from "@/lib/idb/db";
 import * as idbModule from "@/lib/idb/db";
 import type { ReverseReviewCard, NameReviewCard, ReverseEvolutionReviewCard, DailyLimits } from "./session";
@@ -566,5 +567,170 @@ describe("saveSession (synthetic StorageEvent dispatch)", () => {
       "poke-memory:review-session:v1",
     );
     expect(dispatched[1].type).toBe("poke-memory:session-changed");
+  });
+});
+
+describe("mergeSessionAtomic (#2481)", () => {
+  beforeEach(async () => {
+    await resetIdb();
+    const store = new Map<string, string>();
+    const ls = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+      clear: () => { store.clear(); },
+    };
+    vi.stubGlobal("localStorage", ls);
+    vi.stubGlobal("window", {
+      indexedDB: globalThis.indexedDB,
+      localStorage: ls,
+      dispatchEvent: () => true,
+    });
+    vi.stubGlobal("StorageEvent", class extends Event {
+      key: string | null = null;
+      storageArea: unknown = null;
+      newValue: string | null = null;
+    });
+    vi.stubGlobal("CustomEvent", class extends Event {
+      detail: unknown;
+      constructor(type: string, init?: { detail?: unknown }) {
+        super(type);
+        this.detail = init?.detail;
+      }
+    });
+    setPageOwner(null);
+  });
+
+  afterEach(() => {
+    setPageOwner(null);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("serialises a concurrent saveSession and mergeSessionAtomic on the same tick without losing the grade", async () => {
+    const base = makeNameCard();
+    await saveSession({ cards: [base], limits: defaultLimits });
+
+    const graded = {
+      ...base,
+      state: { ...base.state, reps: 3, lastReview: "2026-12-25", firstSeen: "2026-12-01" },
+    };
+
+    // Launch saveSession(graded) and mergeSessionAtomic concurrently on the same tick.
+    const [saveRes, mergeRes] = await Promise.all([
+      saveSession({ cards: [graded], limits: defaultLimits }),
+      mergeSessionAtomic((current) => {
+        // Must observe the freshly saved graded card (reps: 3), not stale reps: 0.
+        expect(current?.cards[0].state.reps).toBe(3);
+        return {
+          cards: current!.cards,
+          limits: current!.limits,
+        };
+      }),
+    ]);
+
+    expect(saveRes).toEqual({ ok: true });
+    expect(mergeRes.ok).toBe(true);
+    const final = await loadSession();
+    expect(final?.cards[0].state.reps).toBe(3);
+  });
+
+  it("refuses with unseen when IDB was disabled and holds reviewed cards missing from localStorage", async () => {
+    const reviewed = {
+      ...makeNameCard(),
+      state: { ...makeNameCard().state, reps: 4, firstSeen: "2026-05-01", lastReview: "2026-05-10" },
+    };
+    await saveSession({ cards: [reviewed], limits: defaultLimits });
+    idbModule.idbTurnOff("poke-memory:review-session:v1");
+
+    const mergeFn = vi.fn((s) => s ?? { cards: [], limits: defaultLimits });
+    const result = await mergeSessionAtomic(mergeFn);
+
+    expect(result).toEqual({ ok: false, reason: "unseen" });
+    expect(mergeFn).not.toHaveBeenCalled();
+  });
+
+  it("merges against localStorage without touching IDB when IDB is disabled and unreadable", async () => {
+    const card = makeNameCard();
+    const lsJson = JSON.stringify({
+      cards: [{ ...card, flavorTexts: undefined, evolutionChain: undefined }],
+      limits: defaultLimits,
+    });
+    const lsMap = new Map<string, string>([["poke-memory:review-session:v1", lsJson]]);
+    const ls = {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { lsMap.set(k, v); },
+      removeItem: (k: string) => { lsMap.delete(k); },
+    };
+    vi.stubGlobal("localStorage", ls);
+    vi.stubGlobal("window", {
+      indexedDB: globalThis.indexedDB,
+      localStorage: ls,
+      dispatchEvent: () => true,
+    });
+
+    idbModule.idbTurnOff("poke-memory:review-session:v1");
+    vi.spyOn(idbModule, "idbTryGet").mockResolvedValue({ status: "failed" });
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put");
+
+    const result = await mergeSessionAtomic((current) => ({
+      cards: (current?.cards ?? []).map((c) => ({
+        ...c,
+        state: { ...c.state, reps: 2 },
+      })),
+      limits: current?.limits ?? defaultLimits,
+    }));
+
+    expect(result.ok).toBe(true);
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(lsMap.get("poke-memory:review-session:v1")).toContain('"reps":2');
+  });
+
+  it("falls back to localStorage when IDB throws inside the atomic transaction", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(idbModule, "openAppDb").mockRejectedValueOnce(new DOMException("IDB broken"));
+
+    const result = await mergeSessionAtomic(() => ({
+      cards: [makeNameCard()],
+      limits: defaultLimits,
+    }));
+
+    expect(result.ok).toBe(true);
+    expect(idbModule.isIdbAvailable("poke-memory:review-session:v1")).toBe(false);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("returns unknown and writes nothing when pageIsStale becomes true before or during merge", async () => {
+    const base = makeNameCard();
+    await saveSession({ cards: [base], limits: defaultLimits });
+
+    setPageOwner("ann");
+    // Simulate another tab switching ownership to bob mid-merge.
+    const result = await mergeSessionAtomic((current) => {
+      window.localStorage.setItem("poke-memory:sync-status:v1", JSON.stringify({ ownerUserId: "bob" }));
+      return {
+        cards: (current?.cards ?? []).map((c) => ({ ...c, state: { ...c.state, reps: 9 } })),
+        limits: current?.limits ?? defaultLimits,
+      };
+    });
+
+    expect(result).toEqual({ ok: false, reason: "unknown" });
+    // Stored session must remain at original reps: 0.
+    const after = await loadSession();
+    expect(after?.cards[0].state.reps).toBe(0);
+  });
+
+  it("returns ok with merged result when window is undefined (SSR)", async () => {
+    vi.stubGlobal("window", undefined);
+    const result = await mergeSessionAtomic(() => ({
+      cards: [makeNameCard()],
+      limits: defaultLimits,
+    }));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.before).toBeNull();
+      expect(result.after.cards).toHaveLength(1);
+    }
   });
 });

@@ -10,7 +10,7 @@ The rules below exist because of incidents that have already happened (#293 wipe
 
 ### Order constraints
 
-- **Pull-before-push wherever an orchestrator merges cloud and local cards.** Two paths do this: `pullAndMerge` (`lib/sync/pullAndMerge.ts`), driven by `useVisibilityPull` and `useSignInPull`, and the signed-in backup restore, the one orchestrator that pushes (see "Signed-in backup restore" below). `pullAndMerge`'s order is `pullSession` → `mergeCloudIntoLocalSilent` → `saveSession`; it does **not** push back, by design. Any orchestrator that pushes must pull, then merge, save and push the merged result. Pushing first lets stale or emptied local state overwrite real cloud progress through the `(user_id, card_type, subject_key)` upsert key.
+- **Pull-before-push wherever an orchestrator merges cloud and local cards.** Two paths do this: `pullAndMerge` (`lib/sync/pullAndMerge.ts`), driven by `useVisibilityPull` and `useSignInPull`, and the signed-in backup restore, the one orchestrator that pushes (see "Signed-in backup restore" below). `pullAndMerge`'s order is `pullSession` → atomic re-read & `mergeCloudIntoLocalSilent` & save (`mergeSessionAtomic`, #2481); it does **not** push back, by design. Re-reading inside a single serialised IndexedDB `readwrite` transaction after all network, seed, and tombstone awaits guarantees that a grade saved while the pull was in flight is preserved rather than overwritten by the pre-pull snapshot. Any orchestrator that pushes must pull, then merge, save and push the merged result. Pushing first lets stale or emptied local state overwrite real cloud progress through the `(user_id, card_type, subject_key)` upsert key.
 - **Brand-new device (`loadSession()` returned `null`).** `pullAndMerge` handles this by building a fresh base session, merging cloud rows into it, and saving - it never pushes the merged result. Any future write path must preserve that property: the merged state is entirely cloud-sourced, so pushing it back is wasted bandwidth and widens the window for a future regression.
 - **If `pullSession` fails, do not push.** Pushing without knowing cloud state is the exact failure mode of #293. The same rule applies to anywhere else you sync: cards, streak, settings, future tables. Pull first, decide, then push.
 
@@ -205,10 +205,11 @@ When a signed-in tab regains focus after being hidden ≥ 30 seconds, `useVisibi
 
 **Per-card conflict rule** (implemented in `mergeCloudIntoLocalSilent` in `lib/sync/cloud.ts`):
 
-1. `lastPullAt` is `null` (first pull on this device) → cloud wins unconditionally.
-2. `card.state.lastReview !== null && lastReview >= lastPullAt.slice(0, 10)` → this device graded since the last pull (same calendar day or later) → **keep local**.
-3. `cloudRow.updated_at > lastPullAt` → cloud has newer state → **take cloud**.
-4. Otherwise (cloud row unchanged since last pull) → **keep local**.
+1. Card is in `protectedKeys` (`findInFlightGradedKeys`: review state changed locally between pre-pull read and atomic merge read, #2481) → **keep local**.
+2. `lastPullAt` is `null` (first pull on this device) → take cloud only when the local card has no `lastReview` and no `firstSeen`; otherwise **keep local**.
+3. `card.state.lastReview !== null && lastReview >= lastPullAt.slice(0, 10)` → this device graded since the last pull (same calendar day or later) → **keep local**.
+4. `cloudRow.updated_at > lastPullAt` → cloud has newer state → **take cloud**.
+5. Otherwise (cloud row unchanged since last pull) → **keep local**.
 
 The `>=` date comparison is conservative: any review on the same calendar day as the pull counts as "graded since pull," preventing incorrect reverts when sub-day ordering cannot be determined from `YYYY-MM-DD` strings.
 

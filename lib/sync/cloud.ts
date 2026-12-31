@@ -732,6 +732,69 @@ function synthCardFromCloudRow(
   }
 }
 
+/**
+ * Identifies composite card keys (`card_type:subject_key:locale`) whose review
+ * state changed locally between the pre-pull snapshot (`before`) and the fresh
+ * post-pull snapshot (`after`) while a cloud pull was in flight (#2481).
+ *
+ * Any card returned here was graded (graduated, lapsed, re-graded, or moved
+ * into a learning step) on this device during the pull and MUST NOT be
+ * overwritten by the concurrent pull's cloud rows, even when device clock skew
+ * puts `lastReview` before `lastPullAt`'s UTC calendar date or when an in-step
+ * grade has not yet set `lastReview`.
+ *
+ * Cards absent from `before` (e.g. cold load or a newly enrolled locale) are
+ * included only when they already carry review progress (`lastReview` or
+ * `firstSeen` non-null); newly added pristine cards remain eligible to receive
+ * cloud rows.
+ */
+export function findInFlightGradedKeys(
+  before: readonly ReviewableCard[] | null,
+  after: readonly ReviewableCard[] | null,
+): ReadonlySet<string> {
+  const graded = new Set<string>();
+  if (!after || after.length === 0) return graded;
+
+  const beforeByKey = new Map<string, ReviewableCard>();
+  if (before) {
+    for (const card of before) {
+      if (!card.cardType || !card.subjectKey) continue;
+      beforeByKey.set(cardKey(card), card);
+    }
+  }
+
+  for (const card of after) {
+    if (!card.cardType || !card.subjectKey) continue;
+    const key = cardKey(card);
+    const prev = beforeByKey.get(key);
+    if (!prev) {
+      if (card.state.lastReview !== null || card.state.firstSeen !== null) {
+        graded.add(key);
+      }
+      continue;
+    }
+    const a = card.state;
+    const b = prev.state;
+    if (
+      a.reps !== b.reps ||
+      a.lapses !== b.lapses ||
+      a.lastReview !== b.lastReview ||
+      a.firstSeen !== b.firstSeen ||
+      a.stability !== b.stability ||
+      a.difficulty !== b.difficulty ||
+      a.elapsedDays !== b.elapsedDays ||
+      a.scheduledDays !== b.scheduledDays ||
+      a.fsrsState !== b.fsrsState ||
+      a.learningStep !== b.learningStep ||
+      a.stepStartedAt !== b.stepStartedAt
+    ) {
+      graded.add(key);
+    }
+  }
+
+  return graded;
+}
+
 export function mergeCloudIntoLocalSilent(
   local: ReviewableCard[],
   cloud: CloudRow[],
@@ -739,14 +802,22 @@ export function mergeCloudIntoLocalSilent(
   seed?: readonly SeedPokemon[],
   evoSeed?: readonly EvolutionCard[],
   now: Date = new Date(),
+  protectedKeys?: ReadonlySet<string>,
 ): ReviewableCard[] {
   const localCardKeys = new Set(local.map((c) => cardKey(c)));
   const byKey = new Map(cloud.map((r) => [cloudRowKey(r), r]));
 
   // Pass 1: update existing local cards from matching cloud rows (existing behaviour).
   const updated = local.map((card) => {
-    const row = byKey.get(cardKey(card));
+    const key = cardKey(card);
+    const row = byKey.get(key);
     if (!row) return card;
+
+    // A card graded on this device while the pull was in flight (#2481) keeps
+    // its local state regardless of the stale cloud response or clock skew.
+    if (protectedKeys?.has(key)) {
+      return card;
+    }
 
     if (lastPullAt === null) {
       // No pull anchor. Cloud can only seed cards that have never been

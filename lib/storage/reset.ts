@@ -48,6 +48,12 @@ export async function clearLocalProgress({ keepOwner = false } = {}): Promise<vo
             !k.startsWith("poke-memory:user-archive:"),
         )
         .forEach((k) => localStorage.removeItem(k));
+      // Also remove the primary progress keys directly so non-enumerable
+      // Storage implementations (or mocks backed by a Map) cannot leave a
+      // pre-reset session or queue behind for a subsequent atomic merge (#2481).
+      localStorage.removeItem(SESSION_IDB_KEY);
+      localStorage.removeItem(GRADE_LOG_IDB_KEY);
+      localStorage.removeItem(KEY_PENDING_GRADE_QUEUE);
     }
   } catch {
     // localStorage inaccessible (e.g. Safari ITP in a third-party context).

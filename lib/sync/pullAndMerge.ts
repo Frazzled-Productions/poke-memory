@@ -1,5 +1,10 @@
 import type { DataClient } from "@/lib/db/client";
-import { pullSession, mergeCloudIntoLocalSilent, maxCloudUpdatedAt } from "@/lib/sync/cloud";
+import {
+  pullSession,
+  mergeCloudIntoLocalSilent,
+  maxCloudUpdatedAt,
+  findInFlightGradedKeys,
+} from "@/lib/sync/cloud";
 import { isLaterInstant } from "@/lib/sync/instant";
 import {
   pullUserSettingsRow,
@@ -13,7 +18,7 @@ import { pullGradeLog, mergeGradeLog } from "@/lib/sync/gradeLog";
 import { repushLocalGradeLog } from "@/lib/sync/gradeLogRepush";
 import { pullPushSubscriptionCount } from "@/lib/sync/pushSubscriptions";
 import { loadSyncStatus, saveSyncStatus } from "@/lib/sync/persistence";
-import { readSession, saveSession, bumpSessionStorageKey } from "@/lib/review/persistence";
+import { readSession, mergeSessionAtomic, bumpSessionStorageKey } from "@/lib/review/persistence";
 import { buildSession, DEFAULT_LIMITS, type ReviewableCard } from "@/lib/review/session";
 import { DEFAULT_SETTINGS, hasStoredSettings, loadSettings, saveSettings, resolveActiveLocale } from "@/lib/settings/persistence";
 import {
@@ -152,15 +157,17 @@ export async function pullAndMerge(
   try {
     let syncStatus = loadSyncStatus();
     // Read local session up front so we can decide whether an incremental
-    // card_reviews cursor is safe before launching our parallel pull wave.
+    // card_reviews cursor is safe before launching our parallel pull wave, and
+    // capture the pre-pull snapshot so we can detect cards graded locally while
+    // the pull is in flight (#2481).
     const local = await readSession();
     // Merging into "no session" would build a new device's session and move the
     // cursors past rows the real one never got, so hidden progress stops the pull.
     if (!local.ok) return "error";
-    let localSession = local.session;
+    let baselineSession = local.session;
 
     const prevLastPullAt = syncStatus.lastPullAt;
-    const canIncrementalCards = localSession !== null && prevLastPullAt !== null;
+    const canIncrementalCards = baselineSession !== null && prevLastPullAt !== null;
 
     // Parallelise all independent cloud reads + seed load in a single wave.
     // Every auxiliary leg catches its own errors so only `pullSession` can flip
@@ -212,7 +219,7 @@ export async function pullAndMerge(
     ) {
       await clearLocalProgress({ keepOwner: true });
       syncStatus = loadSyncStatus();
-      localSession = null;
+      baselineSession = null;
       if (usedIncrementalCards) {
         const fullRows = await pullSession(client, userId);
         if (fullRows === null) return "error";
@@ -328,33 +335,45 @@ export async function pullAndMerge(
       }
     }
 
-    // Capture before the branches so both paths see the same value. Treat a
-    // pristine saved session the same as a null session: ReviewSession's
-    // mount-time `load()` writes a fresh empty session via IDB (fast) before
-    // pullSession's network round-trip returns, so `localSession` here is
-    // typically the just-saved pristine cards rather than null even on a
-    // genuine cold load. Without the pristine check the dispatch never
-    // fires for the canonical PWA-cold-load bug.
-    const wasColdLoad =
-      localSession === null || isPristineSession(localSession.cards);
+    // Atomically re-read the latest local session, merge cloud rows into it,
+    // and persist in one serialised transaction (#2481). Re-reading AFTER all
+    // network / seed / tombstone awaits ensures any grade saved while the pull
+    // was in flight is preserved rather than overwritten by the pre-pull copy.
+    let wasColdLoad = false;
+    let preMergeCards: ReviewableCard[] = [];
+    const mergeResult = await mergeSessionAtomic((freshLocal) => {
+      // Capture before the branches so both paths see the same value. Treat a
+      // pristine saved session the same as a null session: ReviewSession's
+      // mount-time `load()` writes a fresh empty session via IDB (fast) before
+      // pullSession's network round-trip returns, so `freshLocal` here is
+      // typically the just-saved pristine cards rather than null even on a
+      // genuine cold load. Without the pristine check the dispatch never
+      // fires for the canonical PWA-cold-load bug (#608).
+      wasColdLoad =
+        freshLocal === null || isPristineSession(freshLocal.cards);
 
-    let merged: ReturnType<typeof buildSession>;
-    let saveResult;
-    let preMergeCards: ReviewableCard[];
-    if (localSession !== null) {
-      preMergeCards = localSession.cards;
-      // Pass seed data so mergeCloudIntoLocalSilent can insert unmatched cloud
-      // rows (other-locale cards enrolled on a different device) as new local
-      // cards, ensuring every language's progress is pulled on this device (#1562).
-      merged = mergeCloudIntoLocalSilent(
-        preMergeCards,
-        cloudRows,
-        syncStatus.lastPullAt,
-        seedData.seedPokemon,
-        seedData.seedEvolutionCards,
+      const inFlightGradedKeys = findInFlightGradedKeys(
+        baselineSession?.cards ?? null,
+        freshLocal?.cards ?? null,
       );
-      saveResult = await saveSession({ cards: merged, limits: localSession.limits });
-    } else {
+
+      if (freshLocal !== null) {
+        preMergeCards = freshLocal.cards;
+        // Pass seed data so mergeCloudIntoLocalSilent can insert unmatched cloud
+        // rows (other-locale cards enrolled on a different device) as new local
+        // cards, ensuring every language's progress is pulled on this device (#1562).
+        const mergedCards = mergeCloudIntoLocalSilent(
+          preMergeCards,
+          cloudRows,
+          syncStatus.lastPullAt,
+          seedData.seedPokemon,
+          seedData.seedEvolutionCards,
+          undefined,
+          inFlightGradedKeys,
+        );
+        return { cards: mergedCards, limits: freshLocal.limits };
+      }
+
       // Brand-new device (or just-cleared by the tombstone path above):
       // settings have already been applied if cloud had any, so the base
       // session picks up the cloud-side reverse/cry/etc. opts. Without this,
@@ -367,20 +386,23 @@ export async function pullAndMerge(
         undefined,
         seedOptsFromSettings(settings),
       );
-      merged = mergeCloudIntoLocalSilent(
+      const mergedCards = mergeCloudIntoLocalSilent(
         preMergeCards,
         cloudRows,
         syncStatus.lastPullAt,
         seedData.seedPokemon,
         seedData.seedEvolutionCards,
+        undefined,
+        inFlightGradedKeys,
       );
-      saveResult = await saveSession({ cards: merged, limits: DEFAULT_LIMITS });
-    }
+      return { cards: mergedCards, limits: DEFAULT_LIMITS };
+    });
 
-    // If the write failed (e.g. storage quota exceeded), bail out - same-tab
-    // subscribers will not have received a synthetic StorageEvent because
-    // saveSession only dispatches on success.
-    if (!saveResult.ok) return "error";
+    // If the write failed (e.g. storage quota exceeded, unseen IDB progress, or
+    // account switch), bail out - same-tab subscribers will not have received a
+    // synthetic StorageEvent because mergeSessionAtomic only dispatches on success.
+    if (!mergeResult.ok) return "error";
+    const merged = mergeResult.after.cards;
 
     // If the merge brought in a mastered card from another device while this
     // device had cached KEY_HAS_MASTERED = "false", clear the negative cache

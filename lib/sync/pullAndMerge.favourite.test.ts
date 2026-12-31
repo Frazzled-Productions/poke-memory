@@ -11,6 +11,7 @@ vi.mock("@/lib/sync/cloud", () => ({
   pullSession: vi.fn(async () => []),
   mergeCloudIntoLocalSilent: vi.fn(() => []),
   maxCloudUpdatedAt: vi.fn(() => null),
+  findInFlightGradedKeys: vi.fn(() => new Set<string>()),
 }));
 vi.mock("@/lib/sync/settings", async () => {
   const actual = await vi.importActual<typeof import("@/lib/sync/settings")>("@/lib/sync/settings");
@@ -28,10 +29,27 @@ vi.mock("@/lib/sync/persistence", () => ({
 }));
 vi.mock("@/lib/review/persistence", () => {
   const loadSession = vi.fn(async () => null);
+  const saveSession = vi.fn<
+    (session: import("@/lib/review/persistence").SavedSession) => Promise<import("@/lib/review/persistence").SaveResult>
+  >(async () => ({ ok: true as const }));
+  const mergeSessionAtomic = vi.fn(
+    async (
+      merge: (
+        current: import("@/lib/review/persistence").SavedSession | null,
+      ) => import("@/lib/review/persistence").SavedSession,
+    ) => {
+      const before = await loadSession();
+      const after = merge(before);
+      const saved = await saveSession(after);
+      if (!saved.ok) return saved;
+      return { ok: true as const, before, after };
+    },
+  );
   return {
     loadSession,
     readSession: async () => ({ ok: true, session: await loadSession() }),
-    saveSession: vi.fn(async () => ({ ok: true })),
+    saveSession,
+    mergeSessionAtomic,
     bumpSessionStorageKey: vi.fn(),
   };
 });

@@ -1,8 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  findInFlightGradedKeys,
   isFurtherOn,
   isSyncSafe,
   mergeCloudIntoLocal,
+  mergeCloudIntoLocalSilent,
   planSignedInRestore,
   toCloudRows,
   type CloudRow,
@@ -444,5 +446,167 @@ describe("lib/sync, deepEqual, semver, and backup invariants", () => {
         expect(enrolled).toContain(resolved);
       },
     );
+  });
+
+  it("findInFlightGradedKeys and mergeCloudIntoLocalSilent preserve every in-flight local grade while converging untouched cards across seeded interleavings", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      checkProperty(
+        { iterations: 500, seed: 7009 },
+        (rng) => {
+          const ids = [1, 2, 3, 4, 5, 6];
+          const locales: AppLocale[] = ["en", "ja", "zh-Hans"];
+          const lastPullAt = rng.bool(0.75)
+            ? `${addDaysToIsoDate(ANCHOR_DAY, rng.int(-3, 1))}T${String(rng.int(0, 23)).padStart(2, "0")}:05:00.000Z`
+            : null;
+          const startEmpty = rng.bool(0.2);
+
+          const beforeCards: NameReviewCard[] = [];
+          const afterCards: NameReviewCard[] = [];
+          const gradedKeys = new Set<string>();
+          const cloud: CloudRow[] = [];
+
+          for (const id of ids) {
+            const loc = rng.pick(locales);
+            const syncKey = `name:${id}:${loc}`;
+            const baseState = rng.bool(0.5)
+              ? rowToState(randomCloudRow(rng, String(id)))
+              : initialReviewState(new Date(`${ANCHOR_DAY}T12:00:00Z`));
+            const beforeCard: NameReviewCard = {
+              ...makeNameCard(id, baseState),
+              locale: loc,
+            };
+
+            if (!startEmpty) {
+              beforeCards.push(beforeCard);
+            }
+
+            const action = rng.int(0, 4);
+            if (action === 0) {
+              // Graded graduated card during pull (including clock-skewed date).
+              const gradeDay = addDaysToIsoDate(ANCHOR_DAY, rng.pick([-2, -1, 0]));
+              const nextState: ReviewState = {
+                ...baseState,
+                reps: baseState.reps + 1,
+                stability: baseState.stability + 4,
+                scheduledDays: baseState.scheduledDays + 4,
+                fsrsState: "review",
+                firstSeen: baseState.firstSeen ?? gradeDay,
+                lastReview: gradeDay,
+                dueDate: addDaysToIsoDate(gradeDay, 7),
+              };
+              afterCards.push({ ...beforeCard, state: nextState });
+              gradedKeys.add(syncKey);
+            } else if (action === 1) {
+              // In-step learning touch during pull (firstSeen set, lastReview unchanged/null).
+              const gradeDay = addDaysToIsoDate(ANCHOR_DAY, rng.pick([-1, 0]));
+              const nextState: ReviewState = {
+                ...baseState,
+                firstSeen: baseState.firstSeen ?? gradeDay,
+                learningStep: (baseState.learningStep ?? -1) + 1,
+                stepStartedAt: Date.parse(`${gradeDay}T12:00:00Z`),
+              };
+              afterCards.push({ ...beforeCard, state: nextState });
+              gradedKeys.add(syncKey);
+            } else if (action === 2) {
+              // Non-grade filter snooze mutation only (must NOT block cloud updates).
+              const nextState: ReviewState = {
+                ...baseState,
+                hiddenSince: ANCHOR_DAY,
+                dueDate: addDaysToIsoDate(ANCHOR_DAY, 10),
+              };
+              afterCards.push({ ...beforeCard, state: nextState });
+              if (startEmpty && (nextState.lastReview !== null || nextState.firstSeen !== null)) {
+                gradedKeys.add(syncKey);
+              }
+            } else {
+              // Untouched card.
+              afterCards.push(beforeCard);
+              if (startEmpty && (baseState.lastReview !== null || baseState.firstSeen !== null)) {
+                gradedKeys.add(syncKey);
+              }
+            }
+
+            if (rng.bool(0.75)) {
+              const row = randomCloudRow(rng, String(id));
+              cloud.push({
+                ...row,
+                locale: loc,
+                updated_at: `${addDaysToIsoDate(ANCHOR_DAY, rng.int(-4, 1))}T${String(rng.int(0, 23)).padStart(2, "0")}:30:00.000Z`,
+              });
+            }
+          }
+
+          return {
+            before: startEmpty ? null : beforeCards,
+            after: afterCards,
+            gradedKeys,
+            cloud,
+            lastPullAt,
+          };
+        },
+        ({ before, after, gradedKeys, cloud, lastPullAt }) => {
+          const protectedKeys = findInFlightGradedKeys(before, after);
+
+          // Every in-flight graded key MUST be protected; untouched/snooze-only cards MUST NOT.
+          expect(protectedKeys).toEqual(gradedKeys);
+
+          const merged = mergeCloudIntoLocalSilent(
+            after,
+            cloud,
+            lastPullAt,
+            undefined,
+            undefined,
+            new Date(`${ANCHOR_DAY}T12:00:00Z`),
+            protectedKeys,
+          );
+          expect(merged).toHaveLength(after.length);
+
+          const cloudByKey = new Map(
+            cloud.map((r) => [`${r.card_type}:${r.subject_key}:${r.locale ?? "en"}`, r]),
+          );
+
+          for (let i = 0; i < after.length; i++) {
+            const localCard = after[i];
+            const outCard = merged[i];
+            const key = `name:${localCard.subjectKey}:${localCard.locale ?? "en"}`;
+            const row = cloudByKey.get(key);
+
+            if (gradedKeys.has(key)) {
+              // In-flight local grade is unconditionally preserved verbatim.
+              expect(outCard).toBe(localCard);
+              continue;
+            }
+
+            if (!row) {
+              expect(outCard).toBe(localCard);
+            } else if (lastPullAt === null) {
+              if (localCard.state.lastReview !== null || localCard.state.firstSeen !== null) {
+                expect(outCard).toBe(localCard);
+              } else if (row.first_seen !== null && row.last_review === null) {
+                expect(outCard.state.firstSeen).toBeNull();
+              } else {
+                expect(outCard.state.reps).toBe(row.reps);
+              }
+            } else {
+              const pullDate = lastPullAt.slice(0, 10);
+              const gradedOnOrAfterPull =
+                localCard.state.lastReview !== null && localCard.state.lastReview >= pullDate;
+              const cloudNewer =
+                !row.updated_at || Date.parse(row.updated_at) > Date.parse(lastPullAt);
+              if (gradedOnOrAfterPull || !cloudNewer) {
+                expect(outCard).toBe(localCard);
+              } else if (row.first_seen !== null && row.last_review === null) {
+                expect(outCard.state.firstSeen).toBeNull();
+              } else {
+                expect(outCard.state.reps).toBe(row.reps);
+              }
+            }
+          }
+        },
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
