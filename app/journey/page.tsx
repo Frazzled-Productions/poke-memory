@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore, useMemo } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, useMemo } from "react";
 import { useTranslations, useFormatter } from "next-intl";
 import { useCountUp } from "@/lib/stats/useCountUp";
 import { buildSession, hydrateSession, todayString, DEFAULT_LIMITS } from "@/lib/review/session";
@@ -9,7 +9,7 @@ import { useSeed } from "@/lib/pokemon/SeedContext";
 import type { MasterySnapshot } from "@/lib/stats/dashboard-snapshot";
 import { useDashboardSnapshot, useProvideDashboardSnapshotInput } from "@/components/stats/DashboardSnapshotContext";
 import { EMPTY_SCOPE, type EligibilitySettings } from "@/lib/review/scope";
-import { loadSettings } from "@/lib/settings/persistence";
+import { loadSettings, SETTINGS_SAVED_EVENT } from "@/lib/settings/persistence";
 import { BADGE_CATALOG, type BadgeDefinition } from "@/lib/badges/catalog";
 import { awardNewBadges } from "@/lib/badges/award";
 import { masteredSpeciesIds } from "@/lib/badges/derive";
@@ -35,6 +35,13 @@ import { loadSyncStatus } from "@/lib/sync/persistence";
 import { seedOptsFromSettings } from "@/lib/review/seedOpts";
 import { detectTopMilestone } from "@/lib/journey/milestones";
 import { deriveCloseToMastery, type CloseToMasteryEntry } from "@/lib/journey/closeToMastery";
+import {
+  createJourneyReloadState,
+  isJourneySettingsStorageKey,
+  reduceJourneyReloadState,
+  resolveJourneyLocale,
+  type JourneyReloadState,
+} from "@/lib/journey/settingsReload";
 import { CloseToMastery } from "@/components/journey/CloseToMastery";
 import { LanguageBreakdown } from "@/components/journey/LanguageBreakdown";
 import { OnboardingHint } from "@/components/onboarding/OnboardingHint";
@@ -403,6 +410,8 @@ export default function JourneyPage() {
   const partner = usePartner();
   const { seed } = useSeed();
   const storageVersion = useLocalStorageKey(SESSION_STORAGE_KEY);
+  const [settingsVersion, setSettingsVersion] = useState(0);
+  const reloadStateRef = useRef<JourneyReloadState>(createJourneyReloadState());
   const [cards, setCards] = useState<Awaited<ReturnType<typeof buildSession>> | null>(null);
   const [pokemonNameLocale, setPokemonNameLocale] = useState<AppLocale>("en");
   const [eligibilitySettings, setEligibilitySettings] = useState<EligibilitySettings>({
@@ -421,13 +430,57 @@ export default function JourneyPage() {
   const [closeToMasteryEntries, setCloseToMasteryEntries] = useState<readonly CloseToMasteryEntry[] | null>(null);
   const [practiceSessionsCount, setPracticeSessionsCount] = useState<number | null>(null);
 
+  // Re-run Journey load when settings change in the same tab (e.g. status-bar
+  // language switcher) or another tab, without churning on unrelated UI writes
+  // or self-emitted retroactive badge saves (#2339).
+  useEffect(() => {
+    function handleSettingsSaved() {
+      const transition = reduceJourneyReloadState(reloadStateRef.current, {
+        type: "settingsSaved",
+        settings: loadSettings(),
+      });
+      reloadStateRef.current = transition.state;
+      if (transition.shouldReload) {
+        setSettingsVersion(transition.state.reloadVersion);
+      }
+    }
+    function handleStorage(e: StorageEvent) {
+      if (!isJourneySettingsStorageKey(e.key)) return;
+      const transition = reduceJourneyReloadState(reloadStateRef.current, {
+        type: "storageEvent",
+        key: e.key,
+        settings: loadSettings(),
+      });
+      reloadStateRef.current = transition.state;
+      if (transition.shouldReload) {
+        setSettingsVersion(transition.state.reloadVersion);
+      }
+    }
+    window.addEventListener(SETTINGS_SAVED_EVENT, handleSettingsSaved);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener(SETTINGS_SAVED_EVENT, handleSettingsSaved);
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, []);
+
   useEffect(() => {
     if (seed === null) return; // wait for seed to load
+    let cancelled = false;
     const currentSeed = seed; // capture non-null reference for async closure
     async function load() {
       const settings = loadSettings();
+      reloadStateRef.current = reduceJourneyReloadState(reloadStateRef.current, {
+        type: "loadStarted",
+        settings,
+      }).state;
+      const activeLocale = resolveJourneyLocale(settings);
       const saved = await loadSession();
-      const localOpts = seedOptsFromSettings(settings);
+      if (cancelled) return;
+      const localOpts = seedOptsFromSettings({
+        ...settings,
+        pokemonNameLocale: activeLocale,
+      });
       let sessionCards: ReviewableCard[];
       if (saved !== null) {
         const { cards: hydrated, anyHealed } = hydrateSession(saved.cards, currentSeed.seedPokemon, currentSeed.seedEvolutionCards, undefined, localOpts);
@@ -440,8 +493,9 @@ export default function JourneyPage() {
       } else {
         sessionCards = buildSession(currentSeed.seedPokemon, currentSeed.seedEvolutionCards, undefined, localOpts);
       }
+      if (cancelled) return;
       setCards(sessionCards);
-      setPokemonNameLocale(settings.pokemonNameLocale);
+      setPokemonNameLocale(activeLocale);
       // Defensive: older mocks and pre-#1668 settings blobs may omit `onboarding`.
       setPracticeSessionsCount(settings.onboarding?.practiceSessionsCount ?? 0);
       setEligibilitySettings({
@@ -465,6 +519,7 @@ export default function JourneyPage() {
       const today = todayString(new Date(), tz);
       setCurrentStreak(computeStreak(effectiveDates, today));
       const log = await loadGradeLog();
+      if (cancelled) return;
       setGradeLog(log);
 
       // Retroactive badge award - mirrors the same logic in stats/page.tsx.
@@ -475,9 +530,19 @@ export default function JourneyPage() {
         const masteredIds = masteredSpeciesIds(
           sessionCards,
           false,
-          settings.pokemonNameLocale,
+          activeLocale,
         );
-        awardNewBadges(masteredIds, new Date());
+        reloadStateRef.current = reduceJourneyReloadState(reloadStateRef.current, {
+          type: "awardBadgesStart",
+        }).state;
+        try {
+          awardNewBadges(masteredIds, new Date());
+        } finally {
+          reloadStateRef.current = reduceJourneyReloadState(reloadStateRef.current, {
+            type: "awardBadgesEnd",
+            settings: loadSettings(),
+          }).state;
+        }
       }
       setEarnedBadgeIds(loadSettings().earnedBadges.map((e) => e.id));
 
@@ -493,8 +558,12 @@ export default function JourneyPage() {
         if (!pullIsFresh) {
           try {
             const cloudRows = await pullSession(db, user.id);
+            if (cancelled) return;
             if (cloudRows !== null) {
-              const opts = seedOptsFromSettings(settings);
+              const opts = seedOptsFromSettings({
+                ...settings,
+                pokemonNameLocale: activeLocale,
+              });
               const cloudCards = applyCloudAuthoritative(
                 currentSeed.seedPokemon,
                 currentSeed.seedEvolutionCards,
@@ -505,6 +574,7 @@ export default function JourneyPage() {
               finalCards = cloudCards;
             }
           } catch (err) {
+            if (cancelled) return;
             console.warn("[journey] cloud hydration failed, falling back to local", err);
           }
         }
@@ -520,7 +590,7 @@ export default function JourneyPage() {
           .filter(
             (c) =>
               c.cardType === "name" &&
-              (c.locale ?? "en") === settings.pokemonNameLocale,
+              (c.locale ?? "en") === activeLocale,
           )
           .map((c) => [c.subjectKey, c.state]),
       );
@@ -530,7 +600,7 @@ export default function JourneyPage() {
         totalSpecies: currentSeed.seedPokemon.filter((p) => p.isDefaultForm).length,
         retentionTarget: settings.retentionTarget,
         forceAllMastered: flags.pretendAllMastered,
-        locale: settings.pokemonNameLocale,
+        locale: activeLocale,
       });
       setTimeline(tl);
 
@@ -545,13 +615,16 @@ export default function JourneyPage() {
       const ctm = deriveCloseToMastery(
         finalCards as readonly ReviewableCard[],
         flags.pretendAllMastered,
-        settings.pokemonNameLocale,
+        activeLocale,
       );
       setCloseToMasteryEntries(ctm);
     }
     void load();
+    return () => {
+      cancelled = true;
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageVersion, anyFlagOn, db, user, seed]);
+  }, [storageVersion, settingsVersion, anyFlagOn, db, user, seed]);
 
   // Scope DashboardSnapshotProvider to only the mastery axis on Journey,
   // avoiding computing and discarding 6 unused FSRS/forecast/difficulty axes.
