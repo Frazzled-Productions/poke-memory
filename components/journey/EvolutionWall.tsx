@@ -412,10 +412,10 @@ export function EvolutionWall({
   return (
     <section aria-labelledby={headingId}>
       {/* Section heading + disclosure toggle on the same row */}
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h3
           id={headingId}
-          className={sectionHeadingSm}
+          className={`min-w-0 ${sectionHeadingSm}`}
         >
           {tWidget("heading")}
         </h3>

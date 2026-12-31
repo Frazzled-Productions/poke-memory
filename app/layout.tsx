@@ -31,6 +31,12 @@ import { ServiceWorkerProvider } from "@/components/pwa/ServiceWorkerProvider";
 import { StoragePersistenceRequester } from "@/components/pwa/StoragePersistenceRequester";
 import { PwaBadge } from "@/components/pwa/PwaBadge";
 import { DocumentTitleBadge } from "@/components/pwa/DocumentTitleBadge";
+import {
+  FLOATING_BOTTOM_STACK_CLASS,
+  FLOATING_BOTTOM_STACK_ID,
+  FLOATING_TOP_STACK_CLASS,
+  FLOATING_TOP_STACK_ID,
+} from "@/components/ui/FloatingOverlay";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -147,13 +153,13 @@ export default function RootLayout({
         />
       </head>
       {/*
-        Mobile app-shell: h-[100lvh] pins the body to the large viewport height
-        (874px on iPhone 17 Pro), which is the only viewport unit that resolves
-        to the true visible bottom on a non-scrolling page like Practice. dvh and
-        svh both resolve to innerHeight (853px when the URL bar is visible),
-        which left a 21px gap above the visible bottom. overflow-hidden confines
-        scrolling to the internal content region so the BottomTabBar is always
-        in-flow at the bottom of the visible screen (#1801).
+        Mobile app-shell: h-[100svh] with supports-[height:100dvh]:h-[100dvh]
+        tracks the actual visible viewport height on mobile browsers (including
+        when the Safari/Chrome URL bar expands or collapses), avoiding the
+        100lvh overrun that pushed or detached chrome on short viewports and
+        large-text scaling. overflow-hidden confines scrolling to the internal
+        ScrollRegion while BottomTabBar is fixed cleanly to viewport bottom: 0
+        with matching clearance on MobileNavPaddingWrapper.
 
         On desktop (md+) we revert to normal document scroll: h-auto removes the
         fixed height, min-h-[100svh] preserves the #1728 cold-paint guarantee
@@ -162,7 +168,7 @@ export default function RootLayout({
         tab bar is hidden at md+ via md:hidden so no positioning adjustment is
         needed there.
       */}
-      <body className="h-[100lvh] overflow-hidden flex flex-col md:h-auto md:min-h-[100svh] md:overflow-visible">
+      <body className="h-[100svh] supports-[height:100dvh]:h-[100dvh] overflow-hidden flex flex-col md:h-auto md:min-h-[100svh] md:overflow-visible">
         {/*
           LocaleProvider is wrapped in Suspense so the cookie read it performs
           (resolveLocale → cookies()) is isolated from the static shell.
@@ -266,13 +272,26 @@ export default function RootLayout({
                       <Footer />
                       {/*
                         BottomTabBar is always mounted but returns null internally when
-                        mobileNav === 'hamburger'. The single Suspense boundary here is
-                        sufficient - the component has its own inner Suspense for the
-                        async mastery check.
-                        In-flow (not fixed) as of #1801 - see BottomTabBar.tsx for
-                        the positioning change.
+                        mobileNav === 'hamburger'. Fixed to the viewport bottom on mobile
+                        with safe-area-inset-bottom padding and matching content clearance
+                        on MobileNavPaddingWrapper.
                       */}
                       <BottomTabBar />
+                      {/*
+                        Shared non-squashing floating overlay stacks. Transient banners,
+                        nudges, and toasts portal here so they never shift or compress
+                        page content and never overlap one another.
+                      */}
+                      <div
+                        id={FLOATING_TOP_STACK_ID}
+                        data-floating-overlay="top"
+                        className={FLOATING_TOP_STACK_CLASS}
+                      />
+                      <div
+                        id={FLOATING_BOTTOM_STACK_ID}
+                        data-floating-overlay="bottom"
+                        className={FLOATING_BOTTOM_STACK_CLASS}
+                      />
                     </FavouriteThemeProvider>
                   </DashboardSnapshotProvider>
                 </SuperuserProvider>

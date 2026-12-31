@@ -13,12 +13,16 @@
  * normally, so neither branch applies there.
  */
 
+import { useEffect, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
 
 /** Practice region overflow: fit, but scrollable below 500 px of height. */
 export const SHORT_SCREEN_FIT_CLASS =
   "overflow-hidden [@media(max-height:500px)]:overflow-y-auto";
+
+/** Root font-size threshold (px) above which Practice switches to vertical scroll
+ *  so AX5 large-text users never have flashcards or SpritePicker tiles clipped. */
+const LARGE_TEXT_ROOT_PX = 22;
 
 interface ScrollRegionProps {
   children: ReactNode;
@@ -26,18 +30,53 @@ interface ScrollRegionProps {
 
 export function ScrollRegion({ children }: ScrollRegionProps) {
   const pathname = usePathname();
-  // Practice is the only route that must NOT scroll on mobile.
+  // Practice is the only route that must NOT scroll on standard mobile.
   const fit = pathname === "/";
+  const [largeTextScroll, setLargeTextScroll] = useState(false);
+
+  useEffect(() => {
+    if (!fit || typeof window === "undefined") {
+      setLargeTextScroll(false);
+      return;
+    }
+
+    function checkRootFont() {
+      const rootPx = parseFloat(
+        window.getComputedStyle(document.documentElement).fontSize,
+      );
+      setLargeTextScroll(Number.isFinite(rootPx) && rootPx >= LARGE_TEXT_ROOT_PX);
+    }
+
+    checkRootFont();
+    window.addEventListener("resize", checkRootFont);
+
+    const observer =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(checkRootFont)
+        : null;
+    observer?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style", "class"],
+    });
+    if (document.head) {
+      observer?.observe(document.head, { childList: true });
+    }
+
+    return () => {
+      window.removeEventListener("resize", checkRootFont);
+      observer?.disconnect();
+    };
+  }, [fit]);
 
   return (
     <div
       data-scroll-region
+      data-ax5-scroll={fit && largeTextScroll ? "true" : undefined}
       className={[
         "flex flex-1 flex-col min-h-0",
         // Practice is a fit container, except on very short viewports
-        // (landscape phones, ~375 px tall): there the fixed chrome alone is
-        // taller than the space, so the card collapsed to 0 px and the grade
-        // buttons were clipped with no way to scroll to them.
+        // (landscape phones, ~375 px tall) or AX5 large-text scaling: there
+        // the fixed chrome would squeeze the card and clip sprites/controls.
         fit ? SHORT_SCREEN_FIT_CLASS : "overflow-y-auto",
         "md:overflow-visible",
       ].join(" ")}

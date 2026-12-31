@@ -199,11 +199,12 @@ describe("PokedexFilterBar - closest-to-mastery InfoButton", () => {
     expect(infoBtn).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("panel mentions superuser/pretend-all-mastered behaviour", async () => {
+  it("panel stays customer-facing and omits internal superuser jargon", async () => {
     const user = userEvent.setup();
     renderBar(defaultFilters(), "closest-to-mastery");
     await user.click(screen.getByRole("button", { name: "About Closest to mastery sort" }));
-    expect(screen.getByText(/pretend-all-mastered/)).toBeInTheDocument();
+    expect(screen.getByText(/mastered first/i)).toBeInTheDocument();
+    expect(screen.queryByText(/superuser|pretend-all-mastered/i)).not.toBeInTheDocument();
   });
 });
 

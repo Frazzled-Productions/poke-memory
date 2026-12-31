@@ -293,7 +293,7 @@
     "offline": {
       "downloadHeading": "[Download]",
       "downloadTitle": "[Download for offline use]",
-      "downloadDescription": "[Pre-fetches every sprite and cry so you can practise without a connection. Recommended on Wi-Fi. About 166 MB.]",
+      "downloadDescription": "[Downloads every sprite and cry so you can practise without a connection. Recommended on Wi-Fi. About 166 MB.]",
       "storageUsage": "[Using {usedGb} of {totalGb} available.]",
       "downloadedOn": "[Downloaded on {date}.]",
       "downloadButton": "[Download]",
@@ -654,7 +654,7 @@
       "formCategoryMega": "[Mega Evolutions]",
       "formCategoryGmax": "[Gigantamax]",
       "formCategoryPrimal": "[Primal Reversion]",
-      "noAlternateForms": "[No alternate forms in the current seed.]",
+      "noAlternateForms": "[No alternate forms available.]",
       "matchCount": "[{match} of {total} Pokémon match]",
       "hiddenCardsPaused": "[Hidden cards are paused: their review dates shift forward by the time they're hidden, so removing the scope won't flood your queue with overdue reviews.]",
       "presetFavourites": "[Favourites]",
@@ -691,7 +691,7 @@
     },
     "offlineDownloadNudge": {
       "title": "[Practising offline? Download for speed]",
-      "body": "[Sprites loading slowly? Pre-fetch every sprite and cry (about 166 MB) so practice works instantly, even with no connection.]",
+      "body": "[Sprites loading slowly? Download every sprite and cry (about 166 MB) so practice loads instantly, even offline.]",
       "cta": "[Open offline download]"
     },
     "higherOrLowerNudge": {
@@ -700,7 +700,7 @@
     },
     "masteryBlockersNudge": {
       "title": "[Tip: close the mastery gap faster]",
-      "body": "[Use the \"Almost mastered\" scope filter to drill only the lagging direction of species where one side is already done.]"
+      "body": "[Use the \"Almost mastered\" filter in Scope to practise just the unfinished side of Pokémon you are nearly done with.]"
     }
   },
   "review": {
@@ -790,7 +790,7 @@
     "sortAlphabetical": "[Alphabetical]",
     "sortClosestToMastery": "[Closest to mastery]",
     "sortClosestToMasteryInfoAriaLabel": "[About Closest to mastery sort]",
-    "sortClosestToMasteryInfoPanel": "[Puts Pokémon you are closest to mastering at the top: mastered first, then those you are learning (by review count and interval), then those not yet started. When pretend-all-mastered is on in superuser mode, the sort degenerates to national order.]",
+    "sortClosestToMasteryInfoPanel": "[Puts Pokémon you are closest to mastering at the top: mastered first, then those you are learning (by review count and interval), then those not yet started.]",
     "masteryAll": "[All]",
     "masteryNew": "[New]",
     "masteryLearning": "[Learning]",
@@ -1012,7 +1012,7 @@
     },
     "gameBreakdown": {
       "heading": "[By game]",
-      "noData": "[No game data available. Re-seed the Pokémon data to enable this view.]",
+      "noData": "[No game data available right now.]",
       "listAriaLabel": "[Mastery by game generation]",
       "speciesMastered": "[{mastered}/{total} species mastered]",
       "gameListAriaLabel": "[{name} games]",

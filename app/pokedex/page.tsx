@@ -93,7 +93,7 @@ export default function PokedexPage() {
         </h1>
         <p className={`mb-8 ${mutedText} tabular-nums`}>
           {cards === null ? (
-            <span className="inline-block h-4 w-36 animate-pulse rounded bg-zinc-200 dark:bg-zinc-800" />
+            <span className="inline-block h-4 w-36 max-w-full animate-pulse rounded bg-zinc-200 dark:bg-zinc-800" />
           ) : (
             t("introduced", {
               introduced: format.number(introduced),

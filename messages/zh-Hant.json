@@ -293,7 +293,7 @@
     "offline": {
       "downloadHeading": "下載",
       "downloadTitle": "下載離線內容",
-      "downloadDescription": "預先擷取所有精靈圖和叫聲，以便在無網路時也能練習。建議在 Wi-Fi 下使用。約 166 MB。",
+      "downloadDescription": "下載所有精靈圖和叫聲，以便在無網路時也能練習。建議在 Wi-Fi 下使用。約 166 MB。",
       "storageUsage": "已使用 {usedGb}，共 {totalGb}。",
       "downloadedOn": "已於 {date} 下載。",
       "downloadButton": "下載",
@@ -654,7 +654,7 @@
       "formCategoryMega": "超級進化",
       "formCategoryGmax": "超極巨化",
       "formCategoryPrimal": "原始回歸",
-      "noAlternateForms": "當前種子中沒有異形態。",
+      "noAlternateForms": "暫無可用的異形態。",
       "matchCount": "{total} 隻中有 {match} 隻符合",
       "hiddenCardsPaused": "隱藏的卡片已暫停：它們的複習日期會向後推移，因此刪除範圍不會讓過期卡片湧入佇列。",
       "presetFavourites": "最愛",
@@ -691,7 +691,7 @@
     },
     "offlineDownloadNudge": {
       "title": "離線練習？下載以提升速度",
-      "body": "精靈圖載入緩慢？預先擷取所有精靈圖和叫聲（約 166 MB），即使沒有網路也能即時練習。",
+      "body": "精靈圖載入緩慢？下載所有精靈圖和叫聲（約 166 MB），即使離線也能即時載入練習。",
       "cta": "開啟離線下載"
     },
     "higherOrLowerNudge": {
@@ -700,7 +700,7 @@
     },
     "masteryBlockersNudge": {
       "title": "提示：更快縮小掌握差距",
-      "body": "使用「即將掌握」範圍篩選器，專門練習一側已完成的種類中落後方向的卡片。"
+      "body": "在範圍中使用「即將掌握」篩選器，專門練習即將完成的寶可夢中尚未掌握的那一側。"
     }
   },
   "review": {
@@ -790,7 +790,7 @@
     "sortAlphabetical": "字母順序",
     "sortClosestToMastery": "最接近掌握",
     "sortClosestToMasteryInfoAriaLabel": "關於「最接近掌握」排序",
-    "sortClosestToMasteryInfoPanel": "將你最接近掌握的寶可夢排在最前面：已掌握的在最前，其次是學習中的（按複習次數和間隔排序），最後是未開始的。在超級使用者模式下開啟假設全部已掌握時，排序將退化為全國圖鑑編號順序。",
+    "sortClosestToMasteryInfoPanel": "將你最接近掌握的寶可夢排在最前面：已掌握的在最前，其次是學習中的（按複習次數和間隔排序），最後是未開始的。",
     "masteryAll": "全部",
     "masteryNew": "未開始",
     "masteryLearning": "學習中",
@@ -1012,7 +1012,7 @@
     },
     "gameBreakdown": {
       "heading": "按遊戲",
-      "noData": "無遊戲資料。請重新植入 Pokémon 資料以啟用此視圖。",
+      "noData": "暫時沒有可用的遊戲資料。",
       "listAriaLabel": "按世代的掌握情況",
       "speciesMastered": "{mastered}/{total} 種族已掌握",
       "gameListAriaLabel": "{name} 遊戲列表",
