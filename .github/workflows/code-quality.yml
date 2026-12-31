@@ -1,0 +1,58 @@
+name: Code quality
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  duplication:
+    uses: Frazzled-Productions/.github/.github/workflows/code-duplication.yml@ca2a766e85ed198ef702a55b9e8d7604375613e6
+    with:
+      # Also compare fingerprints to the live base, including on the adoption PR.
+      baseline-count: 105
+
+  knip:
+    uses: Frazzled-Productions/.github/.github/workflows/knip.yml@ca2a766e85ed198ef702a55b9e8d7604375613e6
+    with:
+      # Pin a version outside the repository's npm cooldown.
+      knip-version: '6.57.0'
+      max-issues: 177
+      # The shared ceiling alone would allow swapping one finding for another.
+      # Require the inventory to shrink in the same PR as each cleanup.
+      install-command: |
+        npm ci
+        npx --yes --package knip@6.57.0 knip --no-exit-code --reporter json > "$RUNNER_TEMP/knip.json"
+        jq -r -f .github/knip.jq "$RUNNER_TEMP/knip.json" > "$RUNNER_TEMP/knip.jsonl"
+        diff -u .github/knip.jsonl "$RUNNER_TEMP/knip.jsonl"
+
+  inventory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          path: base
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Allow only removals from the Knip inventory
+        env:
+          TARGET: ${{ github.base_ref || github.ref_name }}
+        run: |
+          if test -f base/.github/knip.jsonl; then
+            export LC_ALL=C
+            comm -13 <(sort base/.github/knip.jsonl) <(sort .github/knip.jsonl) > additions
+            cat additions
+            test ! -s additions
+          elif test "$TARGET" != main; then
+            # Bootstrap qa. By first promotion its approved inventory may have shrunk.
+            echo 'ae9763e75c0c1ac8143612af4e9b1c48d8d60aa862604b8b326d7477fd2d2f4f  .github/knip.jsonl' | sha256sum -c -
+          fi

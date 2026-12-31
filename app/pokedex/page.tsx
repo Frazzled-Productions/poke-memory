@@ -1,5 +1,6 @@
 "use client";
 
+import CompetitiveCards from "@/components/pokedex/CompetitiveCards";
 import { useEffect, useMemo, useState, Suspense } from "react";
 import { useTranslations, useFormatter } from "next-intl";
 import { mutedText, pageTitle } from "@/lib/utils/class-names";
@@ -105,6 +106,7 @@ export default function PokedexPage() {
           <LoadingSkeleton />
         ) : (
           <Suspense fallback={<LoadingSkeleton />}>
+            <CompetitiveCards pokemon={defaultFormPokemon} />
             <PokedexFiltered enrichedPokemon={enrichedPokemon} />
           </Suspense>
         )}
