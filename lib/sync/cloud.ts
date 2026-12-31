@@ -145,23 +145,32 @@ export type CloudRow = {
 };
 
 /**
- * Returns true when the user already has at least one card_review row in the
- * cloud. Used by the conflict-picker to decide whether to show a merge prompt.
+ * Checks whether the user already has at least one `card_reviews` row in the
+ * cloud. Used by `/auth/callback-complete` to decide whether to show the
+ * conflict picker.
+ *
+ * Returns:
+ *   - `true` when the query succeeded and at least one row exists;
+ *   - `false` when the query succeeded and confirmed zero rows;
+ *   - `null` when the query failed, threw, or returned no finite numeric count
+ *     (so callers never mistake an unreachable cloud for an empty one, #2335).
  */
 export async function hasCloudData(
   client: DataClient,
   userId: string,
-): Promise<boolean> {
+): Promise<boolean | null> {
   try {
     const { count, error } = await client
       .from("card_reviews")
       .select("card_type", { count: "exact", head: true })
       .eq("user_id", userId)
       .limit(1);
-    if (error) return false;
-    return (count ?? 0) > 0;
+    if (error || typeof count !== "number" || !Number.isFinite(count)) {
+      return null;
+    }
+    return count > 0;
   } catch {
-    return false;
+    return null;
   }
 }
 
