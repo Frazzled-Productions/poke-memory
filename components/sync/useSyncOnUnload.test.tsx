@@ -24,6 +24,7 @@ vi.mock("@/lib/sync/persistence", () => ({
   saveSyncStatus: vi.fn(),
   savePendingQueue: vi.fn(),
   clearPendingQueue: vi.fn(),
+  clearPendingQueueIdbMirror: vi.fn(),
 }));
 
 vi.mock("@/lib/sync/backgroundSync", () => ({
@@ -39,7 +40,13 @@ vi.mock("@/lib/sync/structuralError", () => ({
   resetStructuralProbe: vi.fn(),
 }));
 
-import { loadSyncStatus, saveSyncStatus, savePendingQueue, clearPendingQueue } from "@/lib/sync/persistence";
+import {
+  loadSyncStatus,
+  saveSyncStatus,
+  savePendingQueue,
+  clearPendingQueue,
+  clearPendingQueueIdbMirror,
+} from "@/lib/sync/persistence";
 import { registerBackgroundSync } from "@/lib/sync/backgroundSync";
 import { markStructuralSyncError } from "@/lib/sync/structuralError";
 import type { UnsyncedSnapshot } from "@/lib/sync/usePerGradeSync";
@@ -356,20 +363,27 @@ describe("useSyncOnUnload - pre-beacon queue persistence (#1288)", () => {
     expect(callOrder.indexOf("savePendingQueue")).toBeLessThan(callOrder.indexOf("fetch"));
   });
 
-  it("clears the queue after a successful sendBeacon (pagehide)", () => {
+  it("keeps the localStorage queue and clears only the IDB mirror after sendBeacon queues (pagehide, #2479)", () => {
     beacon.mockReturnValue(true);
     renderHook(() => useSyncOnUnload(FAKE_CLIENT, FAKE_USER, mockUnsynced(2)));
     act(() => firePagehide());
 
-    expect(clearPendingQueue).toHaveBeenCalled();
+    // localStorage queue must stay until confirmed by a later pull or drain,
+    // because sendBeacon cannot observe a 401/403/502 server refusal.
+    expect(savePendingQueue).toHaveBeenCalledWith(expect.any(Array), { mirrorIdb: false });
+    expect(clearPendingQueue).not.toHaveBeenCalled();
+    expect(clearPendingQueueIdbMirror).toHaveBeenCalledOnce();
   });
 
-  it("does NOT clear the queue after a failed sendBeacon (pagehide)", () => {
+  it("mirrors the queue to IDB and does NOT clear it after a failed sendBeacon (pagehide)", () => {
     beacon.mockReturnValue(false);
     renderHook(() => useSyncOnUnload(FAKE_CLIENT, FAKE_USER, mockUnsynced(2)));
     act(() => firePagehide());
 
     expect(clearPendingQueue).not.toHaveBeenCalled();
+    expect(clearPendingQueueIdbMirror).not.toHaveBeenCalled();
+    // Full savePendingQueue (with IDB mirror) runs so Background Sync can replay it.
+    expect(savePendingQueue).toHaveBeenLastCalledWith(expect.any(Array));
   });
 
   it("clears the queue after a successful fetch (visibilitychange)", async () => {

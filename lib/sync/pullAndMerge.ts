@@ -4,6 +4,7 @@ import {
   mergeCloudIntoLocalSilent,
   maxCloudUpdatedAt,
   findInFlightGradedKeys,
+  pushSingleCard,
 } from "@/lib/sync/cloud";
 import { isLaterInstant } from "@/lib/sync/instant";
 import {
@@ -17,7 +18,16 @@ import { pullStreak, mergeStreak } from "@/lib/sync/streak";
 import { pullGradeLog, mergeGradeLog } from "@/lib/sync/gradeLog";
 import { repushLocalGradeLog } from "@/lib/sync/gradeLogRepush";
 import { pullPushSubscriptionCount } from "@/lib/sync/pushSubscriptions";
-import { loadSyncStatus, saveSyncStatus } from "@/lib/sync/persistence";
+import {
+  loadSyncStatus,
+  saveSyncStatus,
+  loadPendingQueue,
+  savePendingQueue,
+  clearPendingQueue,
+} from "@/lib/sync/persistence";
+import { selectUnsentPendingCards } from "@/lib/storage/archiveMerge";
+import { heldCardPushKeys } from "@/lib/sync/heldGrade";
+import { pageIsStale } from "@/lib/sync/deviceOwner";
 import { readSession, mergeSessionAtomic, bumpSessionStorageKey } from "@/lib/review/persistence";
 import { buildSession, DEFAULT_LIMITS, type ReviewableCard } from "@/lib/review/session";
 import { DEFAULT_SETTINGS, hasStoredSettings, loadSettings, saveSettings, resolveActiveLocale } from "@/lib/settings/persistence";
@@ -628,6 +638,47 @@ export async function pullAndMerge(
       console.warn("[pullAndMerge] push-subscription pull failed (non-fatal)", e);
     }
 
+    // Reconcile any persisted pending-grade queue against the freshly pulled
+    // cloud rows (#2479). Cards already confirmed in `cloudRows` (e.g. a
+    // pagehide beacon the server accepted) are pruned with zero pushes; cards
+    // still ahead of cloud (e.g. a refused beacon or a retried partial archive)
+    // are pushed best-effort after the pull, honouring pull-before-push.
+    let pendingQueueCleared = false;
+    if (!superuserPaused && !pageIsStale()) {
+      try {
+        const queued = loadPendingQueue();
+        if (queued.length > 0) {
+          const { remaining, confirmedCount } = selectUnsentPendingCards(
+            queued,
+            cloudRows,
+            heldCardPushKeys(),
+          );
+          if (remaining.length === 0) {
+            clearPendingQueue();
+            pendingQueueCleared = true;
+          } else if (loadSyncStatus().structuralSyncError !== null) {
+            if (confirmedCount > 0) savePendingQueue(remaining);
+          } else {
+            const results = await Promise.allSettled(
+              remaining.map((card) => pushSingleCard(client, userId, card)),
+            );
+            const stillFailed = remaining.filter((_, i) => {
+              const r = results[i];
+              return r.status === "rejected" || (r.status === "fulfilled" && r.value === "failed");
+            });
+            if (stillFailed.length === 0) {
+              clearPendingQueue();
+              pendingQueueCleared = true;
+            } else {
+              savePendingQueue(stillFailed);
+            }
+          }
+        }
+      } catch (e) {
+        console.warn("[pullAndMerge] pending-queue reconcile failed (non-fatal)", e);
+      }
+    }
+
     const latestSyncStatus = loadSyncStatus();
     // On an incremental pull that returned zero modified rows, keep the
     // previous server-derived `lastPullAt` cursor rather than advancing to the
@@ -638,6 +689,9 @@ export async function pullAndMerge(
         : maxCloudUpdatedAt(cloudRows);
     saveSyncStatus({
       ...latestSyncStatus,
+      ...(pendingQueueCleared && latestSyncStatus.lastPushFailed
+        ? { lastPushFailed: false, failedCardCount: 0, lastPushAt: new Date().toISOString() }
+        : {}),
       lastPullAt: nextLastPullAt,
       lastSettingsPullAt: nextLastSettingsPullAt,
       lastSeenResetAt: pulledRow?.lastResetAt ?? latestSyncStatus.lastSeenResetAt,

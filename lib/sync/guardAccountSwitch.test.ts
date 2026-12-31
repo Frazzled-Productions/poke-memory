@@ -12,6 +12,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const mockArchive = vi.fn((_userId: string): Promise<boolean> => Promise.resolve(true));
 const mockRestore = vi.fn((_userId: string): Promise<boolean> => Promise.resolve(true));
+const mockRetryArchive = vi.fn<(userId: string) => Promise<boolean>>(() => Promise.resolve(true));
 const mockDrop = vi.fn((_userId: string): Promise<void> => Promise.resolve());
 const mockClearIdb = vi.fn((): Promise<boolean> => Promise.resolve(true));
 const mockClearIdbUserData = vi.fn((): Promise<boolean> => Promise.resolve(true));
@@ -19,6 +20,7 @@ const mockClearIdbUserData = vi.fn((): Promise<boolean> => Promise.resolve(true)
 vi.mock("@/lib/storage/userArchive", () => ({
   archiveUserData: (...args: [string]) => mockArchive(...args),
   restoreUserData: (...args: [string]) => mockRestore(...args),
+  retryPendingArchiveRestore: (...args: [string]) => mockRetryArchive(...args),
   dropArchive: (...args: [string]) => mockDrop(...args),
   clearIdbPendingQueue: () => mockClearIdb(),
   clearIdbUserData: () => mockClearIdbUserData(),
@@ -74,6 +76,7 @@ beforeEach(() => {
 
   mockArchive.mockClear();
   mockRestore.mockClear();
+  mockRetryArchive.mockClear();
   mockClearIdb.mockClear();
   mockClearIdbUserData.mockClear();
 });
@@ -89,6 +92,7 @@ describe("guest path (ownerUserId === null)", () => {
 
     expect(mockArchive).not.toHaveBeenCalled();
     expect(mockRestore).not.toHaveBeenCalled();
+    expect(mockRetryArchive).not.toHaveBeenCalled();
     expect(mockClearIdb).not.toHaveBeenCalled();
     expect(mockClearIdbUserData).not.toHaveBeenCalled();
   });
@@ -121,6 +125,8 @@ describe("same-user path (ownerUserId === incomingUserId)", () => {
 
     expect(mockArchive).not.toHaveBeenCalled();
     expect(mockRestore).not.toHaveBeenCalled();
+    expect(mockRetryArchive).toHaveBeenCalledOnce();
+    expect(mockRetryArchive).toHaveBeenCalledWith("user-A");
     expect(mockClearIdb).not.toHaveBeenCalled();
     expect(mockClearIdbUserData).not.toHaveBeenCalled();
   });

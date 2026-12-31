@@ -32,6 +32,19 @@
 
 import { idbTryDelete, idbTryGet, idbTryPut } from "@/lib/idb/db";
 import {
+  extractAheadArchivedCards,
+  isArchiveBlob,
+  mergeArchiveBlobs,
+  mergeArchiveValue,
+  mergePendingQueueCards,
+  type ArchiveBlob,
+} from "@/lib/storage/archiveMerge";
+import {
+  loadPendingQueue,
+  loadSyncStatus,
+  savePendingQueue,
+} from "@/lib/sync/persistence";
+import {
   KEY_REVIEW_SESSION,
   KEY_GRADE_LOG,
   KEY_STREAK,
@@ -73,17 +86,88 @@ const IDB_ARCHIVE_KEYS = [
 
 const MT_BANNER_PREFIX = "poke-memory:mt-banner-dismissed";
 
-type ArchiveBlob = {
-  /** Version tag - increment if the shape changes to allow forward-compat guards. */
-  v: 1;
-  ls: Record<string, string>;
-  idb: Record<string, string>;
-};
+function parseArchiveBlob(raw: string | null): ArchiveBlob | null {
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isArchiveBlob(parsed)) {
+      console.warn("[userArchive] malformed archive blob, ignoring");
+      return null;
+    }
+    return parsed;
+  } catch {
+    console.warn("[userArchive] malformed archive blob, ignoring");
+    return null;
+  }
+}
+
+function setArchiveRestorePending(pending: boolean): void {
+  try {
+    const status = loadSyncStatus();
+    if (Boolean(status.archiveRestorePending) === pending) return;
+    // Write directly without dispatching a synthetic KEY_SYNC_STATUS StorageEvent,
+    // because restoreUserData runs while KEY_ACCOUNT_SWITCH is still set and an
+    // extra StorageEvent would trigger AuthProvider's stale-tab reload listener.
+    const next = { ...status };
+    if (pending) next.archiveRestorePending = true;
+    else delete next.archiveRestorePending;
+    window.localStorage.setItem(KEY_SYNC_STATUS, JSON.stringify(next));
+  } catch {
+    // Best-effort hint.
+  }
+}
+
+function hasPendingArchiveHint(userId: string): boolean {
+  try {
+    if (window.localStorage.getItem(userArchiveKey(userId)) !== null) return true;
+  } catch {
+    // Fall through to status flag.
+  }
+  return loadSyncStatus().archiveRestorePending === true;
+}
+
+async function readArchiveBlob(
+  userId: string,
+): Promise<{ blob: ArchiveBlob; fromIdb: boolean } | null> {
+  const ls = window.localStorage;
+  const archiveKey = userArchiveKey(userId);
+  const lsRaw = ls.getItem(archiveKey);
+  if (lsRaw !== null) {
+    const blob = parseArchiveBlob(lsRaw);
+    return blob ? { blob, fromIdb: false } : null;
+  }
+  const read = await idbTryGet(archiveKey);
+  const idbRaw = read.status === "ok" ? read.value : null;
+  const blob = parseArchiveBlob(idbRaw);
+  return blob ? { blob, fromIdb: true } : null;
+}
+
+async function writeArchiveBlob(
+  userId: string,
+  blob: ArchiveBlob,
+  clearStaleIdb = false,
+): Promise<boolean> {
+  const ls = window.localStorage;
+  const archiveKey = userArchiveKey(userId);
+  const json = JSON.stringify(blob);
+  try {
+    ls.setItem(archiveKey, json);
+    if (clearStaleIdb) await idbTryDelete([archiveKey]);
+    return true;
+  } catch {
+    // Too big for localStorage. An older archive there would be restored first.
+    if (!(await idbTryPut(archiveKey, json))) return false;
+    ls.removeItem(archiveKey);
+    return true;
+  }
+}
 
 /**
  * Snapshot the current user's full local state into a single JSON blob stored
  * under `poke-memory:user-archive:<userId>`, in localStorage or, when it does not
- * fit there, in IndexedDB (#2214).
+ * fit there, in IndexedDB (#2214). If an un-restored archive already exists for
+ * this user (from an earlier partial restore), its keys are merged into the new
+ * snapshot so unsent grades are never overwritten (#2479).
  *
  * Returns whether everything was read and kept. The originals are deleted next, and
  * grades not yet pushed exist nowhere else.
@@ -115,11 +199,15 @@ export async function archiveUserData(userId: string): Promise<boolean> {
       }
     }
 
-    // Snapshot IDB keys in parallel. idbTryGet, because the originals are deleted
-    // next: one failed read must not leave the cards out of the archive.
-    const idbValues = await Promise.all(
-      IDB_ARCHIVE_KEYS.map(async (key) => ({ key, read: await idbTryGet(key) })),
-    );
+    // Snapshot IDB keys, checking for a leftover IDB archive only when hinted.
+    const archiveKey = userArchiveKey(userId);
+    const existingLsRaw = ls.getItem(archiveKey);
+    const checkIdbArchive =
+      existingLsRaw === null && loadSyncStatus().archiveRestorePending === true;
+    const [idbValues, existingIdbRead] = await Promise.all([
+      Promise.all(IDB_ARCHIVE_KEYS.map(async (key) => ({ key, read: await idbTryGet(key) }))),
+      checkIdbArchive ? idbTryGet(archiveKey) : Promise.resolve(null),
+    ]);
     const idbData: Record<string, string> = {};
     for (const { key, read } of idbValues) {
       // A database that does not open or holds a corrupt non-string record may
@@ -136,18 +224,14 @@ export async function archiveUserData(userId: string): Promise<boolean> {
       if (read.status === "ok" && read.value !== null) idbData[key] = read.value;
     }
 
-    const blob: ArchiveBlob = { v: 1, ls: lsData, idb: idbData };
-    const archiveKey = userArchiveKey(userId);
-    const json = JSON.stringify(blob);
-    try {
-      ls.setItem(archiveKey, json);
-      return true;
-    } catch {
-      // Too big for localStorage. An older archive there would be restored first.
-      if (!(await idbTryPut(archiveKey, json))) return false;
-      ls.removeItem(archiveKey);
-      return true;
-    }
+    const currentBlob: ArchiveBlob = { v: 1, ls: lsData, idb: idbData };
+    // Preserve any un-restored keys left behind by an earlier partial restore (#2479).
+    const existingRaw =
+      existingLsRaw ?? (existingIdbRead?.status === "ok" ? existingIdbRead.value : null);
+    const existingBlob = parseArchiveBlob(existingRaw);
+    const fromIdb = existingLsRaw === null && existingBlob !== null;
+    const blob = existingBlob ? mergeArchiveBlobs(existingBlob, currentBlob) : currentBlob;
+    return await writeArchiveBlob(userId, blob, fromIdb);
   } catch (e) {
     console.warn("[userArchive] archiveUserData failed:", e);
     return false;
@@ -174,44 +258,40 @@ export async function restoreUserData(userId: string): Promise<boolean> {
 
   try {
     const ls = window.localStorage;
-    const archiveKey = userArchiveKey(userId);
-    let raw = ls.getItem(archiveKey);
-    if (raw === null) {
-      const read = await idbTryGet(archiveKey);
-      raw = read.status === "ok" ? read.value : null;
-    }
-    // No archive, a fresh start for this user here, or one that could not be read just
-    // now. Either way there is nothing to drop.
-    if (raw === null) return false;
-
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      (parsed as ArchiveBlob).v !== 1
-    ) {
-      console.warn("[userArchive] restoreUserData: malformed archive blob, ignoring");
-      return false;
-    }
-    const blob = parsed as ArchiveBlob;
+    const found = await readArchiveBlob(userId);
+    if (found === null) return false;
+    const { blob } = found;
 
     let complete = true;
-    const toLocalStorage = (key: string, val: string) => {
+    const toLocalStorage = (key: string, val: string): boolean => {
       try {
         ls.setItem(key, val);
+        return true;
       } catch {
         // Quota - skip this key but keep restoring others.
         complete = false;
+        return false;
       }
     };
     for (const [key, val] of Object.entries(blob.ls)) toLocalStorage(key, val);
 
     await Promise.all(
       Object.entries(blob.idb).map(async ([key, val]) => {
-        // The queue's IndexedDB copy is in another format, for the service worker.
-        if (!(await idbTryPut(key, val)) && key !== KEY_PENDING_GRADE_QUEUE) toLocalStorage(key, val);
+        if (await idbTryPut(key, val)) return;
+        // The queue's IndexedDB copy is in CloudRow[] format for the service
+        // worker: do not write it into localStorage, but mark incomplete so the
+        // archive is kept and retried (#2479).
+        if (key === KEY_PENDING_GRADE_QUEUE) {
+          complete = false;
+          return;
+        }
+        toLocalStorage(key, val);
       }),
     );
+
+    if (!complete) {
+      setArchiveRestorePending(true);
+    }
 
     // Notify same-tab subscribers of the restored data.
     try {
@@ -223,6 +303,119 @@ export async function restoreUserData(userId: string): Promise<boolean> {
     return complete;
   } catch (e) {
     console.warn("[userArchive] restoreUserData failed (non-fatal):", e);
+    return false;
+  }
+}
+
+/**
+ * Retries restoring any archive left behind when an earlier restore for
+ * `userId` hit quota or failed to write a key (#2479).
+ *
+ * Safe on a live device already owned by `userId`: every key is merged via
+ * `mergeArchiveValue` so newer grades, settings, or sync cursors are never
+ * overwritten, and any archived reviewed cards ahead of the device's session
+ * are also merged into `KEY_PENDING_GRADE_QUEUE` so they reach the cloud.
+ *
+ * Drops the archive once every remaining key succeeds; otherwise shrinks it
+ * (best-effort) to only the keys that still failed so the next load retries.
+ */
+export async function retryPendingArchiveRestore(userId: string): Promise<boolean> {
+  if (typeof window === "undefined") return true;
+  if (!hasPendingArchiveHint(userId)) return true;
+
+  try {
+    const ls = window.localStorage;
+    const found = await readArchiveBlob(userId);
+    if (found === null) {
+      setArchiveRestorePending(false);
+      return true;
+    }
+    const { blob, fromIdb } = found;
+
+    const failedLs: Record<string, string> = {};
+    const failedIdb: Record<string, string> = {};
+    const aheadCards: ReturnType<typeof extractAheadArchivedCards> = [];
+    let anyWritten = false;
+
+    for (const [key, archivedVal] of Object.entries(blob.ls)) {
+      const currentVal = ls.getItem(key);
+      if (key === KEY_REVIEW_SESSION) {
+        aheadCards.push(...extractAheadArchivedCards(archivedVal, currentVal));
+      }
+      const merged = mergeArchiveValue(key, "ls", archivedVal, currentVal);
+      try {
+        ls.setItem(key, merged);
+        anyWritten = true;
+      } catch {
+        failedLs[key] = archivedVal;
+      }
+    }
+
+    await Promise.all(
+      Object.entries(blob.idb).map(async ([key, archivedVal]) => {
+        const read = await idbTryGet(key);
+        const currentIdb = read.status === "ok" ? read.value : null;
+        const currentVal =
+          currentIdb ?? (key === KEY_REVIEW_SESSION ? ls.getItem(key) : null);
+        if (key === KEY_REVIEW_SESSION) {
+          aheadCards.push(...extractAheadArchivedCards(archivedVal, currentVal));
+        }
+        const merged = mergeArchiveValue(key, "idb", archivedVal, currentVal);
+        if (await idbTryPut(key, merged)) {
+          anyWritten = true;
+          return;
+        }
+        if (key === KEY_PENDING_GRADE_QUEUE) {
+          failedIdb[key] = archivedVal;
+          return;
+        }
+        try {
+          ls.setItem(key, merged);
+          anyWritten = true;
+        } catch {
+          failedIdb[key] = archivedVal;
+        }
+      }),
+    );
+
+    if (aheadCards.length > 0) {
+      const mergedQueue = mergePendingQueueCards(aheadCards, loadPendingQueue());
+      const mergedJson = JSON.stringify(mergedQueue);
+      try {
+        ls.setItem(KEY_PENDING_GRADE_QUEUE, mergedJson);
+        savePendingQueue(mergedQueue);
+        anyWritten = true;
+      } catch {
+        failedLs[KEY_PENDING_GRADE_QUEUE] = mergeArchiveValue(
+          KEY_PENDING_GRADE_QUEUE,
+          "ls",
+          mergedJson,
+          failedLs[KEY_PENDING_GRADE_QUEUE] ?? null,
+        );
+      }
+    }
+
+    if (anyWritten) {
+      try {
+        window.dispatchEvent(new StorageEvent("storage", { key: KEY_REVIEW_SESSION }));
+        window.dispatchEvent(new StorageEvent("storage", { key: KEY_GRADE_LOG }));
+      } catch {
+        // Older browsers / non-standard envs.
+      }
+    }
+
+    if (Object.keys(failedLs).length === 0 && Object.keys(failedIdb).length === 0) {
+      await dropArchive(userId);
+      setArchiveRestorePending(false);
+      return true;
+    }
+
+    // Best-effort shrink to only the keys that still failed.
+    setArchiveRestorePending(true);
+    await writeArchiveBlob(userId, { v: 1, ls: failedLs, idb: failedIdb }, fromIdb);
+    return false;
+  } catch (e) {
+    console.warn("[userArchive] retryPendingArchiveRestore failed (non-fatal):", e);
     return false;
   }
 }

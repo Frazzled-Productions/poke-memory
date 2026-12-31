@@ -69,6 +69,12 @@ export type SyncStatus = {
    * and this goes once the sign-in page or a whole pull has dealt with the cards.
    */
   claimPending?: boolean;
+  /**
+   * True when an earlier archive restore for `ownerUserId` was only partial
+   * (e.g. quota prevented writing a key), so the next load or account switch
+   * must check IndexedDB as well as localStorage for the leftover archive (#2479).
+   */
+  archiveRestorePending?: boolean;
 };
 
 const ZERO: SyncStatus = {
@@ -102,6 +108,7 @@ function parseSyncStatus(raw: string): SyncStatus {
     structuralSyncError: typeof obj.structuralSyncError === "string" ? obj.structuralSyncError : null,
     ownerUserId: typeof obj.ownerUserId === "string" ? obj.ownerUserId : null,
     ...(obj.claimPending === true && { claimPending: true }),
+    ...(obj.archiveRestorePending === true && { archiveRestorePending: true }),
   };
 }
 
@@ -241,9 +248,13 @@ function parsePendingQueue(raw: string): ReviewableCard[] {
  * best-effort; errors are swallowed so a quota-full condition never interrupts
  * the review session.
  */
-export function savePendingQueue(queue: ReviewableCard[]): void {
+export function savePendingQueue(
+  queue: ReviewableCard[],
+  options?: { mirrorIdb?: boolean },
+): void {
   if (typeof window === "undefined") return;
   writeLocalStorage(PENDING_QUEUE_KEY, queue);
+  if (options?.mirrorIdb === false) return;
   // Mirror to IDB so the service worker can read the queue on Background Sync.
   // The IDB copy is stored as CloudRow[] (snake_case, with appTypeToDbType
   // applied) because the SW cannot import app modules and must be able to POST
@@ -253,6 +264,18 @@ export function savePendingQueue(queue: ReviewableCard[]): void {
   // Each row names its owner, so the server refuses it under another's cookie.
   const user_id = loadSyncStatus().ownerUserId ?? undefined;
   void idbSet(PENDING_QUEUE_KEY, JSON.stringify(toCloudRows(queue).map((row) => ({ ...row, user_id }))));
+}
+
+/**
+ * Removes ONLY the IndexedDB mirror of the pending-grade queue, keeping the
+ * localStorage queue intact. Used on `pagehide` after `sendBeacon` accepts a
+ * payload: the service worker should not fire a duplicate Background Sync
+ * push (#1072), while the localStorage copy stays until a later pull or drain
+ * confirms the server accepted the beacon (#2479).
+ */
+export function clearPendingQueueIdbMirror(): void {
+  if (typeof window === "undefined" || pageIsStale()) return;
+  void idbDelete(PENDING_QUEUE_KEY);
 }
 
 /**

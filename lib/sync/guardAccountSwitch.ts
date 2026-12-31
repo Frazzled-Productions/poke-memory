@@ -39,6 +39,7 @@ import {
   archiveUserData,
   dropArchive,
   restoreUserData,
+  retryPendingArchiveRestore,
   clearIdbPendingQueue,
   clearIdbUserData,
 } from "@/lib/storage/userArchive";
@@ -138,8 +139,12 @@ function mark(state: SwitchUnderWay | null): void {
  * of them, and grades not yet pushed exist nowhere else.
  */
 export async function guardAccountSwitch(incomingUserId: string): Promise<boolean> {
-  // Already theirs: never wait for another tab.
-  if (switchUnderWay() === null && storedOwner() === incomingUserId) return true;
+  // Already theirs: never wait for another tab, but retry any archive left
+  // behind by an earlier partial restore (#2479).
+  if (switchUnderWay() === null && storedOwner() === incomingUserId) {
+    await retryPendingArchiveRestore(incomingUserId);
+    return true;
+  }
   return guarded(() => switchTo(incomingUserId));
 }
 
@@ -229,7 +234,17 @@ async function switchTo(incomingUserId: string): Promise<boolean> {
   window.localStorage.setItem(KEY_SYNC_STATUS, fresh);
   const restored = await restoreUserData(incomingUserId);
   // An archive that names no owner, or another: its cursors cannot be trusted.
-  if (storedOwner() !== incomingUserId) window.localStorage.setItem(KEY_SYNC_STATUS, fresh);
+  if (storedOwner() !== incomingUserId) {
+    const pending = loadSyncStatus().archiveRestorePending === true;
+    window.localStorage.setItem(
+      KEY_SYNC_STATUS,
+      JSON.stringify(
+        pending
+          ? { ...freshSyncStatus(incomingUserId), archiveRestorePending: true }
+          : freshSyncStatus(incomingUserId),
+      ),
+    );
+  }
 
   // Done. Only now may the archive go: a load that resumed would need it again.
   mark(null);
