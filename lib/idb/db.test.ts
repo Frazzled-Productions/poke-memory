@@ -1006,4 +1006,86 @@ describe("aborted IndexedDB transactions never emit unhandled rejections (#2498,
     await new Promise((r) => setTimeout(r, 20));
     expect(unhandled.map(String)).toEqual([]);
   });
+
+  it("stale read/write/delete errors from a closed connection do not poison offKeys on the next generation (#2507)", async () => {
+    let rejectGet!: (err: Error) => void;
+    let rejectPut!: (err: Error) => void;
+    let rejectDelete!: (err: Error) => void;
+    let openCalls = 0;
+
+    vi.doMock("idb", () => ({
+      openDB: vi.fn((_name: string, _version: number, opts?: {
+        blocking?: (cur: number, next: number, ev: { target: { close: () => void } }) => void;
+      }) => {
+        openCalls += 1;
+        if (openCalls === 1) {
+          const fakeDb = {
+            objectStoreNames: { contains: () => true },
+            transaction: vi.fn(() => ({
+              store: {
+                get: vi.fn(
+                  () =>
+                    new Promise<string>((_res, rej) => {
+                      rejectGet = rej;
+                    }),
+                ),
+              },
+              done: Promise.resolve(),
+            })),
+            put: vi.fn(
+              () =>
+                new Promise<void>((_res, rej) => {
+                  rejectPut = rej;
+                }),
+            ),
+            delete: vi.fn(
+              () =>
+                new Promise<void>((_res, rej) => {
+                  rejectDelete = rej;
+                }),
+            ),
+            close: vi.fn(),
+          };
+          // Expose blocking trigger on the first db instance for the test.
+          (fakeDb as Record<string, unknown>).__triggerBlocking = () => {
+            opts?.blocking?.(1, 2, { target: fakeDb });
+          };
+          return Promise.resolve(fakeDb);
+        }
+        return Promise.resolve({
+          objectStoreNames: { contains: () => true },
+          transaction: vi.fn(() => ({
+            store: { get: vi.fn().mockResolvedValue("fresh-value") },
+            done: Promise.resolve(),
+          })),
+          close: vi.fn(),
+        });
+      }),
+    }));
+
+    const { openAppDb, idbGet, idbSet, idbDelete, isIdbAvailable } = await import("./db");
+    const firstDb = (await openAppDb()) as unknown as { __triggerBlocking: () => void };
+
+    const inflightGet = idbGet("k-get");
+    const inflightSet = idbSet("k-set", "v");
+    const inflightDelete = idbDelete("k-del");
+    await Promise.resolve();
+
+    // Another tab triggers a version-change blocking close, advancing dbGeneration.
+    firstDb.__triggerBlocking();
+
+    // Stale operations from the closed connection now reject.
+    rejectGet(new DOMException("db closing", "InvalidStateError"));
+    rejectPut(new DOMException("db closing", "InvalidStateError"));
+    rejectDelete(new DOMException("db closing", "InvalidStateError"));
+    await Promise.all([inflightGet, inflightSet, inflightDelete]);
+
+    // None of those keys should be disabled on the new generation.
+    expect(isIdbAvailable("k-get")).toBe(true);
+    expect(isIdbAvailable("k-set")).toBe(true);
+    expect(isIdbAvailable("k-del")).toBe(true);
+    expect(await idbGet("k-get")).toBe("fresh-value");
+
+    vi.doUnmock("idb");
+  });
 });

@@ -60,23 +60,34 @@ vi.mock("@/lib/auth/client", () => ({
 }));
 
 const reload = vi.fn();
+// Deterministic completion markers for AuthProvider and App's mount read (#2507):
+// `authSettled` flips true as soon as AuthProvider finishes its account-switch
+// guard and clears `loading`; `pendingAppRead` tracks App's async loadSession()
+// so a simulated page reload (`nextLoad`) never closes IDB mid-read.
+let authSettled = false;
+let pendingAppRead: Promise<void> = Promise.resolve();
 
 /** Records, each time a user appears, the cards the app could read then. */
 const seen: { user: string; reps: number[]; queue: string | null }[] = [];
 function App() {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
   const id = user?.id;
   useEffect(() => {
     if (!id) return;
     const queue = localStorage.getItem(KEY_PENDING_GRADE_QUEUE);
-    void loadSession().then((s) =>
-      seen.push({ user: id, reps: (s?.cards ?? []).map((c) => c.state.reps).filter((r) => r > 0), queue }),
-    );
+    const read = loadSession().then((s) => {
+      seen.push({ user: id, reps: (s?.cards ?? []).map((c) => c.state.reps).filter((r) => r > 0), queue });
+    });
+    pendingAppRead = pendingAppRead.then(() => read, () => read);
   }, [id]);
+  useEffect(() => {
+    if (!loading) authSettled = true;
+  }, [loading]);
   return null;
 }
 
 const load = () => {
+  authSettled = false;
   render(
     <AuthProvider>
       <App />
@@ -89,6 +100,8 @@ beforeEach(async () => {
   vi.stubGlobal("location", { ...window.location, reload });
   reload.mockReset();
   seen.length = 0;
+  authSettled = false;
+  await pendingAppRead;
   localStorage.clear();
   setPageOwner(null);
   await __resetForTests();
@@ -99,7 +112,9 @@ beforeEach(async () => {
   saveSyncStatus({ ...loadSyncStatus(), ownerUserId: "ann" });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  cleanup();
+  await pendingAppRead;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -168,7 +183,7 @@ describe("a second account signs in", () => {
     session.signIn("bob");
     load();
     await waitFor(() => expect(refuse).toHaveBeenCalled());
-    await new Promise((r) => setTimeout(r, 50));
+    await waitFor(() => expect(authSettled).toBe(true));
 
     expect(seen).toEqual([]);
     expect(reload).not.toHaveBeenCalled();
@@ -181,6 +196,7 @@ describe("a second account signs in", () => {
 /** A page load: a new provider, with nothing left in memory. */
 const nextLoad = async () => {
   cleanup();
+  await pendingAppRead;
   await __resetForTests();
   load();
 };
@@ -381,7 +397,7 @@ describe("the archive", () => {
     breakIt();
     session.signIn("bob");
     load();
-    await new Promise((r) => setTimeout(r, 100));
+    await waitFor(() => expect(authSettled).toBe(true));
     vi.restoreAllMocks();
     expect(seen).toEqual([]);
     expect(reload).not.toHaveBeenCalled();
@@ -532,10 +548,17 @@ describe("a switch cut off halfway", () => {
     for (let i = 0; i < 4; i++) {
       reload.mockClear();
       await nextLoad();
-      await new Promise((r) => setTimeout(r, 30));
+      // Wait deterministically for AuthProvider to finish guarding/resuming the
+      // switch (either triggering a reload or clearing `loading`), rather than a
+      // fixed sleep that races under coverage or parallel CPU load (#2507).
+      await waitFor(
+        () => expect(reload.mock.calls.length > 0 || authSettled).toBe(true),
+        { interval: 5 },
+      );
       if (reload.mock.calls.length === 0) break;
     }
     expect(reload).not.toHaveBeenCalled();
+    await pendingAppRead;
     const s = await loadSession();
     return {
       owner: loadSyncStatus().ownerUserId,
@@ -557,6 +580,8 @@ describe("a switch cut off halfway", () => {
     for (let n = 0; cut; n++) {
       expect(n).toBeLessThan(80);
       cleanup();
+      await pendingAppRead;
+      await __resetForTests();
       localStorage.clear();
       for (const [k, v] of Object.entries(start)) localStorage.setItem(k, v as string);
       setPageOwner(null);
@@ -576,6 +601,22 @@ describe("a switch cut off halfway", () => {
       }
     }
   }, 60_000);
+
+  it("waits for a slow account switch under load rather than reading IDB mid-switch (#2507)", async () => {
+    localStorage.setItem(userArchiveKey("bob"), JSON.stringify({
+      v: 1,
+      ls: { [KEY_PENDING_GRADE_QUEUE]: "[2]", "poke-memory:sync-status:v1": '{"ownerUserId":"bob"}' },
+      idb: { [KEY_REVIEW_SESSION]: JSON.stringify({ cards: gradedCards(5), limits: DEFAULT_LIMITS }) },
+    }));
+    // Simulate a slow auth/IDB round-trip (> 30 ms, which broke the old fixed sleep).
+    const { authClient } = await import("@/lib/auth/client");
+    vi.spyOn(authClient, "listAccounts").mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve({ data: [] } as never), 50)),
+    );
+
+    expect(await settle("bob")).toEqual(bob);
+    expect(await settle("ann")).toEqual(ann);
+  });
 
   it("lets no other page save while it is unfinished", async () => {
     session.signIn("ann");
@@ -613,14 +654,16 @@ describe("failed account-switch notice (#2477)", () => {
   const APPROVED_NOTICE =
     "Could not switch accounts on this browser because local storage could not be cleared. Try again, or clear site data in your browser settings.";
 
-  const loadWithBanner = () =>
-    renderWithIntl(
+  const loadWithBanner = () => {
+    authSettled = false;
+    return renderWithIntl(
       <AuthProvider>
         <AccountSwitchErrorBanner />
         <App />
       </AuthProvider>,
       { locale: "en" },
     );
+  };
 
   it("shows the approved notice when the previous account's cards cannot be cleared", async () => {
     vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementation(() => {
@@ -677,11 +720,12 @@ describe("failed account-switch notice (#2477)", () => {
     expect(screen.queryByRole("alert")).toBeNull();
 
     cleanup();
+    await pendingAppRead;
     await __resetForTests();
     saveSyncStatus({ ...loadSyncStatus(), ownerUserId: "ann" });
     session.signOut();
     loadWithBanner();
-    await new Promise((r) => setTimeout(r, 30));
+    await waitFor(() => expect(authSettled).toBe(true));
     expect(screen.queryByRole("alert")).toBeNull();
 
     cleanup();
