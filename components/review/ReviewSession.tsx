@@ -26,6 +26,7 @@ import { OnboardingHint } from "@/components/onboarding/OnboardingHint";
 import type { SeedPokemon, EvolutionCard as SeedEvolutionCard } from "@/lib/pokemon/seed";
 import { REVERSE_ID_OFFSET } from "@/lib/pokemon/seed-constants";
 import { useSeed } from "@/lib/pokemon/SeedContext";
+import { SeedLoadError } from "@/components/ui/SeedLoadError";
 import { reconcileHiddenState } from "@/lib/review/filters";
 import { pickDistractors } from "@/lib/pokemon/distractors";
 import { buildMcOptions } from "@/lib/srs/multipleChoiceDistractors";
@@ -1933,28 +1934,7 @@ export function ReviewSession() {
   // If the async seed fetch failed, surface a retry prompt. This is distinct
   // from the loading skeleton: the skeleton is shown while the seed OR session
   // is loading normally; the error state is only shown after a confirmed failure.
-  if (seedError !== null) {
-    return (
-      <div
-        role="alert"
-        className="flex flex-col items-center gap-4 text-center"
-      >
-        <p className="text-lg font-semibold text-foreground">
-          {t("seedLoadError")}
-        </p>
-        <p className={mutedText}>
-          {t("seedLoadErrorBody")}
-        </p>
-        <button
-          type="button"
-          onClick={seedRetry}
-          className="min-h-[44px] rounded-lg bg-theme-accent px-8 py-2 text-sm font-semibold text-theme-fg-on-primary transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] focus-visible:ring-offset-2"
-        >
-          {t("seedLoadRetry")}
-        </button>
-      </div>
-    );
-  }
+  if (seedError !== null) return <SeedLoadError onRetry={seedRetry} />;
 
   // --- Loading skeleton (SSR + first client tick + waiting for async seed) ---
   // Matches ReviewCardLayout ("flip") geometry and uses a distinct React key

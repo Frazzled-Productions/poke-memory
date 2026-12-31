@@ -7,6 +7,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { fireEvent } from "@testing-library/react";
 import { renderWithIntl, screen, waitFor } from "@/components/test-utils/renderWithIntl";
 
 // ---------------------------------------------------------------------------
@@ -29,10 +30,21 @@ vi.mock("next/image", () => ({
 // Hoisted fixtures.
 // ---------------------------------------------------------------------------
 
-const { mockLoadSession, STABLE_SEED } = vi.hoisted(() => ({
-  mockLoadSession: vi.fn(),
-  STABLE_SEED: { seedPokemon: [] as unknown[], seedEvolutionCards: [] as unknown[], seedReverseEvolutionCards: [] as unknown[] },
-}));
+const { mockLoadSession, mockSeedRetry, mockSeedState, STABLE_SEED } = vi.hoisted(() => {
+  const STABLE_SEED = { seedPokemon: [] as unknown[], seedEvolutionCards: [] as unknown[], seedReverseEvolutionCards: [] as unknown[] };
+  const mockSeedRetry = vi.fn();
+  const mockSeedState: { seed: typeof STABLE_SEED | null; error: Error | null; retry: typeof mockSeedRetry } = {
+    seed: STABLE_SEED,
+    error: null,
+    retry: mockSeedRetry,
+  };
+  return {
+    mockLoadSession: vi.fn(),
+    mockSeedRetry,
+    mockSeedState,
+    STABLE_SEED,
+  };
+});
 
 vi.mock("@/lib/review/persistence", () => ({
   loadSession: mockLoadSession,
@@ -126,11 +138,7 @@ vi.mock("@/lib/pokemon/seed", () => ({
 }));
 
 vi.mock("@/lib/pokemon/SeedContext", () => ({
-  useSeed: () => ({
-    seed: STABLE_SEED,
-    error: null,
-    retry: vi.fn(),
-  }),
+  useSeed: () => mockSeedState,
 }));
 
 vi.mock("@/lib/srs/scheduler", () => ({
@@ -301,6 +309,9 @@ const HYDRATED_REVERSE_CARD = {
 beforeEach(() => {
   vi.clearAllMocks();
   mockLoadSession.mockResolvedValue(null);
+  mockSeedState.seed = STABLE_SEED;
+  mockSeedState.error = null;
+  mockSeedState.retry = mockSeedRetry;
 });
 
 describe("PasturePage", () => {
@@ -709,5 +720,37 @@ describe("PasturePage - the favourite's spot (#2187)", () => {
     renderWithIntl(<PasturePage />);
 
     expect(await screen.findByRole("img", { name: "Pikachu, your favourite" })).toBeInTheDocument();
+  });
+});
+
+describe("PasturePage - seed load failure (#2342)", () => {
+  it("shows an accessible error state with retry instead of a blank page when seed fails", () => {
+    mockSeedState.seed = null;
+    mockSeedState.error = new Error("Failed to fetch seed");
+
+    renderWithIntl(<PasturePage />);
+
+    expect(screen.getByRole("heading", { name: /pasture/i })).toBeInTheDocument();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Could not load game data");
+    expect(alert).toHaveTextContent("Check your connection and try again.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(mockSeedRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["ja", "ゲームデータを読み込めませんでした", "再試行"],
+    ["zh-Hans", "无法加载游戏数据", "重试"],
+    ["zh-Hant", "無法載入遊戲資料", "再試一次"],
+  ] as const)("renders the seed error state in %s", (locale, heading, retryLabel) => {
+    mockSeedState.seed = null;
+    mockSeedState.error = new Error("network");
+
+    renderWithIntl(<PasturePage />, { locale });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(heading);
+    fireEvent.click(screen.getByRole("button", { name: retryLabel }));
+    expect(mockSeedRetry).toHaveBeenCalledTimes(1);
   });
 });

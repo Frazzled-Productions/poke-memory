@@ -9,6 +9,8 @@ import { buildSession, hydrateSession } from "@/lib/review/session";
 import type { ReviewableCard } from "@/lib/review/session";
 import { loadSession, saveSession, STORAGE_KEY as SESSION_STORAGE_KEY } from "@/lib/review/persistence";
 import { useSeed } from "@/lib/pokemon/SeedContext";
+import { resolveSeedLoadPhase } from "@/lib/pokemon/seedLoadViewState";
+import { SeedLoadError } from "@/components/ui/SeedLoadError";
 import { classifyCard } from "@/lib/stats/derive";
 import type { CardClass } from "@/lib/stats/derive";
 import type { MasteryProgress } from "@/lib/pokedex/sort";
@@ -21,9 +23,14 @@ import PokedexFiltered from "@/components/pokedex/PokedexFiltered";
 export default function PokedexPage() {
   const t = useTranslations("pokedex");
   const format = useFormatter();
-  const { seed } = useSeed();
+  const { seed, error: seedError, retry: seedRetry } = useSeed();
   const [cards, setCards] = useState<ReviewableCard[] | null>(null);
   const storageVersion = useLocalStorageKey(SESSION_STORAGE_KEY);
+  const phase = resolveSeedLoadPhase({
+    seed,
+    error: seedError,
+    dataReady: cards !== null,
+  });
 
   useEffect(() => {
     if (seed === null) return;
@@ -91,24 +98,32 @@ export default function PokedexPage() {
         <h1 className={`mb-2 ${pageTitle}`}>
           {t("title")}
         </h1>
-        <p className={`mb-8 ${mutedText} tabular-nums`}>
-          {cards === null ? (
-            <span className="inline-block h-4 w-36 max-w-full animate-pulse rounded bg-zinc-200 dark:bg-zinc-800" />
-          ) : (
-            t("introduced", {
-              introduced: format.number(introduced),
-              total: format.number(defaultFormPokemon.length),
-            })
-          )}
-        </p>
-
-        {cards === null ? (
-          <LoadingSkeleton />
+        {phase === "error" ? (
+          <div className="mt-8">
+            <SeedLoadError onRetry={seedRetry} />
+          </div>
         ) : (
-          <Suspense fallback={<LoadingSkeleton />}>
-            <CompetitiveCards pokemon={defaultFormPokemon} />
-            <PokedexFiltered enrichedPokemon={enrichedPokemon} />
-          </Suspense>
+          <>
+            <p className={`mb-8 ${mutedText} tabular-nums`}>
+              {phase === "loading" ? (
+                <span className="inline-block h-4 w-36 max-w-full animate-pulse rounded bg-zinc-200 dark:bg-zinc-800" />
+              ) : (
+                t("introduced", {
+                  introduced: format.number(introduced),
+                  total: format.number(defaultFormPokemon.length),
+                })
+              )}
+            </p>
+
+            {phase === "loading" ? (
+              <LoadingSkeleton />
+            ) : (
+              <Suspense fallback={<LoadingSkeleton />}>
+                <CompetitiveCards pokemon={defaultFormPokemon} />
+                <PokedexFiltered enrichedPokemon={enrichedPokemon} />
+              </Suspense>
+            )}
+          </>
         )}
     </PageShell>
   );

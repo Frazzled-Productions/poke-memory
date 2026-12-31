@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { fireEvent } from "@testing-library/react";
 import { renderWithIntl, screen, waitFor } from "@/components/test-utils/renderWithIntl";
 
 // ---------------------------------------------------------------------------
@@ -35,9 +36,8 @@ vi.mock("next/link", () => ({
 // Hoisted fixtures.
 // ---------------------------------------------------------------------------
 
-const { mockLoadSession, STABLE_SEED } = vi.hoisted(() => ({
-  mockLoadSession: vi.fn(),
-  STABLE_SEED: {
+const { mockLoadSession, mockSeedRetry, mockSeedState, STABLE_SEED } = vi.hoisted(() => {
+  const STABLE_SEED = {
     seedPokemon: [
       {
         id: 1,
@@ -70,8 +70,20 @@ const { mockLoadSession, STABLE_SEED } = vi.hoisted(() => ({
     ] as unknown[],
     seedEvolutionCards: [] as unknown[],
     seedReverseEvolutionCards: [] as unknown[],
-  },
-}));
+  };
+  const mockSeedRetry = vi.fn();
+  const mockSeedState: { seed: typeof STABLE_SEED | null; error: Error | null; retry: typeof mockSeedRetry } = {
+    seed: STABLE_SEED,
+    error: null,
+    retry: mockSeedRetry,
+  };
+  return {
+    mockLoadSession: vi.fn(),
+    mockSeedRetry,
+    mockSeedState,
+    STABLE_SEED,
+  };
+});
 
 vi.mock("@/lib/review/persistence", () => ({
   loadSession: mockLoadSession,
@@ -153,11 +165,7 @@ vi.mock("@/lib/pokemon/seed", () => ({
 }));
 
 vi.mock("@/lib/pokemon/SeedContext", () => ({
-  useSeed: () => ({
-    seed: STABLE_SEED,
-    error: null,
-    retry: vi.fn(),
-  }),
+  useSeed: () => mockSeedState,
 }));
 
 // Stub heavy child components so the render is fast and focused.
@@ -184,6 +192,9 @@ import { useLocalStorageKey } from "@/lib/hooks/useLocalStorageKey";
 beforeEach(() => {
   vi.clearAllMocks();
   mockLoadSession.mockResolvedValue(null);
+  mockSeedState.seed = STABLE_SEED;
+  mockSeedState.error = null;
+  mockSeedState.retry = mockSeedRetry;
 });
 
 describe("PokedexPage", () => {
@@ -205,5 +216,36 @@ describe("PokedexPage", () => {
     await waitFor(() => {
       expect(screen.getByTestId("pokedex-filtered")).toBeInTheDocument();
     });
+  });
+
+  it("shows an accessible error state with retry instead of an endless skeleton when seed fails (#2342)", () => {
+    mockSeedState.seed = null;
+    mockSeedState.error = new Error("Failed to fetch seed");
+
+    renderWithIntl(<PokedexPage />);
+
+    expect(screen.getByRole("heading", { name: /pokédex/i })).toBeInTheDocument();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Could not load game data");
+    expect(alert).toHaveTextContent("Check your connection and try again.");
+    expect(screen.queryByTestId("loading-skeleton")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(mockSeedRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["ja", "ゲームデータを読み込めませんでした", "再試行"],
+    ["zh-Hans", "无法加载游戏数据", "重试"],
+    ["zh-Hant", "無法載入遊戲資料", "再試一次"],
+  ] as const)("renders the seed error state in %s (#2342)", (locale, heading, retryLabel) => {
+    mockSeedState.seed = null;
+    mockSeedState.error = new Error("network");
+
+    renderWithIntl(<PokedexPage />, { locale });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(heading);
+    fireEvent.click(screen.getByRole("button", { name: retryLabel }));
+    expect(mockSeedRetry).toHaveBeenCalledTimes(1);
   });
 });
