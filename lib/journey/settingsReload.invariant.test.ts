@@ -208,60 +208,32 @@ describe("settingsReload - deterministic seeded invariants (300 seeds)", () => {
         const roll = rand();
         const prevVersion = state.reloadVersion;
 
-        if (roll < 0.3) {
-          // Switch active Pokémon-name language via status bar (SETTINGS_SAVED_EVENT).
+        if (roll < 0.45) {
+          // Same-tab language switch (SETTINGS_SAVED_EVENT) or cross-tab storage event.
+          const isStorage = roll >= 0.3;
           const nextLocale = pick(SUPPORTED_LOCALES);
-          const changed = nextLocale !== loadedLocale;
           currentSettings = {
             ...currentSettings,
             activePokemonNameLocale: nextLocale,
             pokemonNameLocale: nextLocale,
+            ...(isStorage ? { timezone: pick(timezones), retentionTarget: pick(retentionTargets) } : {}),
           };
-          const transition = reduceJourneyReloadState(state, {
-            type: "settingsSaved",
-            settings: currentSettings,
-          });
+          const nextFp = buildJourneySettingsFingerprint(currentSettings);
+          const changed = nextFp !== loadedFingerprint;
+          const action = isStorage
+            ? ({ type: "storageEvent", key: rand() < 0.8 ? KEY_SETTINGS : null, settings: currentSettings } as const)
+            : ({ type: "settingsSaved", settings: currentSettings } as const);
+
+          const transition = reduceJourneyReloadState(state, action);
           state = transition.state;
 
           expect(transition.shouldReload).toBe(changed);
           expect(state.reloadVersion).toBe(prevVersion + (changed ? 1 : 0));
           if (transition.shouldReload) {
-            // Simulate load() running with the new settings.
             state = reduceJourneyReloadState(state, {
               type: "loadStarted",
               settings: currentSettings,
             }).state;
-            loadedLocale = resolveJourneyLocale(currentSettings);
-            loadedFingerprint = buildJourneySettingsFingerprint(currentSettings);
-          }
-          // Invariant: after handling a locale switch, loadedLocale always matches active locale.
-          expect(loadedLocale).toBe(nextLocale);
-        } else if (roll < 0.45) {
-          // Cross-tab KEY_SETTINGS or null storage event with a locale or timezone change.
-          const nextLocale = pick(SUPPORTED_LOCALES);
-          const nextTz = pick(timezones);
-          const nextRetention = pick(retentionTargets);
-          currentSettings = {
-            ...currentSettings,
-            activePokemonNameLocale: nextLocale,
-            pokemonNameLocale: nextLocale,
-            timezone: nextTz,
-            retentionTarget: nextRetention,
-          };
-          const nextFp = buildJourneySettingsFingerprint(currentSettings);
-          const changed = nextFp !== loadedFingerprint;
-          const key = rand() < 0.8 ? KEY_SETTINGS : null;
-
-          const transition = reduceJourneyReloadState(state, {
-            type: "storageEvent",
-            key,
-            settings: currentSettings,
-          });
-          state = transition.state;
-
-          expect(transition.shouldReload).toBe(changed);
-          expect(state.reloadVersion).toBe(prevVersion + (changed ? 1 : 0));
-          if (transition.shouldReload) {
             loadedLocale = resolveJourneyLocale(currentSettings);
             loadedFingerprint = nextFp;
           }

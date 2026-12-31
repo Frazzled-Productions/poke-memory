@@ -625,6 +625,19 @@ describe("JourneyPage - live language switching (#2339)", () => {
       mockLoadSession.mockResolvedValue(null);
     }
 
+    async function expectAllSurfacesOnLocale(locale: AppLocale, expectedKey?: string) {
+      await waitFor(() => {
+        expect(latestTimelineArg()?.locale).toBe(locale);
+      });
+      expect(latestSnapshotLocale()).toBe(locale);
+      expect(latestCloseToMasteryLocale()).toBe(locale);
+      expect(latestMasteredIdsLocale()).toBe(locale);
+      expect(latestRecordsLocale()).toBe(locale);
+      if (expectedKey !== undefined) {
+        expect(Array.from(latestTimelineArg()!.currentNameCards.keys())).toEqual([expectedKey]);
+      }
+    }
+
     return {
       settingsModule,
       snapshotModule,
@@ -641,6 +654,7 @@ describe("JourneyPage - live language switching (#2339)", () => {
       latestCloseToMasteryLocale,
       latestMasteredIdsLocale,
       latestRecordsLocale,
+      expectAllSurfacesOnLocale,
       cleanup,
     };
   }
@@ -649,30 +663,14 @@ describe("JourneyPage - live language switching (#2339)", () => {
     const h = await setupLocaleTestHarness();
     try {
       renderWithIntl(<JourneyPage />);
-
-      await waitFor(() => {
-        expect(h.latestTimelineArg()?.locale).toBe("en");
-      });
-      expect(h.latestSnapshotLocale()).toBe("en");
-      expect(h.latestCloseToMasteryLocale()).toBe("en");
-      expect(h.latestMasteredIdsLocale()).toBe("en");
-      expect(h.latestRecordsLocale()).toBe("en");
-      expect(Array.from(h.latestTimelineArg()!.currentNameCards.keys())).toEqual(["1"]);
+      await h.expectAllSurfacesOnLocale("en", "1");
 
       // Switch language in the status bar while staying on Journey.
       h.setLocale("ja");
       await act(async () => {
         window.dispatchEvent(new Event(h.settingsModule.SETTINGS_SAVED_EVENT));
       });
-
-      await waitFor(() => {
-        expect(h.latestTimelineArg()?.locale).toBe("ja");
-      });
-      expect(h.latestSnapshotLocale()).toBe("ja");
-      expect(h.latestCloseToMasteryLocale()).toBe("ja");
-      expect(h.latestMasteredIdsLocale()).toBe("ja");
-      expect(h.latestRecordsLocale()).toBe("ja");
-      expect(Array.from(h.latestTimelineArg()!.currentNameCards.keys())).toEqual(["2"]);
+      await h.expectAllSurfacesOnLocale("ja", "2");
     } finally {
       h.cleanup();
     }
@@ -682,9 +680,7 @@ describe("JourneyPage - live language switching (#2339)", () => {
     const h = await setupLocaleTestHarness();
     try {
       renderWithIntl(<JourneyPage />);
-      await waitFor(() => {
-        expect(h.latestTimelineArg()?.locale).toBe("en");
-      });
+      await h.expectAllSurfacesOnLocale("en", "1");
 
       const sequence: Array<{ locale: AppLocale; expectedKey: string }> = [
         { locale: "ja", expectedKey: "2" },
@@ -698,15 +694,7 @@ describe("JourneyPage - live language switching (#2339)", () => {
         await act(async () => {
           window.dispatchEvent(new Event(h.settingsModule.SETTINGS_SAVED_EVENT));
         });
-
-        await waitFor(() => {
-          expect(h.latestTimelineArg()?.locale).toBe(locale);
-        });
-        expect(h.latestSnapshotLocale()).toBe(locale);
-        expect(h.latestCloseToMasteryLocale()).toBe(locale);
-        expect(h.latestMasteredIdsLocale()).toBe(locale);
-        expect(h.latestRecordsLocale()).toBe(locale);
-        expect(Array.from(h.latestTimelineArg()!.currentNameCards.keys())).toEqual([expectedKey]);
+        await h.expectAllSurfacesOnLocale(locale, expectedKey);
       }
     } finally {
       h.cleanup();
@@ -717,9 +705,7 @@ describe("JourneyPage - live language switching (#2339)", () => {
     const h = await setupLocaleTestHarness();
     try {
       renderWithIntl(<JourneyPage />);
-      await waitFor(() => {
-        expect(h.latestTimelineArg()?.locale).toBe("en");
-      });
+      await h.expectAllSurfacesOnLocale("en");
       const timelineCallsBefore = vi.mocked(h.timelineModule.buildCollectionTimeline).mock.calls.length;
 
       // Unrelated storage key must not trigger a reload.
@@ -733,14 +719,7 @@ describe("JourneyPage - live language switching (#2339)", () => {
       await act(async () => {
         window.dispatchEvent(new StorageEvent("storage", { key: KEY_SETTINGS }));
       });
-
-      await waitFor(() => {
-        expect(h.latestTimelineArg()?.locale).toBe("zh-Hans");
-      });
-      expect(h.latestSnapshotLocale()).toBe("zh-Hans");
-      expect(h.latestCloseToMasteryLocale()).toBe("zh-Hans");
-      expect(h.latestMasteredIdsLocale()).toBe("zh-Hans");
-      expect(h.latestRecordsLocale()).toBe("zh-Hans");
+      await h.expectAllSurfacesOnLocale("zh-Hans");
     } finally {
       h.cleanup();
     }

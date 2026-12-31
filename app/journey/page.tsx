@@ -40,6 +40,7 @@ import {
   isJourneySettingsStorageKey,
   reduceJourneyReloadState,
   resolveJourneyLocale,
+  type JourneyReloadAction,
   type JourneyReloadState,
 } from "@/lib/journey/settingsReload";
 import { CloseToMastery } from "@/components/journey/CloseToMastery";
@@ -434,33 +435,27 @@ export default function JourneyPage() {
   // language switcher) or another tab, without churning on unrelated UI writes
   // or self-emitted retroactive badge saves (#2339).
   useEffect(() => {
-    function handleSettingsSaved() {
-      const transition = reduceJourneyReloadState(reloadStateRef.current, {
-        type: "settingsSaved",
-        settings: loadSettings(),
-      });
+    const onReloadAction = (action: JourneyReloadAction) => {
+      const transition = reduceJourneyReloadState(reloadStateRef.current, action);
       reloadStateRef.current = transition.state;
       if (transition.shouldReload) {
         setSettingsVersion(transition.state.reloadVersion);
       }
-    }
-    function handleStorage(e: StorageEvent) {
-      if (!isJourneySettingsStorageKey(e.key)) return;
-      const transition = reduceJourneyReloadState(reloadStateRef.current, {
-        type: "storageEvent",
-        key: e.key,
-        settings: loadSettings(),
-      });
-      reloadStateRef.current = transition.state;
-      if (transition.shouldReload) {
-        setSettingsVersion(transition.state.reloadVersion);
+    };
+    const onSettings = () =>
+      onReloadAction({ type: "settingsSaved", settings: loadSettings() });
+    const onStorage = (e: StorageEvent) => {
+      if (isJourneySettingsStorageKey(e.key)) {
+        onReloadAction({ type: "storageEvent", key: e.key, settings: loadSettings() });
       }
-    }
-    window.addEventListener(SETTINGS_SAVED_EVENT, handleSettingsSaved);
-    window.addEventListener("storage", handleStorage);
+    };
+    const listeners: ReadonlyArray<[string, EventListener]> = [
+      [SETTINGS_SAVED_EVENT, onSettings],
+      ["storage", onStorage as EventListener],
+    ];
+    for (const [ev, fn] of listeners) window.addEventListener(ev, fn);
     return () => {
-      window.removeEventListener(SETTINGS_SAVED_EVENT, handleSettingsSaved);
-      window.removeEventListener("storage", handleStorage);
+      for (const [ev, fn] of listeners) window.removeEventListener(ev, fn);
     };
   }, []);
 
@@ -552,23 +547,18 @@ export default function JourneyPage() {
       if (db !== null && user !== null && !anyFlagOn) {
         // Gate duplicate cloud pull behind 60s staleness so opening Journey
         // right after SignInPull / visibility pull skips a redundant full pull.
-        const lastPullAt = loadSyncStatus().lastPullAt;
-        const lastPullMs = lastPullAt ? Date.parse(lastPullAt) : NaN;
-        const pullIsFresh = !Number.isNaN(lastPullMs) && Date.now() - lastPullMs < 60_000;
+        const lastPullMs = Date.parse(loadSyncStatus().lastPullAt ?? "");
+        const pullIsFresh = Number.isFinite(lastPullMs) && Date.now() - lastPullMs < 60_000;
         if (!pullIsFresh) {
           try {
             const cloudRows = await pullSession(db, user.id);
             if (cancelled) return;
             if (cloudRows !== null) {
-              const opts = seedOptsFromSettings({
-                ...settings,
-                pokemonNameLocale: activeLocale,
-              });
               const cloudCards = applyCloudAuthoritative(
                 currentSeed.seedPokemon,
                 currentSeed.seedEvolutionCards,
                 cloudRows,
-                opts,
+                localOpts,
               );
               setCards(cloudCards);
               finalCards = cloudCards;
