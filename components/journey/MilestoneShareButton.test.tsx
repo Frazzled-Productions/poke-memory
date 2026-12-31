@@ -172,7 +172,7 @@ describe("MilestoneShareButton - Web Share API file path", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     // Remove navigator properties set via Object.defineProperty.
-    for (const prop of ["canShare", "share"] as const) {
+    for (const prop of ["canShare", "share", "clipboard"] as const) {
       try {
         Object.defineProperty(navigator, prop, {
           value: undefined,
@@ -276,6 +276,128 @@ describe("MilestoneShareButton - Web Share API file path", () => {
     const arg = shareFn.mock.calls[0][0] as { text?: string; files?: File[] };
     expect(arg.text).toBe(COUNT_SHARE_TEXT_EN);
     expect(arg.files).toBeUndefined();
+  });
+
+  it("does NOT download the PNG or copy text when the user dismisses the text share sheet (AbortError) with an image (#2340)", async () => {
+    const mockBlob = new Blob(["png"], { type: "image/png" });
+    vi.mocked(generateMilestoneShareImage).mockResolvedValueOnce(mockBlob);
+
+    const abortError = new DOMException("Share cancelled", "AbortError");
+    const shareFn = vi.fn().mockRejectedValue(abortError);
+    const canShareFn = vi.fn().mockReturnValue(false);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const createObjectURL = vi.fn().mockReturnValue("blob:mock-url");
+    Object.defineProperty(navigator, "canShare", {
+      value: canShareFn,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: shareFn,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURL,
+      configurable: true,
+      writable: true,
+    });
+
+    const anchorClickFn = vi.fn();
+    const mockAnchor = { href: "", download: "", click: anchorClickFn } as unknown as HTMLAnchorElement;
+    const realCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
+      if (tag === "a") return mockAnchor;
+      return realCreateElement(tag);
+    });
+
+    renderWithIntl(<MilestoneShareButton milestone={countMilestone} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Share milestone/i }));
+    });
+
+    expect(shareFn).toHaveBeenCalledOnce();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(anchorClickFn).not.toHaveBeenCalled();
+    expect(writeText).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("does NOT copy to clipboard when the user dismisses the text share sheet (AbortError) without an image (#2340)", async () => {
+    const abortError = new DOMException("Share cancelled", "AbortError");
+    const shareFn = vi.fn().mockRejectedValue(abortError);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "share", {
+      value: shareFn,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    renderWithIntl(<MilestoneShareButton milestone={countMilestone} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Share milestone/i }));
+    });
+
+    expect(shareFn).toHaveBeenCalledOnce();
+    expect(writeText).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("still falls back to PNG download when the text share sheet rejects with a non-AbortError (#2340)", async () => {
+    const mockBlob = new Blob(["png"], { type: "image/png" });
+    vi.mocked(generateMilestoneShareImage).mockResolvedValueOnce(mockBlob);
+
+    const notAllowed = new DOMException("Not allowed", "NotAllowedError");
+    const shareFn = vi.fn().mockRejectedValue(notAllowed);
+    const canShareFn = vi.fn().mockReturnValue(false);
+    const createObjectURL = vi.fn().mockReturnValue("blob:mock-url");
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(navigator, "canShare", {
+      value: canShareFn,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: shareFn,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURL,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: revokeObjectURL,
+      configurable: true,
+      writable: true,
+    });
+
+    const anchorClickFn = vi.fn();
+    const mockAnchor = { href: "", download: "", click: anchorClickFn } as unknown as HTMLAnchorElement;
+    const realCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
+      if (tag === "a") return mockAnchor;
+      return realCreateElement(tag);
+    });
+
+    renderWithIntl(<MilestoneShareButton milestone={countMilestone} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Share milestone/i }));
+    });
+
+    expect(shareFn).toHaveBeenCalledOnce();
+    expect(createObjectURL).toHaveBeenCalledWith(mockBlob);
+    expect(anchorClickFn).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });
 

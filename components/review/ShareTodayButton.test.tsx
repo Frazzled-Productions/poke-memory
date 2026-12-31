@@ -122,7 +122,7 @@ describe("ShareTodayButton - Web Share API file path", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     // Remove navigator properties set via Object.defineProperty.
-    for (const prop of ["canShare", "share"] as const) {
+    for (const prop of ["canShare", "share", "clipboard"] as const) {
       try {
         Object.defineProperty(navigator, prop, {
           value: undefined,
@@ -220,6 +220,115 @@ describe("ShareTodayButton - Web Share API file path", () => {
     expect(shareFn).toHaveBeenCalledOnce();
     // No status shown - treated as a user cancellation, not an error.
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("does NOT download the PNG or copy text when the user dismisses the text share sheet (AbortError) with an image (#2340)", async () => {
+    const mockBlob = new Blob(["png"], { type: "image/png" });
+    vi.mocked(generateDailyShareImage).mockResolvedValueOnce(mockBlob);
+
+    const abortError = new DOMException("Share cancelled", "AbortError");
+    const shareFn = vi.fn().mockRejectedValue(abortError);
+    const canShareFn = vi.fn().mockReturnValue(false);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const createObjectURL = vi.fn().mockReturnValue("blob:mock-url");
+    Object.defineProperty(navigator, "canShare", {
+      value: canShareFn,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: shareFn,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURL,
+      configurable: true,
+      writable: true,
+    });
+
+    const anchorClickFn = vi.fn();
+    const mockAnchor = { href: "", download: "", click: anchorClickFn } as unknown as HTMLAnchorElement;
+    const realCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
+      if (tag === "a") return mockAnchor;
+      return realCreateElement(tag);
+    });
+
+    render(<ShareTodayButton parts={PARTS} text={TEXT} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /share today/i }));
+    });
+
+    expect(shareFn).toHaveBeenCalledOnce();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(anchorClickFn).not.toHaveBeenCalled();
+    expect(writeText).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("does NOT copy to clipboard when the user dismisses the text share sheet (AbortError) without an image (#2340)", async () => {
+    const abortError = new DOMException("Share cancelled", "AbortError");
+    const shareFn = vi.fn().mockRejectedValue(abortError);
+    const canShareFn = vi.fn().mockReturnValue(false);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "canShare", {
+      value: canShareFn,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: shareFn,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(<ShareTodayButton parts={PARTS} text={TEXT} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /share today/i }));
+    });
+
+    expect(shareFn).toHaveBeenCalledOnce();
+    expect(writeText).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("still falls back to clipboard when the text share sheet rejects with a non-AbortError (#2340)", async () => {
+    const notAllowed = new DOMException("Not allowed", "NotAllowedError");
+    const shareFn = vi.fn().mockRejectedValue(notAllowed);
+    const canShareFn = vi.fn().mockReturnValue(false);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "canShare", {
+      value: canShareFn,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: shareFn,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(<ShareTodayButton parts={PARTS} text={TEXT} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /share today/i }));
+    });
+
+    expect(shareFn).toHaveBeenCalledOnce();
+    expect(writeText).toHaveBeenCalledWith(TEXT);
+    expect(screen.getByText("Copied to clipboard")).toBeInTheDocument();
   });
 });
 

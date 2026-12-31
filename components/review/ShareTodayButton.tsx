@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { DailySummaryParts } from "@/lib/review/share";
 import { generateDailyShareImage } from "@/lib/share/generateShareImage";
+import { executeShare } from "@/lib/share/shareFallback";
 import { mutedTextXs } from "@/lib/utils/class-names";
 import { useSharePartner } from "@/components/favourite/useSharePartner";
 
@@ -32,87 +33,10 @@ export function ShareTodayButton({ parts, text }: Props) {
 
     // Try to render the image card first.
     const blob = await generateDailyShareImage(parts, partner).catch(() => null);
-    const file =
-      blob !== null
-        ? new File([blob], "poke-memory.png", { type: "image/png" })
-        : null;
+    const outcome = await executeShare({ blob, text });
 
-    const nav = typeof navigator !== "undefined" ? navigator : null;
-
-    // --- Path 1: Web Share API with PNG file ---
-    // Tracks whether the file-share capability was present. When true, we
-    // attempted a share sheet - any error (including user dismissal) must
-    // not open a second sheet via Path 2.
-    let triedFileShare = false;
-    if (file !== null && nav !== null) {
-      const navExt = nav as Navigator & {
-        canShare?: (data: unknown) => boolean;
-        share?: (data: { files: File[] }) => Promise<void>;
-      };
-      if (
-        typeof navExt.canShare === "function" &&
-        navExt.canShare({ files: [file] }) &&
-        typeof navExt.share === "function"
-      ) {
-        triedFileShare = true;
-        try {
-          await navExt.share({ files: [file] });
-          return;
-        } catch (err) {
-          // User dismissed the sheet - stop here; do not open another sheet.
-          if (err instanceof Error && err.name === "AbortError") return;
-          // Any other error (e.g. OS-level failure): fall through to
-          // download/clipboard, but do NOT open a second share sheet.
-        }
-      }
-    }
-
-    // --- Path 2: Web Share API text only ---
-    // Only reached when the file-share capability was absent (canShare returned
-    // false or canShare/share were not available) - i.e. a genuine capability
-    // miss. If Path 1 was attempted (triedFileShare) we skip here to avoid
-    // opening a second share sheet.
-    if (!triedFileShare && nav !== null) {
-      const navExt = nav as Navigator & {
-        share?: (data: { text: string }) => Promise<void>;
-      };
-      if (typeof navExt.share === "function") {
-        try {
-          await navExt.share({ text });
-          return;
-        } catch {
-          // Share sheet dismissed or unavailable - fall through.
-        }
-      }
-    }
-
-    // --- Path 3: PNG download ---
-    if (file !== null && blob !== null && typeof document !== "undefined") {
-      try {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "poke-memory.png";
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 0);
-        return;
-      } catch {
-        // Fall through to clipboard.
-      }
-    }
-
-    // --- Path 4: Clipboard text copy ---
-    if (nav === null || !nav.clipboard) {
-      setStatus("error");
-      setTimeout(() => setStatus("idle"), 2000);
-      return;
-    }
-    try {
-      await nav.clipboard.writeText(text);
-      setStatus("copied");
-      setTimeout(() => setStatus("idle"), 2000);
-    } catch {
-      setStatus("error");
+    if (outcome === "copied" || outcome === "error") {
+      setStatus(outcome);
       setTimeout(() => setStatus("idle"), 2000);
     }
   }
