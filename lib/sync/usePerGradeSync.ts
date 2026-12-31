@@ -20,6 +20,11 @@ import { registerBackgroundSync } from "@/lib/sync/backgroundSync";
 import { releaseCloudPushHold, type GradeLogEntry } from "@/lib/gradelog/persistence";
 import { pushGradeLogEntry } from "@/lib/sync/gradeLogPush";
 import {
+  reconcileQueueAfterDrain,
+  upsertQueuedCard,
+  type QueuedCardEntry,
+} from "@/lib/sync/pendingQueueReconcile";
+import {
   UNDO_HOLD_HIDDEN_GRACE_MS,
   UNDO_HOLD_MAX_MS,
   cardPushKey,
@@ -131,7 +136,8 @@ export function usePerGradeSync(
    */
   flushPending: (final?: boolean) => UnsyncedSnapshot;
 } {
-  const pendingQueueRef = useRef<ReviewableCard[]>([]);
+  const pendingQueueRef = useRef<QueuedCardEntry[]>([]);
+  const nextRevRef = useRef(0);
   const heldRef = useRef<HeldGrade | null>(null);
   const holdTokenRef = useRef(0);
   // Stable per-tab id (sessionStorage) stamping this tab's held copy (#2052).
@@ -174,23 +180,21 @@ export function usePerGradeSync(
    * (#2052). Every persist path goes through here.
    */
   const persistQueue = useCallback(() => {
-    const queue = pendingQueueRef.current;
-    if (queue.length === 0) clearPendingQueue();
-    else savePendingQueue(queue);
+    const cards = pendingQueueRef.current.map((entry) => entry.card);
+    if (cards.length === 0) clearPendingQueue();
+    else savePendingQueue(cards);
   }, []);
 
   /**
    * Adds a card to the queue, replacing an existing entry with the same
-   * locale-aware key. The single place a card enters the queue, so the queue
-   * (and therefore the persisted copy the service worker replays) can never
-   * hold two entries for one primary key (#2052).
+   * locale-aware key and stamping a monotonic revision (#2333). The single
+   * place a card enters the queue, so the queue (and therefore the persisted
+   * copy the service worker replays) can never hold two entries for one
+   * primary key (#2052).
    */
   const upsertIntoQueue = useCallback((card: ReviewableCard) => {
-    const key = cardLocaleKey(card);
-    const queue = pendingQueueRef.current;
-    const idx = queue.findIndex((q) => cardLocaleKey(q) === key);
-    if (idx >= 0) queue[idx] = card;
-    else queue.push(card);
+    const rev = ++nextRevRef.current;
+    pendingQueueRef.current = upsertQueuedCard(pendingQueueRef.current, card, rev);
   }, []);
 
   const drainQueue = useCallback(async () => {
@@ -218,12 +222,9 @@ export function usePerGradeSync(
       // on the result, so this path self-heals automatically on success.
     }
 
-    const toSend = [...pendingQueueRef.current];
-    if (toSend.length === 0) return;
-    // Locale-aware sent/failed sets: key by "id:locale" so cards with the same
-    // pokemon id but different locales are tracked independently (#1259).
-    const cardLocaleKey = (card: (typeof toSend)[0]) => `${card.id}:${card.locale ?? "en"}`;
-    const sentKeys = new Set(toSend.map(cardLocaleKey));
+    const sent = [...pendingQueueRef.current];
+    if (sent.length === 0) return;
+    const toSend = sent.map((entry) => entry.card);
 
     // Batch multiple queued cards into a single upsert request (falling back to
     // per-row upserts on 23514 inside pushCardBatch); single-card drains go
@@ -248,33 +249,15 @@ export function usePerGradeSync(
       return;
     }
 
-    // Cards that the regression trigger rejected (SQLSTATE 23514): the cloud row
-    // is newer by definition; evict them from the queue rather than retrying
-    // forever. Evicted cards are NOT counted as failures for the banner threshold
-    // (F23 / #1856). They are silently dropped - the next pull will bring the
-    // correct cloud state.
-    const rejectedKeys = new Set(
-      results.filter((r) => r.result === "rejected").map((r) => cardLocaleKey(r.card)),
+    // Reconcile against the sent revisions (#2333): keep any card that arrived
+    // under a new key, any card replaced by a newer re-grade mid-flight (even
+    // if the stale push succeeded or was rejected with 23514), and any sent
+    // entry that failed transiently.
+    pendingQueueRef.current = reconcileQueueAfterDrain(
+      pendingQueueRef.current,
+      sent,
+      results,
     );
-    // Cards that failed transiently: keep in the queue for the next drain.
-    const failedKeys = new Set(
-      results.filter((r) => r.result === "failed").map((r) => cardLocaleKey(r.card)),
-    );
-
-    // Keep a card in the queue when:
-    //   - its key was NOT in this drain's snapshot (a newer re-grade arrived while
-    //     the await was in flight - F51 fix: compare by locale-aware key, NOT by
-    //     object identity with toSend.includes(), so a replaced entry survives), OR
-    //   - it was sent but failed transiently.
-    // Rejected cards (23514) are evicted: they share a sentKey but are in neither
-    // failedKeys nor the "not sent" set.
-    pendingQueueRef.current = pendingQueueRef.current.filter((card) => {
-      const key = cardLocaleKey(card);
-      if (!sentKeys.has(key)) return true;   // newer re-grade arrived mid-flight
-      if (rejectedKeys.has(key)) return false; // 23514 - evict
-      if (failedKeys.has(key)) return true;    // transient failure - keep
-      return false;                            // succeeded - remove
-    });
 
     // Update lastPushAt once per debounce flush if at least one card succeeded.
     // Called here (not per-card) so concurrent drains produce at most one write
@@ -290,10 +273,10 @@ export function usePerGradeSync(
     // Rejected cards are evicted (the cloud row is newer) so they never re-poison
     // the queue or count against the failure threshold.
     const anyTransientlyFailed = results.some((r) => r.result === "failed");
-    if (anySucceeded || (!anyTransientlyFailed && pendingQueueRef.current.length === 0)) {
-      // At least one card reached the cloud, OR every card was either ok or
-      // rejected (evicted) and the queue is now empty. Either way the cloud
-      // made forward progress - clear the failure signal and persist state.
+    if (anySucceeded || !anyTransientlyFailed) {
+      // At least one card reached the cloud, OR every sent card was ok or
+      // rejected (no transient failure; any newer mid-flight re-grade stays
+      // queued for its next drain). Clear the failure signal and persist state.
       consecutiveFailuresRef.current = 0;
       if (anySucceeded) markPushSucceeded();
       // If the queue is now empty every card made it to the cloud - the
@@ -497,12 +480,12 @@ export function usePerGradeSync(
     if (!client || !userId) return;
 
     const queue = pendingQueueRef.current;
-    const have = new Set(queue.map(cardLocaleKey));
+    const have = new Set(queue.map((entry) => cardLocaleKey(entry.card)));
     const seed = (card: ReviewableCard) => {
       const key = cardLocaleKey(card);
       if (have.has(key)) return;
       have.add(key);
-      queue.push(card);
+      queue.push({ card, rev: ++nextRevRef.current });
     };
 
     for (const card of loadPendingQueue()) seed(card);
@@ -602,7 +585,7 @@ export function usePerGradeSync(
     // hidden-grace timer and reports only what is already committed.
     const gradeLog = final ? commitHeld("beacon") : null;
     return {
-      cards: [...pendingQueueRef.current],
+      cards: pendingQueueRef.current.map((entry) => entry.card),
       gradeLog: gradeLog === null ? [] : [gradeLog],
     };
   }, [commitHeld]);
