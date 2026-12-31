@@ -2,7 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   loadGradeLog,
   appendGradeEntry,
+  saveGradeLog,
   mergeGradeLogAtomic,
+  invalidateGradeLogCache,
   pruneGradeLog,
   computeGradeTotals,
   todayGradeSequence,
@@ -16,7 +18,7 @@ import {
   type GradeLogEntry,
 } from "./persistence";
 import { mergeGradeLog } from "@/lib/sync/gradeLog";
-import { __resetForTests } from "@/lib/idb/db";
+import { __resetForTests, isIdbAvailable } from "@/lib/idb/db";
 
 // fake-indexeddb/auto is installed by vitest.setup.node.ts.
 
@@ -655,6 +657,201 @@ describe("in-memory grade log cache", () => {
       mergeGradeLog(current, existing ? [existing] : []),
     );
     expect(result?.changed).toBe(false);
+    expect(dispatched).not.toContain(GRADE_LOG_CHANGED_EVENT);
+  });
+});
+
+describe("IndexedDB write failure fallback and reload recovery (#2336)", () => {
+  const KEY = "poke-memory:grade-log:v1";
+  let lsStore: Map<string, string>;
+  let dispatched: string[];
+  let failLsSetItem: boolean;
+
+  function installWindowStub() {
+    vi.stubGlobal("window", {
+      indexedDB: globalThis.indexedDB,
+      localStorage: {
+        getItem: (k: string) => lsStore.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          if (failLsSetItem) {
+            throw new DOMException("Quota exceeded", "QuotaExceededError");
+          }
+          lsStore.set(k, v);
+        },
+        removeItem: (k: string) => {
+          lsStore.delete(k);
+        },
+      },
+      dispatchEvent: (e: Event) => {
+        dispatched.push(e.type);
+        return true;
+      },
+      addEventListener: () => {},
+    });
+    vi.stubGlobal("CustomEvent", class extends Event {
+      detail: unknown;
+      constructor(type: string, init?: { detail?: unknown }) {
+        super(type);
+        this.detail = init?.detail;
+      }
+    });
+  }
+
+  beforeEach(async () => {
+    await resetIdb();
+    invalidateGradeLogCache();
+    lsStore = new Map();
+    dispatched = [];
+    failLsSetItem = false;
+    installWindowStub();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps both the prior IDB entry and the new grade on the same page and after reload when IDBObjectStore.put fails", async () => {
+    let clock = 1_750_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      clock += 100;
+      return clock;
+    });
+
+    const first = await appendGradeEntry({ date: "2026-05-09", grade: 4, cardType: "name", subjectKey: "1" });
+    expect(first).not.toBeNull();
+    expect(lsStore.get(KEY)).toBeUndefined();
+
+    // Force a single IDB write failure on the second append (exact #2336 scenario).
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("Simulated IDB put failure", "UnknownError");
+    });
+
+    const second = await appendGradeEntry({ date: "2026-05-09", grade: 2, cardType: "name", subjectKey: "25" });
+    putSpy.mockRestore();
+
+    expect(second).not.toBeNull();
+    expect(isIdbAvailable(KEY)).toBe(false);
+    expect(lsStore.get(KEY)).toBeDefined();
+
+    // Same page must see BOTH prior IDB history and the newly appended entry.
+    const samePage = await loadGradeLog();
+    expect(samePage.map((e) => e.subjectKey)).toEqual(["1", "25"]);
+
+    // Simulate page reload: IDB comes back on and in-memory read cache resets.
+    await __resetForTests();
+    invalidateGradeLogCache();
+    expect(isIdbAvailable(KEY)).toBe(true);
+
+    // After reload, both entries must still be present.
+    const afterReload = await loadGradeLog();
+    expect(afterReload.map((e) => e.subjectKey)).toEqual(["1", "25"]);
+
+    // Next IDB write reconciles the fallback copy into IDB and clears localStorage.
+    const third = await appendGradeEntry({ date: "2026-05-09", grade: 5, cardType: "name", subjectKey: "7" });
+    expect(third).not.toBeNull();
+    expect(lsStore.get(KEY)).toBeUndefined();
+
+    await __resetForTests();
+    invalidateGradeLogCache();
+    const afterHeal = await loadGradeLog();
+    expect(afterHeal.map((e) => e.subjectKey)).toEqual(["1", "25", "7"]);
+  });
+
+  it("tells the caller (returns null and emits no events) when both IDB and localStorage writes fail", async () => {
+    await appendGradeEntry({ date: "2026-05-09", grade: 4, cardType: "name", subjectKey: "1" });
+    dispatched = [];
+    failLsSetItem = true;
+
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("Simulated IDB put failure", "UnknownError");
+    });
+
+    const failed = await appendGradeEntry({ date: "2026-05-09", grade: 1, cardType: "name", subjectKey: "4" });
+    putSpy.mockRestore();
+
+    expect(failed).toBeNull();
+    expect(dispatched).not.toContain(GRADE_LOG_APPENDED_EVENT);
+    expect(dispatched).not.toContain(GRADE_LOG_CHANGED_EVENT);
+  });
+
+  it("preserves prior IDB entries on the same page when removeGradeEntry hits an IDB write failure", async () => {
+    let clock = 1_750_000_010_000;
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      clock += 100;
+      return clock;
+    });
+
+    const first = await appendGradeEntry({ date: "2026-05-09", grade: 4, cardType: "name", subjectKey: "1" });
+    const second = await appendGradeEntry({ date: "2026-05-09", grade: 2, cardType: "name", subjectKey: "25" });
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("Simulated IDB put failure", "UnknownError");
+    });
+
+    await removeGradeEntry(second!.occurredAt);
+    putSpy.mockRestore();
+
+    invalidateGradeLogCache();
+    const remaining = await loadGradeLog();
+    expect(remaining.map((e) => e.subjectKey)).toEqual(["1"]);
+  });
+
+  it("falls back to localStorage on saveGradeLog when idbSet fails silently, and survives reload", async () => {
+    const initial: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 4,
+      cardType: "name",
+      subjectKey: "1",
+      occurredAt: 1_750_000_020_000,
+    };
+    const added: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 5,
+      cardType: "name",
+      subjectKey: "150",
+      occurredAt: 1_750_000_020_100,
+    };
+
+    await saveGradeLog([initial]);
+    expect(lsStore.get(KEY)).toBeUndefined();
+
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("Simulated IDB put failure", "UnknownError");
+    });
+
+    await saveGradeLog([initial, added]);
+    putSpy.mockRestore();
+
+    expect(isIdbAvailable(KEY)).toBe(false);
+    expect(lsStore.get(KEY)).toBeDefined();
+
+    invalidateGradeLogCache();
+    expect((await loadGradeLog()).map((e) => e.subjectKey)).toEqual(["1", "150"]);
+
+    // Survives reload when IDB is back on.
+    await __resetForTests();
+    invalidateGradeLogCache();
+    expect((await loadGradeLog()).map((e) => e.subjectKey)).toEqual(["1", "150"]);
+
+    // Subsequent successful IDB saveGradeLog clears the localStorage fallback copy.
+    await saveGradeLog([initial, added]);
+    expect(lsStore.get(KEY)).toBeUndefined();
+  });
+
+  it("does not emit GRADE_LOG_CHANGED_EVENT when saveGradeLog fails in both IDB and localStorage", async () => {
+    failLsSetItem = true;
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("Simulated IDB put failure", "UnknownError");
+    });
+
+    await saveGradeLog([
+      { date: "2026-05-09", grade: 4, cardType: "name", subjectKey: "1", occurredAt: 1_750_000_030_000 },
+    ]);
+    putSpy.mockRestore();
+
     expect(dispatched).not.toContain(GRADE_LOG_CHANGED_EVENT);
   });
 });

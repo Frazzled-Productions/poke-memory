@@ -11,6 +11,7 @@ import { KEY_GRADE_LOG } from "@/lib/storage/keys";
 import type { AppLocale } from "@/i18n/locales";
 import { readLocalStorage } from "@/lib/storage/readLocalStorage";
 import { pageIsStale } from "@/lib/sync/deviceOwner";
+import { reconcileGradeLogStores, resolveFallbackBase } from "@/lib/gradelog/fallback";
 
 export type GradeLogEntry = {
   date: string;
@@ -175,9 +176,25 @@ function parseGradeLog(raw: string): GradeLog {
   }
 }
 
+// Synchronous localStorage fallback read. Returns `null` when absent/unreadable
+// so callers can distinguish "no fallback copy" from a persisted empty log.
+function readFallbackLogLS(): GradeLog | null {
+  return readLocalStorage<GradeLog | null>(STORAGE_KEY, parseGradeLog, null);
+}
+
 // Synchronous localStorage fallback used when IndexedDB is unavailable.
 function loadGradeLogLS(): GradeLog {
-  return readLocalStorage(STORAGE_KEY, parseGradeLog, []);
+  return readFallbackLogLS() ?? [];
+}
+
+// Removes a reconciled or superseded localStorage fallback copy once IDB
+// holds the authoritative log (#2336).
+function clearGradeLogLS(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Ignore restricted storage environments.
+  }
 }
 
 // In-memory grade-log read cache: avoids reading and JSON.parsing the unbounded
@@ -277,17 +294,37 @@ async function atomicUpdateGradeLog(
 ): Promise<AtomicUpdateResult | null> {
   if (pageIsStale()) return null;
 
+  let idbSnapshot: GradeLog | null = null;
   if (isIdbAvailable(STORAGE_KEY)) {
     try {
       const db = await openAppDb();
-      const { current, finalLog, write } = await idbUpdateKey(db, STORAGE_KEY, (raw) => {
-        const current = typeof raw === "string" ? parseGradeLog(raw) : loadGradeLogLS();
-        const { next, write } = mutate(current);
-        const result = { current, finalLog: write ? next : current, write };
-        return write
-          ? { action: "put", value: JSON.stringify(next), result }
-          : { action: "keep", result };
-      });
+      const { current, finalLog, write, lsFallback, needsWrite } = await idbUpdateKey(
+        db,
+        STORAGE_KEY,
+        (raw) => {
+          const lsFallback = readFallbackLogLS();
+          idbSnapshot = typeof raw === "string" ? parseGradeLog(raw) : null;
+          const current =
+            idbSnapshot !== null
+              ? reconcileGradeLogStores(idbSnapshot, lsFallback)
+              : (lsFallback ?? []);
+          const { next, write } = mutate(current);
+          const needsWrite = write || (lsFallback !== null && idbSnapshot !== null);
+          const result = {
+            current,
+            finalLog: write ? next : current,
+            write,
+            lsFallback,
+            needsWrite,
+          };
+          return needsWrite
+            ? { action: "put", value: JSON.stringify(next), result }
+            : { action: "keep", result };
+        },
+      );
+      if (needsWrite && lsFallback !== null) {
+        clearGradeLogLS();
+      }
       ensureCacheWindow();
       cachedGradeLog = finalLog.slice();
       if (write) {
@@ -301,7 +338,11 @@ async function atomicUpdateGradeLog(
     }
   }
 
-  const current = loadGradeLogLS();
+  const current = resolveFallbackBase({
+    idbSnapshot,
+    cachedLog: cachedGradeLog,
+    lsLog: readFallbackLogLS(),
+  });
   const { next, write } = mutate(current);
   if (write) {
     const ok = saveGradeLogLS(next);
@@ -337,9 +378,10 @@ export async function loadGradeLog(): Promise<GradeLog> {
 
   try {
     const raw = await idbGet(STORAGE_KEY);
+    const lsFallback = readFallbackLogLS();
     if (raw === null) {
       // IDB had nothing - fall back to localStorage as last resort.
-      const loaded = loadGradeLogLS();
+      const loaded = lsFallback ?? [];
       // Only cache when non-empty or once confirmed stored, so an early empty
       // read before an async seed completes does not pin an empty cache.
       if (loaded.length > 0) {
@@ -347,7 +389,7 @@ export async function loadGradeLog(): Promise<GradeLog> {
       }
       return loaded.slice();
     }
-    const parsed = parseGradeLog(raw);
+    const parsed = reconcileGradeLogStores(parseGradeLog(raw), lsFallback);
     cachedGradeLog = parsed;
     return parsed.slice();
   } catch {
@@ -589,7 +631,17 @@ export async function saveGradeLog(log: GradeLog): Promise<void> {
     try {
       if (isIdbAvailable(STORAGE_KEY)) {
         await idbSet(STORAGE_KEY, json);
+        // idbSet swallows internal errors and turns IDB off for this key (#2336).
+        // Re-check after the await so a silently-failed write falls back to
+        // localStorage instead of dropping the log.
+        if (isIdbAvailable(STORAGE_KEY)) {
+          clearGradeLogLS();
+        } else if (!saveGradeLogLS(log)) {
+          cachedGradeLog = null;
+          return;
+        }
       } else if (!saveGradeLogLS(log)) {
+        cachedGradeLog = null;
         return;
       }
       ensureCacheWindow();
