@@ -82,7 +82,6 @@
 ["exports","lib/db/testing/sqliteD1.ts","D1_MIGRATIONS_DIR"]
 ["exports","lib/db/testing/sqliteD1.ts","applyD1Migrations"]
 ["exports","lib/minigame/higherOrLower.ts","getStatValue"]
-["exports","lib/pokemon/facts.ts","getFlavorTexts"]
 ["exports","lib/pwa/cacheStrategy.ts","versionedCacheName"]
 ["exports","lib/review/card-shape.ts","KNOWN_CARD_TYPES"]
 ["exports","lib/review/session.ts","appTypeToDbType"]

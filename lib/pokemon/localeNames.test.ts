@@ -99,6 +99,32 @@ describe("localeNames", () => {
       expect(map.size).toBe(0);
     });
 
+    it("does not cache a failed fetch: a subsequent call fetches again and recovers (#2350)", async () => {
+      let attempt = 0;
+      const fetchMock = vi.fn(async () => {
+        attempt += 1;
+        if (attempt === 1) return { ok: false, status: 503 };
+        return { ok: true, status: 200, json: async () => SAMPLE_PAYLOAD };
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const first = await loadLocaleNames();
+      expect(first.size).toBe(0);
+      expect(getLocaleName(1, "ja")).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Next call must retry and populate the cache.
+      const second = await loadLocaleNames();
+      expect(second.size).toBe(2);
+      expect(getLocaleName(1, "ja")).toBe("フシギダネ");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      // Once succeeded, subsequent calls hit the cache with no extra fetch.
+      const third = await loadLocaleNames();
+      expect(third).toBe(second);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
     it("calls fetch only once for concurrent invocations", async () => {
       mockFetch(SAMPLE_PAYLOAD);
       const [a, b] = await Promise.all([loadLocaleNames(), loadLocaleNames()]);
