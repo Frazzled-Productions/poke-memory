@@ -17,6 +17,8 @@ import { saveSettings } from "@/lib/settings/persistence";
 import { loadSession, saveSession } from "@/lib/review/persistence";
 import { loadGradeLog, appendGradeEntry, removeGradeEntry } from "@/lib/gradelog/persistence";
 import { STORAGE_KEY as DAILY_SUMMARY_KEY } from "@/lib/review/dailySummaryPersistence";
+import { readMasteredCountCache } from "@/lib/profile/masteredCountCache";
+import { readDueCountCache, readHasHistoryCache } from "@/lib/profile/dueCountCache";
 import { DEFAULT_LIMITS } from "@/lib/review/session";
 import { CRY_ID_OFFSET } from "@/lib/pokemon/seed";
 import { LEARNING_STEPS_MS, RELEARNING_STEPS_MS } from "@/lib/srs/constants";
@@ -6703,6 +6705,174 @@ describe("undo hold wiring for signed-in users (#2052)", () => {
       await user.click(screen.getByRole("button", { name: again }));
       await screen.findByRole("alert");
       expect(screen.queryByRole("button", { name: undoLabel })).not.toBeInTheDocument();
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Undo rewrites status-bar mastered count and due badges (#2343)
+// ---------------------------------------------------------------------------
+
+describe("Undo rewrites status-bar and due-badge caches (#2343)", () => {
+  const masteryCrossingDeck = () => {
+    const nameAboutToMaster: NameReviewCard = {
+      ...FIXTURE_CARD,
+      state: {
+        ...FIXTURE_CARD.state,
+        stability: 19,
+        difficulty: 5,
+        elapsedDays: 19,
+        scheduledDays: 19,
+        reps: 3,
+        lapses: 0,
+        fsrsState: "review",
+        dueDate: "2020-01-01",
+        lastReview: "2020-01-01",
+        firstSeen: "2019-12-01",
+        learningStep: null,
+        stepStartedAt: null,
+      },
+    };
+    const masteredReverse: ReverseReviewCard = {
+      ...GRADUATED_REVERSE_CARD,
+      id: 2_000_000 + FIXTURE_CARD.id,
+      pokemonId: FIXTURE_CARD.id,
+      speciesId: FIXTURE_CARD.id,
+      state: {
+        ...GRADUATED_REVERSE_CARD.state,
+        stability: 30,
+        reps: 4,
+        scheduledDays: 30,
+        dueDate: "2099-01-01",
+        lastReview: "2020-01-01",
+        firstSeen: "2019-12-01",
+        learningStep: null,
+      },
+    };
+    const secondCard: NameReviewCard = {
+      ...FIXTURE_CARDS_4[1],
+      state: {
+        ...FIXTURE_CARDS_4[1].state,
+        lastReview: null,
+        firstSeen: null,
+        learningStep: null,
+      },
+    };
+    return [nameAboutToMaster, masteredReverse, secondCard];
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    mockSeedPokemon.mockReturnValue(FIXTURE_CARDS_4.slice(0, 2));
+    mockLoadSettings.mockReturnValue({
+      masteryRepetitions: 3,
+      maxNewPerDay: 10,
+      maxReviewsPerDay: 100,
+      maxNewEvolutionPerDay: 0,
+      maxReviewsEvolutionPerDay: 0,
+      maxNewReversePerDay: 0,
+      maxReviewsReversePerDay: 0,
+      cryCardsEnabled: false,
+      maxNewCryPerDay: 0,
+      maxReviewsCryPerDay: 0,
+      evolutionCardsEnabled: false,
+      playCryOnReveal: false,
+      speakNameOnReveal: false,
+      waitForAudioOnGrade: false,
+      activePokemonNameLocale: "en",
+      learningLocales: ["en"],
+      timezone: "UTC",
+      practiceScope: { gens: [], types: [], presets: [] },
+      earnedBadges: [],
+      retentionTarget: 0.9,
+    });
+  });
+
+  it("restores mastered-count and due-count caches when clicking Undo after a mastery-crossing review", async () => {
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: masteryCrossingDeck(),
+      limits: DEFAULT_LIMITS,
+    });
+    const user = userEvent.setup();
+    renderWithIntl(<ReviewSession />);
+
+    // Mount populates caches: 0 mastered, 1 due review in en.
+    await screen.findByRole("button", { name: /reveal/i });
+    expect(readMasteredCountCache().en).toBe(0);
+    expect(readDueCountCache().en).toBe(1);
+
+    // Reveal and grade Good -> crosses mastery stability >= 21 and clears the due review.
+    await user.click(screen.getByRole("button", { name: /reveal/i }));
+    await user.click(screen.getByRole("button", { name: /good/i }));
+
+    await waitFor(() => {
+      expect(readMasteredCountCache().en).toBe(1);
+      expect(readDueCountCache().en).toBe(0);
+    });
+
+    // Click Undo -> both caches must immediately revert to pre-grade values.
+    await user.click(await screen.findByRole("button", { name: /undo last grade/i }));
+
+    await waitFor(() => {
+      expect(readMasteredCountCache().en).toBe(0);
+      expect(readDueCountCache().en).toBe(1);
+    });
+  });
+
+  it("restores mastered-count and due-count caches when using Cmd+Z undo", async () => {
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: masteryCrossingDeck(),
+      limits: DEFAULT_LIMITS,
+    });
+    const user = userEvent.setup();
+    renderWithIntl(<ReviewSession />);
+
+    await screen.findByRole("button", { name: /reveal/i });
+    await user.click(screen.getByRole("button", { name: /reveal/i }));
+    await user.click(screen.getByRole("button", { name: /good/i }));
+
+    await waitFor(() => {
+      expect(readMasteredCountCache().en).toBe(1);
+      expect(readDueCountCache().en).toBe(0);
+    });
+    await screen.findByRole("button", { name: /undo last grade/i });
+
+    // Trigger Cmd+Z keyboard undo.
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+
+    await waitFor(() => {
+      expect(readMasteredCountCache().en).toBe(0);
+      expect(readDueCountCache().en).toBe(1);
+    });
+  });
+
+  it("restores hasHistory back to false when undoing the first-ever graduated card", async () => {
+    const freshDeck = FIXTURE_CARDS_4.slice(0, 2).map((c) => ({
+      ...c,
+      state: { ...c.state, lastReview: null, firstSeen: null, learningStep: null },
+    }));
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: freshDeck,
+      limits: DEFAULT_LIMITS,
+    });
+    const user = userEvent.setup();
+    renderWithIntl(<ReviewSession />);
+
+    await screen.findByRole("button", { name: /reveal/i });
+    expect(readHasHistoryCache().en).toBe(false);
+
+    // Easy graduates a new card immediately, setting lastReview and flipping hasHistory to true.
+    await user.click(screen.getByRole("button", { name: /reveal/i }));
+    await user.click(screen.getByRole("button", { name: /easy/i }));
+
+    await waitFor(() => {
+      expect(readHasHistoryCache().en).toBe(true);
+    });
+
+    await user.click(await screen.findByRole("button", { name: /undo last grade/i }));
+
+    await waitFor(() => {
+      expect(readHasHistoryCache().en).toBe(false);
     });
   });
 });

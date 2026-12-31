@@ -95,15 +95,11 @@ import {
 import { markSessionActive, markSessionInactive, markCardRevealed } from "@/lib/review/sessionActive";
 import { KEY_HAS_MASTERED, KEY_OFFLINE_DOWNLOADED_AT } from "@/lib/storage/keys";
 // KEY_SETTINGS is now consumed inside useSessionReloadListeners (#1520).
-import { writeMasteredCountForLocale } from "@/lib/profile/masteredCountCache";
 import {
-  writeDueCounts,
-  writeHasHistory,
   readDueCountCache,
   type DueCountByLocale,
-  type HasHistoryByLocale,
 } from "@/lib/profile/dueCountCache";
-import { filterMastered } from "@/lib/pasture/arrivals";
+import { syncProfileSessionCaches } from "@/lib/profile/sessionCaches";
 import { type DailySummaryParts } from "@/lib/review/share";
 // formatDailySummary is now consumed inside useShareSheet (#1520).
 import {
@@ -316,64 +312,6 @@ function writeHasMasteredFlag(val: boolean): void {
   } catch {
     // Quota or non-standard environment - silently skip.
   }
-}
-
-/**
- * Write the per-locale mastered-species count to the lightweight localStorage
- * cache after a grade changes mastery state. Called by the handleGrade
- * persistence chain (where `newCards` is the post-grade card array) and on
- * session mount (to populate the cache for existing users on upgrade).
- *
- * Uses `filterMastered` - the same authoritative derivation as
- * `computeStats` - so the parity contract test in
- * `components/profile/useProfileStatus.test.tsx` can hold.
- *
- * Only fires when not superuser-guarded (consistent with other localStorage
- * writes in ReviewSession).
- */
-function writeMasteredCountCache(
-  cards: ReviewableCard[],
-  locale: AppLocale,
-): void {
-  const count = filterMastered(cards, false, locale).length;
-  writeMasteredCountForLocale(locale, count);
-}
-
-/**
- * Computes per-locale due-today review counts from the hydrated card array and
- * writes them to the due-count cache read by the LanguageSwitcher badges
- * (#1484). Purely additive + read-only - it does not touch the queue logic.
- * Counts graduated cards (learningStep === null) that have been reviewed before
- * and are due on or before today, excluding cards already reviewed today.
- */
-function writeDueCountCacheFromCards(
-  cards: ReviewableCard[],
-  today: string,
-): void {
-  const counts: DueCountByLocale = { en: 0, ja: 0, "zh-Hans": 0, "zh-Hant": 0 };
-  const hasHistory: HasHistoryByLocale = {
-    en: false,
-    ja: false,
-    "zh-Hans": false,
-    "zh-Hant": false,
-  };
-  for (const c of cards) {
-    const loc = c.locale ?? "en";
-    const s = c.state;
-    if (s.lastReview !== null) {
-      hasHistory[loc] = true;
-    }
-    if (
-      s.lastReview !== null &&
-      s.learningStep === null &&
-      s.dueDate <= today &&
-      s.lastReview !== today
-    ) {
-      counts[loc] += 1;
-    }
-  }
-  writeDueCounts(counts);
-  writeHasHistory(hasHistory);
 }
 
 // ---------------------------------------------------------------------------
@@ -1181,6 +1119,8 @@ export function ReviewSession() {
   const handleRevealRef = useRef<() => Promise<void>>(handleReveal);
   // eslint-disable-next-line @typescript-eslint/no-use-before-define
   const handleGradeRef = useRef<(grade: Grade) => Promise<void>>(handleGrade);
+  // eslint-disable-next-line @typescript-eslint/no-use-before-define
+  const handleUndoRef = useRef<() => Promise<void>>(handleUndo);
   // Sync: per-grade debounced upserts (primary path) + unload safety-net.
   const { user, db } = useAuth();
   const { anyFlagOn: superuserGuarded, flags: superuserFlags } = useSuperuser();
@@ -1572,11 +1512,11 @@ export function ReviewSession() {
       // grade in this session (#1489). Skipped while superuser-guarded so QA
       // sessions don't pollute local state.
       if (!superuserGuarded) {
-        writeMasteredCountCache(
+        syncProfileSessionCaches(
           sessionCards,
           (settings.activePokemonNameLocale ?? "en") as AppLocale,
+          today,
         );
-        writeDueCountCacheFromCards(sessionCards, today);
       }
     }
     void load();
@@ -1671,6 +1611,13 @@ export function ReviewSession() {
         newCards: snapshot.newCardsThisSession,
         mastered: snapshot.masteredThisSession,
       });
+      // Rewrite status-bar mastered count and due-badge caches to match the
+      // reverted cards (#2343).
+      syncProfileSessionCaches(
+        snapshot.fullCards,
+        activeLocale,
+        todayString(new Date()),
+      );
     }
     // Make the undone card the current revealed card so the user lands
     // back on the prompt they just graded. Also reset the display lock so
@@ -1688,7 +1635,8 @@ export function ReviewSession() {
   // Cmd/Ctrl+Z triggers undo while an undo snapshot is live. Listener is
   // attached unconditionally so the hook order stays stable across early
   // returns; the body short-circuits when there is nothing to undo or when a
-  // text field / language switcher is active (#2349).
+  // text field / language switcher is active (#2349) and delegates to
+  // handleUndoRef so button and keyboard undo stay in lockstep (#2343).
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       const shouldUndo = shouldTriggerUndoShortcut(e, {
@@ -1700,32 +1648,22 @@ export function ReviewSession() {
       });
       if (shouldUndo) {
         e.preventDefault();
-        void handleUndo();
+        void handleUndoRef.current();
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // notifySaveResult and limits are stable inside the same render;
-    // timezone starts as "UTC" and is set once on mount, so including it
-    // causes exactly one extra registration (UTC → real tz) and is otherwise
-    // stable - the dep is needed so the persist call sees the real timezone.
-    // undoSlotRef is a stable ref object - its identity never changes, so
-    // it is intentionally omitted from deps. The closure reads .current at
-    // call time, which is always the latest slot.
-    // superuserGuarded is included so the undo handler always reads the
-    // current guard value: the superuser chord fires on the Practice page,
-    // and flags also sync cross-tab via the storage listener, so the guard
-    // can change while ReviewSession stays mounted (#1854 F54).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [grading, limits, timezone, superuserGuarded]);
+  }, [grading]);
 
-  // Update stable callback refs every render so the keyboard handler below
-  // always dispatches to the latest handleReveal / handleGrade without needing
-  // to re-register the listener on every render.
+  // Update stable callback refs every render so the keyboard handlers below
+  // always dispatch to the latest handleReveal / handleGrade / handleUndo
+  // without needing to re-register listeners on every render.
   // eslint-disable-next-line @typescript-eslint/no-use-before-define
   handleRevealRef.current = handleReveal;
   // eslint-disable-next-line @typescript-eslint/no-use-before-define
   handleGradeRef.current = handleGrade;
+  // eslint-disable-next-line @typescript-eslint/no-use-before-define
+  handleUndoRef.current = handleUndo;
 
   // Swipe-to-grade: active only after the card is revealed and not mid-grade.
   // The hook attaches pointer listeners to `cardRef` which wraps the card
@@ -2959,21 +2897,21 @@ export function ReviewSession() {
     // Skipped while superuser-guarded (consistent with other localStorage
     // writes). Uses `filterMastered` - the same authoritative derivation as
     // `computeStats` - so the parity contract test can hold (#1489).
-    if (
-      !superuserGuarded &&
-      (effectiveCard.cardType === "name" || effectiveCard.cardType === "reverse")
-    ) {
-      writeMasteredCountCache(
-        newCards,
-        (settings.activePokemonNameLocale ?? "en") as AppLocale,
-      );
-    }
     if (!superuserGuarded) {
-      // MULTI-LOCALE: this writes the due-count + has-history cache for ALL
-      // locales, so it must see the full multi-locale array - not the
-      // active-locale-filtered `newCards`, which would zero every other
-      // language's badge on each grade (#1484 clarity follow-up review).
-      writeDueCountCacheFromCards(fullSessionRef.current, today);
+      // MULTI-LOCALE: syncProfileSessionCaches writes due-count + has-history
+      // for ALL locales (and mastered count for the active locale when a name
+      // or reverse card was graded), so pass the full multi-locale array
+      // (#1484, #1489, #2343).
+      syncProfileSessionCaches(
+        fullSessionRef.current,
+        (settings.activePokemonNameLocale ?? "en") as AppLocale,
+        today,
+        {
+          writeMastered:
+            effectiveCard.cardType === "name" ||
+            effectiveCard.cardType === "reverse",
+        },
+      );
     }
 
     // Update the learning queue based on the new state.
