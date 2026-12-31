@@ -169,18 +169,90 @@ describe("BottomTabBar", () => {
     });
   });
 
-  it("renders as in-flow element (no 'fixed' positioning class) (#1801)", async () => {
-    // The bar must be in the normal flex flow so the app-shell model works on
-    // mobile. position:fixed caused a 21px gap on Practice on real iOS (#1801).
+  it("renders fixed to the viewport bottom with safe-area padding", async () => {
     renderWithIntl(<BottomTabBar />);
 
     await waitFor(() => {
       const nav = document.querySelector('nav[aria-label="Mobile tab navigation"]');
       expect(nav).not.toBeNull();
-      // Must not carry a fixed-positioning class.
-      expect(nav!.className).not.toContain("fixed");
-      expect(nav!.className).not.toContain("bottom-0");
+      expect(nav!.className).toContain("fixed");
+      expect(nav!.className).toContain("inset-x-0");
+      expect(nav!.className).toContain("bottom-0");
+      expect(nav!.className).toContain("z-30");
     });
+
+    const practiceLink = screen.getByRole("link", { name: "Practice" });
+    expect(practiceLink.className).toContain("pb-[max(12px,env(safe-area-inset-bottom,0px))]");
+    expect(practiceLink.className).toContain("min-h-[44px]");
+  });
+
+  it("sets --bottom-nav-height to 0px in hamburger mode and restores it on unmount", async () => {
+    mockLoadSettings.mockReturnValue({
+      mobileNav: "hamburger" as MobileNav,
+    });
+
+    const { unmount } = renderWithIntl(<BottomTabBar />);
+
+    await waitFor(() => {
+      expect(
+        document.documentElement.style.getPropertyValue("--bottom-nav-height"),
+      ).toBe("0px");
+    });
+
+    unmount();
+    expect(
+      document.documentElement.style.getPropertyValue("--bottom-nav-height"),
+    ).toBe("");
+  });
+
+  it("syncs --bottom-nav-height from the rendered nav height via ResizeObserver", async () => {
+    const originalRO = globalThis.ResizeObserver;
+    const observerState: { cb: ResizeObserverCallback | null } = { cb: null };
+    const disconnect = vi.fn();
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        observerState.cb = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {
+        disconnect();
+      }
+    };
+
+    try {
+      const { unmount } = renderWithIntl(<BottomTabBar />);
+      const nav = await waitFor(() => {
+        const el = document.querySelector('nav[aria-label="Mobile tab navigation"]');
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+
+      vi.spyOn(nav, "getBoundingClientRect").mockReturnValue({
+        x: 0,
+        y: 600,
+        width: 390,
+        height: 67.4,
+        top: 600,
+        right: 390,
+        bottom: 667.4,
+        left: 0,
+        toJSON: () => ({}),
+      });
+      observerState.cb?.([], {} as ResizeObserver);
+
+      expect(
+        document.documentElement.style.getPropertyValue("--bottom-nav-height"),
+      ).toBe("68px");
+
+      unmount();
+      expect(disconnect).toHaveBeenCalled();
+      expect(
+        document.documentElement.style.getPropertyValue("--bottom-nav-height"),
+      ).toBe("");
+    } finally {
+      globalThis.ResizeObserver = originalRO;
+    }
   });
 
   it("disables speculative route prefetch on all tab links", async () => {
@@ -207,16 +279,15 @@ describe("BottomTabBar - Japanese locale", () => {
 });
 
 describe("BottomTabBarFallback", () => {
-  it("renders as in-flow element matching BottomTabBarInner positioning (#1801)", () => {
+  it("renders fixed at the viewport bottom matching BottomTabBarInner positioning", () => {
     // Fallback and inner must stay in sync so there is no hydration layout shift.
-    // Neither should carry fixed positioning; both are in-flow flex-none children
-    // of the app-shell.
     const { container } = renderWithIntl(<BottomTabBarFallback />);
     const fallback = container.firstChild as HTMLElement;
     expect(fallback).not.toBeNull();
-    expect(fallback.className).not.toContain("fixed");
-    expect(fallback.className).not.toContain("bottom-0");
-    expect(fallback.className).toContain("flex-none");
+    expect(fallback.className).toContain("fixed");
+    expect(fallback.className).toContain("inset-x-0");
+    expect(fallback.className).toContain("bottom-0");
+    expect(fallback.className).toContain("z-30");
   });
 
   it("renders translated tab labels for all static tabs (English)", async () => {

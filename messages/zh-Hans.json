@@ -265,7 +265,7 @@
     "offline": {
       "downloadHeading": "下载",
       "downloadTitle": "下载离线内容",
-      "downloadDescription": "预先获取所有精灵图和叫声，以便在无网络时也能练习。建议在 Wi-Fi 下使用。约 166 MB。",
+      "downloadDescription": "下载所有精灵图和叫声，以便在无网络时也能练习。建议在 Wi-Fi 下使用。约 166 MB。",
       "storageUsage": "已使用 {usedGb}，共 {totalGb}。",
       "downloadedOn": "已于 {date} 下载。",
       "downloadButton": "下载",
@@ -626,7 +626,7 @@
       "formCategoryMega": "超级进化",
       "formCategoryGmax": "极巨化",
       "formCategoryPrimal": "原始回归",
-      "noAlternateForms": "当前种子中没有异形态。",
+      "noAlternateForms": "暂无可用的异形态。",
       "matchCount": "{total} 只中有 {match} 只匹配",
       "hiddenCardsPaused": "隐藏的卡片已暂停：它们的复习日期会向后推移，因此删除范围不会让过期卡片涌入队列。",
       "presetFavourites": "最爱",
@@ -663,7 +663,7 @@
     },
     "offlineDownloadNudge": {
       "title": "离线练习？下载以提升速度",
-      "body": "精灵图加载缓慢？预先获取所有精灵图和叫声（约 166 MB），即使没有网络也能即时练习。",
+      "body": "精灵图加载缓慢？下载所有精灵图和叫声（约 166 MB），即使离线也能即时加载练习。",
       "cta": "打开离线下载"
     },
     "higherOrLowerNudge": {
@@ -672,7 +672,7 @@
     },
     "masteryBlockersNudge": {
       "title": "提示：更快缩小掌握差距",
-      "body": "使用「即将掌握」范围筛选器，专门练习一侧已完成的种类中落后方向的卡片。"
+      "body": "在范围中使用「即将掌握」筛选器，专门练习即将完成的宝可梦中尚未掌握的那一侧。"
     }
   },
   "review": {
@@ -762,7 +762,7 @@
     "sortAlphabetical": "字母顺序",
     "sortClosestToMastery": "最接近掌握",
     "sortClosestToMasteryInfoAriaLabel": "关于「最接近掌握」排序",
-    "sortClosestToMasteryInfoPanel": "将你最接近掌握的宝可梦排在最前面：已掌握的在最前，其次是学习中的（按复习次数和间隔排序），最后是未开始的。在超级用户模式下开启假设全部已掌握时，排序将退化为全国图鉴编号顺序。",
+    "sortClosestToMasteryInfoPanel": "将你最接近掌握的宝可梦排在最前面：已掌握的在最前，其次是学习中的（按复习次数和间隔排序），最后是未开始的。",
     "masteryAll": "全部",
     "masteryNew": "未开始",
     "masteryLearning": "学习中",
@@ -984,7 +984,7 @@
     },
     "gameBreakdown": {
       "heading": "按游戏",
-      "noData": "无游戏数据。请重新植入 Pokémon 数据以启用此视图。",
+      "noData": "暂时没有可用的游戏数据。",
       "listAriaLabel": "按世代的掌握情况",
       "speciesMastered": "{mastered}/{total} 种族已掌握",
       "gameListAriaLabel": "{name} 游戏列表",

@@ -38,6 +38,11 @@ type Props = {
    * home-page welcome message.
    */
   tone?: Tone;
+  /**
+   * When true, applies floating-overlay elevation and pointer-events-auto so
+   * the hint floats cleanly above the Practice board without shifting layout.
+   */
+  floating?: boolean;
 };
 
 const TONE_CLASSES: Record<Tone, string> = {
@@ -54,6 +59,7 @@ export function OnboardingHint({
   ctaLabel,
   ctaOnClick,
   tone = "hint",
+  floating = false,
 }: Props) {
   // `null` until we've read localStorage. Rendering `null` during the first
   // paint avoids a flash of the hint on dismissed surfaces; the brief delay
@@ -105,7 +111,7 @@ export function OnboardingHint({
     <div
       role="note"
       aria-label={title ?? t("hintAriaLabel")}
-      className={`relative w-full rounded-xl border ${padding} ${TONE_CLASSES[tone]}`}
+      className={`relative w-full rounded-xl border ${padding} ${TONE_CLASSES[tone]} ${floating ? "pointer-events-auto max-w-md shadow-lg ring-1 ring-black/5 dark:ring-white/10" : ""}`.trim()}
     >
       <button
         type="button"
@@ -127,7 +133,7 @@ export function OnboardingHint({
           <button
             type="button"
             onClick={ctaOnClick}
-            className="mt-3 inline-flex min-h-[36px] items-center rounded-lg bg-foreground px-4 py-1.5 text-xs font-semibold text-background transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2"
+            className="mt-3 inline-flex min-h-[44px] items-center rounded-lg bg-foreground px-4 py-2 text-xs font-semibold text-background transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2"
           >
             {ctaLabel}
           </button>
@@ -136,7 +142,7 @@ export function OnboardingHint({
           ctaLabel && (
             <Link
               href={ctaHref}
-              className="mt-3 inline-flex min-h-[36px] items-center rounded-lg bg-foreground px-4 py-1.5 text-xs font-semibold text-background transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2"
+              className="mt-3 inline-flex min-h-[44px] items-center rounded-lg bg-foreground px-4 py-2 text-xs font-semibold text-background transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2"
             >
               {ctaLabel}
             </Link>

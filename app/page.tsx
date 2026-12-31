@@ -23,11 +23,13 @@ async function AuthErrorBanner({
   if (!error) return null;
   const t = await getTranslations("practice");
   return (
-    <div
-      role="alert"
-      className="mb-6 w-full max-w-md rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-300"
-    >
-      {t("signInFailed")}
+    <div className="pointer-events-none fixed inset-x-0 top-[calc(3.75rem+env(safe-area-inset-top,0px))] z-40 flex justify-center px-4 md:top-[calc(6.25rem+env(safe-area-inset-top,0px))]">
+      <div
+        role="alert"
+        className="pointer-events-auto w-full max-w-md rounded-xl border border-red-200 bg-red-50/95 px-4 py-3 text-sm text-red-700 shadow-lg backdrop-blur-sm dark:border-red-800 dark:bg-red-950/95 dark:text-red-300"
+      >
+        {t("signInFailed")}
+      </div>
     </div>
   );
 }

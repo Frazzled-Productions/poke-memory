@@ -198,7 +198,7 @@ export function StreakBadge() {
       <div
         role="group"
         aria-label={tProfile("barAriaLabel")}
-        className="mb-1 flex h-6 items-center justify-center gap-2 md:hidden"
+        className="mb-1 flex min-h-6 flex-wrap items-center justify-center gap-x-2 gap-y-1 md:hidden"
       >
         {/*
           Single-language users (languagesEnabled === false): original order

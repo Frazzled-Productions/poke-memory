@@ -75,7 +75,7 @@ function SpritePickerTile({ tile, position, total, answered, selectedId, onTap, 
       disabled={answered}
       aria-label={ariaLabel}
       onClick={() => onTap(tile)}
-      className={`${tileClassName(tile)} flex min-h-0 min-w-0 items-center justify-center h-full w-full`}
+      className={`${tileClassName(tile)} flex min-h-[72px] min-w-0 items-center justify-center h-full w-full`}
     >
       <Image
         src={tile.spriteUrl}
@@ -240,26 +240,26 @@ export function SpritePicker({ targetPokemon, distractors, onGrade, playCryOnAns
         <DirectionBadge direction="reverse" />
       </div>
       {/* Name prompt */}
-      <div className="flex-none flex items-center gap-2">
-        <p className="text-3xl font-semibold tracking-wide capitalize text-foreground">
+      <div className="flex-none flex max-w-full items-center justify-center gap-2">
+        <p className="min-w-0 break-words text-center text-2xl sm:text-3xl font-semibold tracking-wide capitalize text-foreground">
           {targetLocaleName}
         </p>
         <button
           type="button"
           aria-label={t("hearName", { name: targetLocaleName })}
           onClick={() => speakName(targetLocaleName, targetPokemon.id)}
-          className="flex h-11 w-11 items-center justify-center rounded-full text-xl text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-xl text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
         >
           🔊
         </button>
       </div>
 
-      {/* 2×2 sprite tile grid - flex-1 min-h-0 absorbs remaining height so
-          tiles scale to fit rather than overflowing on short viewports.
-          Explicit grid-rows-2 locks all four cell tracks before sprites load
-          so image decode never shifts sibling buttons (zero CLS). */}
+      {/* 2×2 sprite tile grid - flex-1 min-h-[168px] absorbs remaining height
+          on normal viewports while preventing tiles from collapsing to slivers
+          under AX5 large-text scaling. Explicit grid-rows-2 locks all four cell
+          tracks before sprites load so image decode never shifts sibling buttons. */}
       <div
-        className="flex-1 min-h-0 grid grid-cols-2 grid-rows-2 gap-3 w-full"
+        className="flex-1 min-h-[168px] grid grid-cols-2 grid-rows-2 gap-3 w-full"
         role="group"
         aria-label={t("whichPokemon", { name: targetLocaleName })}
       >

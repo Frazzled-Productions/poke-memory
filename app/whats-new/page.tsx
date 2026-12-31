@@ -33,7 +33,7 @@ export default async function WhatsNewPage() {
         */}
         <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
           {t("subtitle")}{" "}
-          <code className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[0.85em] text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200">
+          <code className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[0.85em] text-zinc-800 [overflow-wrap:anywhere] dark:bg-zinc-800 dark:text-zinc-200">
             {APP_VERSION}
           </code>
           .
@@ -70,7 +70,7 @@ export default async function WhatsNewPage() {
                       {t(`sectionKind.${section.kind.toLowerCase() as "added" | "changed" | "removed" | "deprecated" | "fixed" | "security"}`)}
                     </h3>
                     <ul
-                      className="list-disc space-y-1 pl-5 text-sm text-zinc-800 dark:text-zinc-200"
+                      className="list-disc space-y-1 pl-5 text-sm text-zinc-800 [overflow-wrap:anywhere] dark:text-zinc-200"
                       role="list"
                     >
                       {section.bullets.map((bullet, idx) => (

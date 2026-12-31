@@ -3,6 +3,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { QueueCounterRow } from "@/components/review/QueueCounterRow";
+import { FloatingOverlay } from "@/components/ui/FloatingOverlay";
 
 // ---------------------------------------------------------------------------
 // Flashcard surface - shared by every card component
@@ -13,10 +14,11 @@ import { QueueCounterRow } from "@/components/review/QueueCounterRow";
 export const FLASHCARD_SHELL =
   "w-[min(32rem,calc(100vw-2rem))] max-w-full rounded-2xl border border-[var(--theme-secondary)]/50 bg-surface p-3 text-surface-fg shadow-sm ring-1 ring-inset ring-white/40 md:p-5 dark:ring-white/5";
 
-/** Large prompt sprite. The tallest size needs both width (md) and height, so
- *  landscape phones do not clip the controls. */
+/** Large prompt sprite. Capped in px as well as responsive height so iPhone SE
+ *  never clips the card shell and AX5 dynamic type (32px root font) does not
+ *  double the sprite height off screen. */
 export const PROMPT_SPRITE_CLASS =
-  "aspect-square h-36 w-36 max-h-36 object-contain md:h-48 md:w-48 md:max-h-48 md:[@media(min-height:820px)]:h-80 md:[@media(min-height:820px)]:w-80 md:[@media(min-height:820px)]:max-h-80";
+  "aspect-square h-[min(8.5rem,21dvh)] w-[min(8.5rem,21dvh)] max-h-[144px] max-w-[144px] object-contain md:h-48 md:w-48 md:max-h-[192px] md:max-w-[192px] md:[@media(min-height:820px)]:h-80 md:[@media(min-height:820px)]:w-80 md:[@media(min-height:820px)]:max-h-[320px] md:[@media(min-height:820px)]:max-w-[320px]";
 
 /** In-card fact label, on the surface text pair. */
 export const CARD_FACT_LABEL =
@@ -178,10 +180,17 @@ export interface ReviewCardLayoutProps {
   variant: "flip" | "reverse" | "countdown";
 
   /**
-   * Top-of-card chrome: storage / grade error banners, SpritePreloader, and
-   * ScopeControl. Omitted by the countdown branch, which has no active card.
+   * Top-of-card chrome: SpritePreloader and ScopeControl. Omitted by the
+   * countdown branch, which has no active card.
    */
   topChrome?: ReactNode;
+
+  /**
+   * Transient alerts, banners, and discovery nudges rendered in the shared
+   * non-squashing top floating overlay so they never shift or compress the
+   * flashcard or controls.
+   */
+  floatingNotices?: ReactNode;
 
   /**
    * QueueStateBadge for the current card. Omitted by the countdown branch.
@@ -256,6 +265,7 @@ function OutOfScopeHint() {
 export function ReviewCardLayout({
   variant,
   topChrome,
+  floatingNotices,
   queueStateBadge,
   cardRegion,
   belowCard,
@@ -290,9 +300,13 @@ export function ReviewCardLayout({
   // compact mobile spacing; the body is still a fixed-height shell there.
   const outerGap = variant === "reverse" ? "gap-2 md:gap-4" : "gap-2 md:gap-8";
 
-  // Card region always uses overflow-hidden. The SpritePicker content scales
-  // to fit the available flex-1 height rather than scrolling (#1839 followup).
-  const cardRegionOverflow = "overflow-hidden";
+  // Allow vertical scrolling inside the card region if a card exceeds the
+  // available height (e.g. AX5 32px root font or long flavour text) while
+  // keeping normal viewports centred without scrolling or clipping.
+  const cardRegionClass =
+    variant === "reverse"
+      ? "flex flex-1 min-h-0 w-full items-stretch justify-center overflow-x-hidden overflow-y-auto [@media(max-height:500px)]:min-h-48"
+      : "flex flex-1 min-h-0 w-full items-start justify-center overflow-x-hidden overflow-y-auto [@media(max-height:500px)]:min-h-48";
 
   return (
     /* Height-filling flex column - grade buttons stay on screen without
@@ -301,7 +315,13 @@ export function ReviewCardLayout({
     <div
       className={`flex flex-col flex-1 min-h-0 w-full items-center ${outerGap}`}
     >
-      {/* Banners, SpritePreloader, ScopeControl: flex-none so they do not
+      {/* Floating notices: banners and nudges float cleanly above content with
+          zero layout shift or card squashing. */}
+      {floatingNotices !== undefined && floatingNotices !== null && (
+        <FloatingOverlay position="top">{floatingNotices}</FloatingOverlay>
+      )}
+
+      {/* SpritePreloader, ScopeControl: flex-none so they do not
           consume the stretch height. */}
       {topChrome !== undefined && (
         <div className="flex-none w-full">{topChrome}</div>
@@ -312,16 +332,18 @@ export function ReviewCardLayout({
         <div className="flex-none">{queueStateBadge}</div>
       )}
 
-      {/* Card region: flex-1 min-h-0 absorbs leftover height; items-center
-          keeps the card vertically balanced. */}
+      {/* Card region: flex-1 min-h-0 absorbs leftover height; flip cards use
+          my-auto so they stay vertically centred when they fit and scroll from
+          top without clipping when taller (AX5 / long text). */}
       <div
-        // On very short viewports the card keeps a usable height and the
-        // Practice region scrolls instead (ScrollRegion), so the Pokémon is
-        // never squeezed to nothing on a landscape phone.
         data-card-region
-        className={`flex flex-1 min-h-0 w-full items-center justify-center [@media(max-height:500px)]:min-h-48 ${cardRegionOverflow}`}
+        className={cardRegionClass}
       >
-        {cardRegion}
+        {variant === "reverse" ? (
+          cardRegion
+        ) : (
+          <div className="my-auto flex w-full justify-center">{cardRegion}</div>
+        )}
       </div>
 
       {/* Content between card region and controls (e.g. audio hint for

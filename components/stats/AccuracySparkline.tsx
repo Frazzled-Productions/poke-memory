@@ -118,7 +118,7 @@ export function AccuracySparkline({ points, rolling7d, rolling30d, rolling365d, 
 
   return (
     <section aria-labelledby="accuracy-heading">
-      <div className="mb-3 flex items-center justify-between gap-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2
           id="accuracy-heading"
           className={sectionHeadingSm}
@@ -129,7 +129,7 @@ export function AccuracySparkline({ points, rolling7d, rolling30d, rolling365d, 
         <div
           role="tablist"
           aria-label={t("windowAriaLabel")}
-          className="flex items-center gap-px rounded-lg border border-zinc-200 bg-zinc-100 p-px dark:border-zinc-700 dark:bg-zinc-800"
+          className="flex max-w-full flex-wrap items-center gap-px rounded-lg border border-zinc-200 bg-zinc-100 p-px dark:border-zinc-700 dark:bg-zinc-800"
         >
           {availableWindows.map((val) => (
             <button
@@ -140,7 +140,7 @@ export function AccuracySparkline({ points, rolling7d, rolling30d, rolling365d, 
               aria-selected={activeWindow === val}
               tabIndex={activeWindow === val ? 0 : -1}
               className={
-                "rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 " +
+                "inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 sm:min-h-[32px] sm:min-w-[36px] " +
                 (activeWindow === val
                   ? "bg-background text-foreground shadow-sm dark:bg-zinc-700"
                   : "text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200")

@@ -19,11 +19,11 @@ import { PRACTICE_SPRITE_SIZE } from "@/lib/sprites/sizes";
 // variant; explicit square dimensions match PLACEHOLDER_CLASS so neither side
 // shifts before decode or on reveal (#1839 followup).
 export const SPRITE_CLASS =
-  "aspect-square h-24 w-24 max-h-24 object-contain md:h-48 md:w-48 md:max-h-48";
+  "aspect-square h-20 w-20 max-h-[96px] max-w-[96px] object-contain sm:h-24 sm:w-24 md:h-48 md:w-48 md:max-h-[192px] md:max-w-[192px]";
 export const ARROW_CLASS =
   "text-2xl font-semibold text-zinc-400 dark:text-zinc-500 md:text-5xl";
 export const PLACEHOLDER_CLASS =
-  "flex h-24 w-24 items-center justify-center rounded-2xl border-2 border-dashed border-zinc-300 text-2xl font-semibold text-zinc-400 md:h-48 md:w-48 md:text-5xl dark:border-zinc-700 dark:text-zinc-600";
+  "flex h-20 w-20 max-h-[96px] max-w-[96px] items-center justify-center rounded-2xl border-2 border-dashed border-zinc-300 text-2xl font-semibold text-zinc-400 sm:h-24 sm:w-24 md:h-48 md:w-48 md:max-h-[192px] md:max-w-[192px] md:text-5xl dark:border-zinc-700 dark:text-zinc-600";
 
 type Props = {
   /** Badge direction - determines which `DirectionBadge` label is shown. */
@@ -176,7 +176,7 @@ export function EvolutionCardLayout({
         the sprite drifting upward when Reveal grows the answer area (#1104).
       */}
       <div
-        className="min-h-[7rem] flex flex-col items-center justify-center"
+        className="min-h-[5.25rem] sm:min-h-[7rem] flex w-full flex-col items-center justify-center"
         aria-live="polite"
         aria-atomic="true"
       >

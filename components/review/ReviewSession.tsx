@@ -961,11 +961,13 @@ export function ReviewSession() {
     practiceSessionsCount < SCOPE_NUDGE_SESSION_THRESHOLD ||
     !firstVisitDone
   ) ? null : (
-    <div className="mb-3">
-      <OnboardingHint id="practiceScopeNudgeDismissed" title={t("practiceScopeNudge.title")}>
-        <p>{t("practiceScopeNudge.body")}</p>
-      </OnboardingHint>
-    </div>
+    <OnboardingHint
+      id="practiceScopeNudgeDismissed"
+      title={t("practiceScopeNudge.title")}
+      floating
+    >
+      <p>{t("practiceScopeNudge.body")}</p>
+    </OnboardingHint>
   );
 
   // "Almost mastered" preset discovery nudge (#1767): one-shot hint pointing
@@ -1250,11 +1252,13 @@ export function ReviewSession() {
     masteryBlockingSpeciesIds.size === 0 ||
     scope.presets.includes("mastery-blockers")
   ) ? null : (
-    <div className="mb-3">
-      <OnboardingHint id="masteryBlockersNudgeDismissed" title={t("masteryBlockersNudge.title")}>
-        <p>{t("masteryBlockersNudge.body")}</p>
-      </OnboardingHint>
-    </div>
+    <OnboardingHint
+      id="masteryBlockersNudgeDismissed"
+      title={t("masteryBlockersNudge.title")}
+      floating
+    >
+      <p>{t("masteryBlockersNudge.body")}</p>
+    </OnboardingHint>
   );
 
   // Derive seen Pokémon for the Higher-or-Lower mini-game. Rendered on every
@@ -1286,11 +1290,13 @@ export function ReviewSession() {
     seenPokemon.length < 2 ||
     !firstVisitDone
   ) ? null : (
-    <div className="mb-3">
-      <OnboardingHint id="higherOrLowerNudgeDismissed" title={t("higherOrLowerNudge.title")}>
-        <p>{t("higherOrLowerNudge.body")}</p>
-      </OnboardingHint>
-    </div>
+    <OnboardingHint
+      id="higherOrLowerNudgeDismissed"
+      title={t("higherOrLowerNudge.title")}
+      floating
+    >
+      <p>{t("higherOrLowerNudge.body")}</p>
+    </OnboardingHint>
   );
 
   // Derive share parts/text unconditionally (hooks rule). Used only in the
@@ -1989,16 +1995,15 @@ export function ReviewSession() {
     (slowSpriteLoadCount < OFFLINE_NUDGE_SLOW_LOAD_THRESHOLD &&
       practiceSessionsCount < OFFLINE_NUDGE_SESSION_THRESHOLD)
   ) ? null : (
-    <div className="mb-3">
-      <OnboardingHint
-        id="offlineDownloadNudgeDismissed"
-        title={t("offlineDownloadNudge.title")}
-        ctaHref="/settings#offline-download-heading"
-        ctaLabel={t("offlineDownloadNudge.cta")}
-      >
-        <p>{t("offlineDownloadNudge.body")}</p>
-      </OnboardingHint>
-    </div>
+    <OnboardingHint
+      id="offlineDownloadNudgeDismissed"
+      title={t("offlineDownloadNudge.title")}
+      ctaHref="/settings#offline-download-heading"
+      ctaLabel={t("offlineDownloadNudge.cta")}
+      floating
+    >
+      <p>{t("offlineDownloadNudge.body")}</p>
+    </OnboardingHint>
   );
 
   // --- All opt-in card types disabled ---
@@ -3230,6 +3235,21 @@ export function ReviewSession() {
   // eslint-disable-next-line no-restricted-syntax -- displayName is the English-fallback arg forwarded to child components that call useLocalePokemonName internally
   const cardEnglishName = "displayName" in effectiveCard ? effectiveCard.displayName : "";
 
+  // Shared floating notices rendered in the non-squashing top overlay so
+  // alerts and discovery nudges never compress or shift the flashcard.
+  const sharedFloatingNotices = (
+    <>
+      {quotaExceeded && <StorageQuotaBanner onDismiss={dismiss} />}
+      {gradeError !== null && (
+        <GradeErrorBanner message={gradeError} onDismiss={() => setGradeError(null)} />
+      )}
+      {higherOrLowerNudge}
+      {scopeNudge}
+      {masteryBlockersNudge}
+      {offlineNudge}
+    </>
+  );
+
   // Cry cards: cry plays as the prompt; sprite + name + grade buttons
   // appear after the user taps Reveal (or the visually-merged Play tile).
   if (effectiveCard.cardType === "cry") {
@@ -3237,19 +3257,12 @@ export function ReviewSession() {
       <ReviewCardLayout
         key="review-card-layout"
         variant="flip"
+        floatingNotices={sharedFloatingNotices}
         topChrome={
           <>
-            {quotaExceeded && <StorageQuotaBanner onDismiss={dismiss} />}
-            {gradeError !== null && (
-              <GradeErrorBanner message={gradeError} onDismiss={() => setGradeError(null)} />
-            )}
             <SpritePreloader urls={preloadSpriteUrls} sizedUrls={preloadPickerUrls} />
             {/* Cry card wraps ScopeControl in a max-width column for alignment. */}
             <div className="flex w-full max-w-xl flex-col gap-2">
-              {higherOrLowerNudge}
-              {scopeNudge}
-              {masteryBlockersNudge}
-              {offlineNudge}
               <ScopeControl
                 scope={scope}
                 onChange={handleScopeChange}
@@ -3367,17 +3380,10 @@ export function ReviewSession() {
       <ReviewCardLayout
         key="review-card-layout"
         variant="reverse"
+        floatingNotices={sharedFloatingNotices}
         topChrome={
           <>
-            {quotaExceeded && <StorageQuotaBanner onDismiss={dismiss} />}
-            {gradeError !== null && (
-              <GradeErrorBanner message={gradeError} onDismiss={() => setGradeError(null)} />
-            )}
             <SpritePreloader urls={preloadSpriteUrls} sizedUrls={preloadPickerUrls} />
-            {higherOrLowerNudge}
-            {scopeNudge}
-            {masteryBlockersNudge}
-            {offlineNudge}
             <ScopeControl
               scope={scope}
               onChange={handleScopeChange}
@@ -3483,17 +3489,22 @@ export function ReviewSession() {
     <ReviewCardLayout
       key="review-card-layout"
       variant="flip"
+      floatingNotices={
+        <>
+          {sharedFloatingNotices}
+          {isMcLearningActive && mcOptions !== null && !mcCardOnboardingShown && (
+            <div
+              role="note"
+              className="pointer-events-auto w-full max-w-md rounded-xl border border-amber-200 bg-amber-50/95 px-4 py-3 text-sm text-amber-800 shadow-lg backdrop-blur-sm dark:border-amber-800 dark:bg-amber-950/95 dark:text-amber-200"
+            >
+              This card is in the learning phase. Pick the matching name from the options below. Verified typed entry will kick in once the card graduates.
+            </div>
+          )}
+        </>
+      }
       topChrome={
         <>
-          {quotaExceeded && <StorageQuotaBanner onDismiss={dismiss} />}
-          {gradeError !== null && (
-            <GradeErrorBanner message={gradeError} onDismiss={() => setGradeError(null)} />
-          )}
           <SpritePreloader urls={preloadSpriteUrls} sizedUrls={preloadPickerUrls} />
-          {higherOrLowerNudge}
-          {scopeNudge}
-          {masteryBlockersNudge}
-          {offlineNudge}
           <ScopeControl
             scope={scope}
             onChange={handleScopeChange}
@@ -3514,17 +3525,6 @@ export function ReviewSession() {
              resets chosen state) when the same card reappears via a learning-step
              replay, matching the SpritePicker pattern (#496). */
           <div className={`${colStack} w-full`}>
-            {/* One-time learning-phase banner (#1271). Visible until the first
-                MC grade fires; after that `mcCardOnboardingShown` is true and
-                the banner never re-renders. */}
-            {!mcCardOnboardingShown && (
-              <div
-                role="note"
-                className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"
-              >
-                This card is in the learning phase. Pick the matching name from the options below. Verified typed entry will kick in once the card graduates.
-              </div>
-            )}
             <MultipleChoiceNameCard
               key={`${effectiveCard.id}-${cardPresentationCount}`}
               spriteUrl={effectiveCard.spriteUrl}

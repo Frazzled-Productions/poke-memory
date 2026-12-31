@@ -104,7 +104,7 @@ export function CollapsibleSection({
       id={sectionId}
       ref={sectionRef}
       className={[
-        "rounded-xl border border-zinc-200 px-5 py-4 dark:border-zinc-800",
+        "rounded-xl border border-zinc-200 px-5 py-2 dark:border-zinc-800",
         className ?? "",
       ]
         .filter(Boolean)
@@ -125,7 +125,7 @@ export function CollapsibleSection({
           aria-controls={panelId}
           onClick={toggle}
           className={[
-            "flex w-full items-center justify-between gap-4 text-left",
+            "flex min-h-[44px] w-full items-center justify-between gap-4 py-2 text-left",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 rounded",
           ].join(" ")}
         >

@@ -198,11 +198,11 @@ export function ScopeControl({
 
   return (
     <div className="relative w-full max-w-xl">
-      <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-background px-3 py-2 text-sm dark:border-zinc-800">
+      <div className="flex items-center justify-between gap-1 rounded-lg border border-zinc-200 bg-background text-sm dark:border-zinc-800">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="flex flex-1 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
+          className="flex min-h-[44px] flex-1 items-center gap-2 rounded-lg px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
           aria-expanded={open}
           aria-controls="scope-panel"
         >
@@ -226,7 +226,7 @@ export function ScopeControl({
           <button
             type="button"
             onClick={() => onChange(EMPTY_SCOPE)}
-            className="rounded-md border border-zinc-300 px-2 py-1 text-xs text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+            className="mr-1.5 inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-zinc-300 px-2.5 py-1 text-xs text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
           >
             {tScope("clear")}
           </button>

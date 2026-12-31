@@ -11,6 +11,7 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
+  overflow-x: clip;
 }
 
 :root {
@@ -26,6 +27,12 @@ html {
   --theme-secondary: #FF9DA6;
   --theme-accent: #C2162A;
   --theme-fg-on-primary: #FFFFFF;
+
+  /* Mobile BottomTabBar height including iOS home-indicator safe area.
+     BottomTabBar keeps this synced via ResizeObserver (and sets it to 0px
+     when mobileNav === "hamburger") so content padding and floating bottom
+     toasts always clear the bar cleanly without layout shift. */
+  --bottom-nav-height: calc(56px + max(12px, env(safe-area-inset-bottom, 0px)));
 
   /* Light-mode baseline. Surfaces carry a faint mascot wash so a chosen
      mascot is visible everywhere (not just on the nav). */

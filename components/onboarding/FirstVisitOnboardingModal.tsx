@@ -241,7 +241,7 @@ export function FirstVisitOnboardingModal({ onDismiss }: Props) {
         <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4">
 
           {/* Machine-translation notice - self-hides for en and when dismissed */}
-          <MachineTranslationBanner />
+          <MachineTranslationBanner inline />
 
           <p className="text-center text-sm text-surface-muted">{t("intro")}</p>
 

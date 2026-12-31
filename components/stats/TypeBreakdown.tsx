@@ -47,9 +47,9 @@ export function TypeBreakdown({ perType }: Props) {
           return (
             <li
               key={typeStats.type}
-              className={`${colStack} rounded-xl border border-zinc-200 bg-background p-3 dark:border-zinc-800`}
+              className={`${colStack} min-w-0 rounded-xl border border-zinc-200 bg-background p-3 dark:border-zinc-800`}
             >
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-1">
                 <span
                   className={`rounded-full px-2 py-0.5 text-xs font-medium ${colors?.bg ?? "bg-zinc-500"} ${colors?.text ?? "text-white"}`}
                 >

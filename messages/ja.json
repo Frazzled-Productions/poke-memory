@@ -265,7 +265,7 @@
     "offline": {
       "downloadHeading": "ダウンロード",
       "downloadTitle": "オフライン用にダウンロード",
-      "downloadDescription": "すべてのスプライトと鳴き声をキャッシュしてオフラインで練習できるようにします。Wi-Fi での使用を推奨します。約166MB。",
+      "downloadDescription": "すべてのスプライトと鳴き声をダウンロードして、オフラインでも練習できるようにします。Wi-Fi での使用を推奨します。約166MB。",
       "storageUsage": "{totalGb} のうち {usedGb} 使用中。",
       "downloadedOn": "{date} にダウンロード済み。",
       "downloadButton": "ダウンロード",
@@ -626,7 +626,7 @@
       "formCategoryMega": "メガ進化",
       "formCategoryGmax": "キョダイマックス",
       "formCategoryPrimal": "ゲンシカイキ",
-      "noAlternateForms": "現在のシードに異なるフォルムはありません。",
+      "noAlternateForms": "利用できる異なるフォルムはありません。",
       "matchCount": "{total} 匹中 {match} 匹が一致",
       "hiddenCardsPaused": "非表示のカードは一時停止されています。スコープを削除してもレビュー期限切れのカードが溢れることはありません。",
       "presetFavourites": "お気に入り",
@@ -672,7 +672,7 @@
     },
     "masteryBlockersNudge": {
       "title": "ヒント：習得のギャップを素早く縮める",
-      "body": "「習得間近」スコープフィルターを使って、片方向が完了済みの種類の遅れている方向だけを練習しましょう。"
+      "body": "「習得間近」のスコープフィルターを使うと、あと少しで習得できるポケモンの未完了の側だけを練習できます。"
     }
   },
   "review": {
@@ -762,7 +762,7 @@
     "sortAlphabetical": "名前順",
     "sortClosestToMastery": "習得に近い順",
     "sortClosestToMasteryInfoAriaLabel": "「習得に近い順」について",
-    "sortClosestToMasteryInfoPanel": "習得に最も近いポケモンを上位に表示します。習得済み、次に学習中（復習回数と間隔順）、最後に未開始の順です。スーパーユーザーモードで全て習得済みを装うが有効の場合、全国図鑑番号順になります。",
+    "sortClosestToMasteryInfoPanel": "習得に最も近いポケモンを上位に表示します。習得済み、次に学習中（復習回数と間隔順）、最後に未開始の順です。",
     "masteryAll": "すべて",
     "masteryNew": "未学習",
     "masteryLearning": "学習中",
@@ -984,7 +984,7 @@
     },
     "gameBreakdown": {
       "heading": "ゲーム別",
-      "noData": "ゲームデータがありません。Pokémon データを再シードしてください。",
+      "noData": "現在、ゲームデータはありません。",
       "listAriaLabel": "世代別の習得状況",
       "speciesMastered": "{mastered}/{total} 種族習得済み",
       "gameListAriaLabel": "{name} のゲーム一覧",

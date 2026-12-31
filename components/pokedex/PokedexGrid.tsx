@@ -147,7 +147,7 @@ function PokemonCell({
             height={POKEDEX_GRID_SPRITE_SIZE}
             loading="lazy"
             className={[
-              "h-16 w-16 object-contain",
+              "h-16 w-16 max-h-[64px] max-w-full object-contain",
               isLocked ? LOCKED_SILHOUETTE_CLASS : isLearning ? "grayscale opacity-60" : "",
             ].join(" ")}
           />

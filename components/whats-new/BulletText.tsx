@@ -25,7 +25,7 @@ function renderInline(text: string): ReactNode[] {
       out.push(
         <code
           key={key++}
-          className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[0.85em] text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200"
+          className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[0.85em] text-zinc-800 [overflow-wrap:anywhere] dark:bg-zinc-800 dark:text-zinc-200"
         >
           {match[1].slice(1, -1)}
         </code>,
