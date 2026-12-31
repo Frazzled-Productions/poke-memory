@@ -1,12 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
-import {
-  loadSettings,
-  SETTINGS_SAVED_EVENT,
-  type MobileNav,
-} from "@/lib/settings/persistence";
+import { useMobileNav } from "@/components/useMobileNav";
 
 /**
  * Wraps page content as the flex-1 height-chain link between the scroll region
@@ -29,17 +24,7 @@ export function MobileNavPaddingWrapper({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  const [mobileNav, setMobileNav] = useState<MobileNav | null>(null);
-
-  useEffect(() => {
-    setMobileNav(loadSettings().mobileNav);
-
-    function onSaved() {
-      setMobileNav(loadSettings().mobileNav);
-    }
-    window.addEventListener(SETTINGS_SAVED_EVENT, onSaved);
-    return () => window.removeEventListener(SETTINGS_SAVED_EVENT, onSaved);
-  }, []);
+  const mobileNav = useMobileNav();
 
   const isPractice = pathname === "/";
   const fitClass = isPractice ? "min-h-0" : "";

@@ -3,30 +3,19 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
-import { loadSettings, SETTINGS_SAVED_EVENT } from "@/lib/settings/persistence";
 import { mutedTextXs } from "@/lib/utils/class-names";
 import { CompanyDisclosure } from "@/components/CompanyDisclosure";
+import { useMobileNav } from "@/components/useMobileNav";
 
 const APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION ?? "dev";
 
 export function Footer() {
   const t = useTranslations("nav");
   const [year, setYear] = useState<number | null>(null);
-  // Initialise to null so the first client render matches the server render
-  // (both produce the footer), avoiding a React hydration mismatch for users
-  // whose persisted setting is "bottom". The real value is applied in
-  // useEffect after mount.
-  const [mobileNav, setMobileNav] = useState<"bottom" | "hamburger" | null>(null);
+  const mobileNav = useMobileNav();
 
   useEffect(() => {
     setYear(new Date().getFullYear());
-    setMobileNav(loadSettings().mobileNav);
-
-    function onSaved() {
-      setMobileNav(loadSettings().mobileNav);
-    }
-    window.addEventListener(SETTINGS_SAVED_EVENT, onSaved);
-    return () => window.removeEventListener(SETTINGS_SAVED_EVENT, onSaved);
   }, []);
 
   // In bottom-nav (app-like) mode the footer is hidden - it would sit

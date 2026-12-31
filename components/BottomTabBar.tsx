@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, useLayoutEffect, useRef } from "react";
 import { useTranslations } from "next-intl";
 import { usePastureMasteryState } from "@/lib/pasture/usePastureMasteryState";
-import { loadSettings, SETTINGS_SAVED_EVENT } from "@/lib/settings/persistence";
+import { useMobileNav } from "@/components/useMobileNav";
 
 // ─── SVG icons ──────────────────────────────────────────────────────────────
 
@@ -175,24 +175,8 @@ function BottomTabBarInner() {
   const { showPasture } = usePastureMasteryState();
   // Track mobileNav setting so the bar disappears immediately when the user
   // switches to hamburger mode on the Settings page.
-  //
-  // Initialise to null so the first client render matches the server render
-  // (both produce the "bottom" layout), avoiding a React hydration mismatch
-  // for users whose persisted setting is "hamburger". The real value is applied
-  // in useEffect after mount.
-  const [mobileNav, setMobileNav] = useState<"bottom" | "hamburger" | null>(null);
+  const mobileNav = useMobileNav();
   const navRef = useRef<HTMLElement>(null);
-
-  useEffect(() => {
-    // Apply the persisted value now that we are safely past hydration.
-    setMobileNav(loadSettings().mobileNav);
-
-    function onSaved() {
-      setMobileNav(loadSettings().mobileNav);
-    }
-    window.addEventListener(SETTINGS_SAVED_EVENT, onSaved);
-    return () => window.removeEventListener(SETTINGS_SAVED_EVENT, onSaved);
-  }, []);
 
   // Keep --bottom-nav-height in step with the rendered bar height so content
   // clearance and floating bottom toasts stay exact across safe-area insets
