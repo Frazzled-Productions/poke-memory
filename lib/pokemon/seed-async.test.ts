@@ -175,6 +175,39 @@ describe("loadSeed", () => {
     const seed = await loadSeed();
     expect(seed.seedPokemon.length).toBeGreaterThan(0);
   });
+
+  it("resets _loadPromise when buildSeed throws so a subsequent retry fetches again and recovers (#2350)", async () => {
+    // A chain with a missing edgeId makes buildSeed throw after both fetches
+    // and JSON parses succeed - reproducing #2350 directly.
+    const badChains = [{ id: 1, stages: [{ speciesId: 1, evolvesTo: [{ speciesId: 2 }] }] }];
+    let attempt = 0;
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const urlStr = typeof url === "string" ? url : url instanceof URL ? url.href : (url as Request).url;
+      if (urlStr.includes("generated-core.json")) {
+        return { ok: true, status: 200, json: async () => coreData } as Response;
+      }
+      if (urlStr.includes("generated-chains.json")) {
+        attempt += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => (attempt === 1 ? badChains : chainsData),
+        } as Response;
+      }
+      throw new Error(`Unexpected fetch URL: ${urlStr}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(loadSeed()).rejects.toThrow();
+    expect(getSeedIfLoaded()).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Retry must issue a fresh pair of fetches and succeed.
+    const seed = await loadSeed();
+    expect(seed.seedPokemon.length).toBeGreaterThan(0);
+    expect(getSeedIfLoaded()).toBe(seed);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
 });
 
 // ---------------------------------------------------------------------------

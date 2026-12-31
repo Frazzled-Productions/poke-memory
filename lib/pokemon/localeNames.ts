@@ -9,44 +9,36 @@
 // load into a Map<speciesId, PokemonLocaleNames> for O(1) lookup.
 
 import type { PokemonNameLocale, PokemonLocaleNames } from "@/lib/pokemon/seed";
+import { createAsyncCache } from "@/lib/pokemon/asyncCache";
 
 // ---------------------------------------------------------------------------
 // Module-level cache (singleton per JS context)
 // ---------------------------------------------------------------------------
 
-let _cache: Map<number, PokemonLocaleNames> | null = null;
-let _loadPromise: Promise<Map<number, PokemonLocaleNames>> | null = null;
+const localeNamesCache = createAsyncCache<Map<number, PokemonLocaleNames>>(
+  async () => {
+    const res = await fetch("/pokemon-data/generated-locale-names.json");
+    if (!res.ok) throw new Error(`Locale-names fetch failed: ${res.status}`);
+    const entries = (await res.json()) as PokemonLocaleNames[];
+    return new Map<number, PokemonLocaleNames>(
+      entries.map((e) => [e.speciesId, e]),
+    );
+  },
+  // Non-fatal: callers fall back to English for this attempt without caching
+  // the empty map so a later call can retry and recover (#2350).
+  { onError: () => new Map() },
+);
 
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
 /**
- * Fetch and cache the locale-names sidecar.  Safe to call concurrently - 
+ * Fetch and cache the locale-names sidecar.  Safe to call concurrently -
  * only one network request is ever in flight.
  */
-export async function loadLocaleNames(): Promise<Map<number, PokemonLocaleNames>> {
-  if (_cache !== null) return _cache;
-  if (_loadPromise !== null) return _loadPromise;
-
-  _loadPromise = (async () => {
-    try {
-      const res = await fetch("/pokemon-data/generated-locale-names.json");
-      if (!res.ok) throw new Error(`Locale-names fetch failed: ${res.status}`);
-      const entries = (await res.json()) as PokemonLocaleNames[];
-      const map = new Map<number, PokemonLocaleNames>(
-        entries.map((e) => [e.speciesId, e]),
-      );
-      _cache = map;
-      return map;
-    } catch {
-      // Non-fatal - callers fall back to the English name already on SeedPokemon.
-      _cache = new Map();
-      return _cache;
-    }
-  })();
-
-  return _loadPromise;
+export function loadLocaleNames(): Promise<Map<number, PokemonLocaleNames>> {
+  return localeNamesCache.load();
 }
 
 /**
@@ -61,7 +53,7 @@ export function getLocaleName(
   speciesId: number,
   locale: PokemonNameLocale,
 ): string | undefined {
-  return _cache?.get(speciesId)?.nameByLocale[locale];
+  return localeNamesCache.getIfLoaded()?.get(speciesId)?.nameByLocale[locale];
 }
 
 /**
@@ -75,7 +67,7 @@ export function getTransliteration(
   speciesId: number,
   locale: "ja" | "zh-Hans" | "zh-Hant",
 ): string | undefined {
-  return _cache?.get(speciesId)?.transliterationByLocale[locale];
+  return localeNamesCache.getIfLoaded()?.get(speciesId)?.transliterationByLocale[locale];
 }
 
 /**
@@ -83,7 +75,7 @@ export function getTransliteration(
  * speciesId.  Returns an empty Map before `loadLocaleNames()` resolves.
  */
 export function getLocaleNamesSnapshot(): ReadonlyMap<number, PokemonLocaleNames> {
-  return _cache ?? new Map();
+  return localeNamesCache.getIfLoaded() ?? new Map();
 }
 
 // ---------------------------------------------------------------------------
@@ -92,6 +84,5 @@ export function getLocaleNamesSnapshot(): ReadonlyMap<number, PokemonLocaleNames
 
 /** @internal - test use only.  Resets the in-memory cache. */
 export function _resetLocaleNamesCache(): void {
-  _cache = null;
-  _loadPromise = null;
+  localeNamesCache.reset();
 }

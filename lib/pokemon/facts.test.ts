@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { getPokemonFacts } from '@/lib/pokemon/facts';
 import type { SeedPokemon, FlavorTextEntry } from '@/lib/pokemon/seed';
 
@@ -256,5 +256,47 @@ describe('getPokemonFacts', () => {
     const facts = getPokemonFacts(basePokemon({ baseExperience: 220 }));
     const e = facts.find((f) => f.label === 'Base exp.');
     expect(e?.value).toBe('Very high XP yield');
+  });
+});
+
+describe('loadFlavorTexts retry recovery (#2350)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  it('does not cache a failed fetch: a subsequent call fetches again and recovers', async () => {
+    vi.resetModules();
+    const factsMod = await import('@/lib/pokemon/facts');
+    let attempt = 0;
+    const fetchMock = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) throw new Error('offline');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [
+          { id: 1, flavorTexts: [{ text: 'A strange seed.', versions: ['red'] }] },
+        ],
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = await factsMod.loadFlavorTexts();
+    expect(first.size).toBe(0);
+    expect(factsMod.isFlavorTextsReady()).toBe(false);
+    expect(factsMod.getFlavorTexts(1)).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const second = await factsMod.loadFlavorTexts();
+    expect(second.size).toBe(1);
+    expect(factsMod.isFlavorTextsReady()).toBe(true);
+    expect(factsMod.getFlavorTexts(1)).toEqual([{ text: 'A strange seed.', versions: ['red'] }]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Once cached, subsequent calls do not re-fetch.
+    const third = await factsMod.loadFlavorTexts();
+    expect(third).toBe(second);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
