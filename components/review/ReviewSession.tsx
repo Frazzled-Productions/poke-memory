@@ -86,6 +86,11 @@ import { awardNewBadges } from "@/lib/badges/award";
 import { masteredSpeciesIds } from "@/lib/badges/derive";
 import { BadgeToast } from "@/components/badges/BadgeToast";
 import { triggerHaptic } from "@/lib/review/haptic";
+import {
+  decidePracticeShortcut,
+  isTextInputEvent,
+  shouldTriggerUndoShortcut,
+} from "@/lib/review/shortcuts";
 import { markSessionActive, markSessionInactive, markCardRevealed } from "@/lib/review/sessionActive";
 import { KEY_HAS_MASTERED, KEY_OFFLINE_DOWNLOADED_AT } from "@/lib/storage/keys";
 // KEY_SETTINGS is now consumed inside useSessionReloadListeners (#1520).
@@ -912,6 +917,11 @@ export function ReviewSession() {
   // on the GradeButtons panel. Controlled here so the keydown handler can open
   // it without going through a ref or event bus.
   const [showKeyboardShortcuts, setShowKeyboardShortcuts] = useState(false);
+  // Tracks whether the currently rendered Practice branch actually mounts
+  // `KeyboardShortcutsOverlay` so pressing `?` on screens without the overlay
+  // (e.g. end screens, Higher or Lower, loading, no-match) is a clean no-op
+  // instead of latching stale `showKeyboardShortcuts = true` state (#2349).
+  const canShowShortcutsOverlayRef = useRef(false);
 
   // Fact shown after card reveal - randomised on each reveal.
   const [currentFact, setCurrentFact] = useState<PokemonFact | null>(null);
@@ -1676,15 +1686,18 @@ export function ReviewSession() {
 
   // Cmd/Ctrl+Z triggers undo while an undo snapshot is live. Listener is
   // attached unconditionally so the hook order stays stable across early
-  // returns; the body short-circuits when there is nothing to undo.
+  // returns; the body short-circuits when there is nothing to undo or when a
+  // text field / language switcher is active (#2349).
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (undoSlotRef.current.snapshot === null || grading) return;
-      if (
-        (e.key === "z" || e.key === "Z") &&
-        (e.metaKey || e.ctrlKey) &&
-        !e.shiftKey
-      ) {
+      const shouldUndo = shouldTriggerUndoShortcut(e, {
+        hasUndoSnapshot: undoSlotRef.current.snapshot !== null,
+        grading,
+        isTextInputFocused: isTextInputEvent(e, document.activeElement),
+        isLanguagePanelOpen:
+          document.querySelector('[aria-labelledby="language-switcher-heading"]') !== null,
+      });
+      if (shouldUndo) {
         e.preventDefault();
         void handleUndo();
       }
@@ -1733,15 +1746,6 @@ export function ReviewSession() {
   // refs (updated every render above) so adding them here would cause a new
   // listener registration on every render without any benefit.
   useEffect(() => {
-    function isTextInputFocused(): boolean {
-      const el = document.activeElement;
-      if (!el) return false;
-      const tag = (el as HTMLElement).tagName.toLowerCase();
-      if (tag === "input" || tag === "textarea" || tag === "select") return true;
-      if ((el as HTMLElement).isContentEditable) return true;
-      return false;
-    }
-
     function isActivatableFocused(): boolean {
       const el = document.activeElement;
       if (!el || el === document.body) return false;
@@ -1751,65 +1755,40 @@ export function ReviewSession() {
     }
 
     function onKey(e: KeyboardEvent) {
-      // Never fire while a text field is focused (superuser chord, sign-in
-      // fields, search boxes, etc.).
-      if (isTextInputFocused()) return;
+      const action = decidePracticeShortcut(e, {
+        isTextInputFocused: isTextInputEvent(e, document.activeElement),
+        isLanguagePanelOpen:
+          document.querySelector('[aria-labelledby="language-switcher-heading"]') !== null,
+        isActivatableFocused: isActivatableFocused(),
+        canShowShortcutsOverlay: canShowShortcutsOverlayRef.current,
+        revealed,
+        revealing,
+        grading,
+      });
 
-      // Never fire grade keys while the language-switcher panel is open
-      // so keystrokes don't fire through it (#1562). The keyboard-shortcuts
-      // overlay is handled separately (Escape closes it above).
-      if (document.querySelector('[aria-labelledby="language-switcher-heading"]') !== null) return;
-
-      // Escape closes the shortcut overlay.
-      if (e.key === "Escape") {
-        setShowKeyboardShortcuts(false);
-        return;
-      }
-
-      // ? opens the shortcut overlay (Shift+/ on US-ANSI). Guard against
-      // modifier combos that use ? (e.g. Shift+? still fires "?" as e.key).
-      if (e.key === "?") {
-        e.preventDefault();
-        setShowKeyboardShortcuts(true);
-        return;
-      }
-
-      // Space / Enter → reveal the current card (only when not yet revealed).
-      // A focused link or button keeps its own activation: Enter on the skip
-      // link must follow it, not spoil the card (the Reveal button itself
-      // still reveals through its native click).
-      if (
-        (e.key === " " || e.key === "Enter") &&
-        !revealed &&
-        !revealing &&
-        !isActivatableFocused()
-      ) {
-        // Prevent the default scroll-on-space behaviour.
-        e.preventDefault();
-        void handleRevealRef.current();
-        return;
-      }
-
-      // 1/2/4/5 → grade Again/Hard/Good/Easy. Only active after reveal and
-      // while not mid-grade. Also accept 3 as an alias for 4 (Good) to support
-      // the common 1/2/3/4 muscle memory from other SRS apps.
-      if (revealed && !grading) {
-        const GRADE_MAP: Record<string, Grade> = {
-          "1": 1,
-          "2": 2,
-          "3": 4,
-          "4": 4,
-          "5": 5,
-        };
-        const grade = GRADE_MAP[e.key];
-        if (grade !== undefined) {
+      switch (action.kind) {
+        case "none":
+          return;
+        case "close-shortcuts":
+          setShowKeyboardShortcuts(false);
+          return;
+        case "open-shortcuts":
+          e.preventDefault();
+          setShowKeyboardShortcuts(true);
+          return;
+        case "reveal":
+          // Prevent the default scroll-on-space behaviour.
+          e.preventDefault();
+          void handleRevealRef.current();
+          return;
+        case "grade":
           e.preventDefault();
           // Fire haptic on keyboard-driven grades. The iOS switch technique
           // is omitted here (null) - keyboard users are on desktop and the
           // Vibration API path covers Android/Chromium where it applies.
-          triggerHaptic(grade, null);
-          void handleGradeRef.current(grade);
-        }
+          triggerHaptic(action.grade, null);
+          void handleGradeRef.current(action.grade);
+          return;
       }
     }
 
@@ -1928,6 +1907,13 @@ export function ReviewSession() {
       writeBootSpriteHint([]);
     }
   }, [cards, displayedCardId, cardMap, seedById, seedPokemon]);
+
+  // Default false; only the ReviewCardLayout branches that render
+  // `shortcutsOverlay` set this to true before returning (#2349).
+  canShowShortcutsOverlayRef.current = false;
+  const shortcutsOverlay = showKeyboardShortcuts ? (
+    <KeyboardShortcutsOverlay onClose={() => setShowKeyboardShortcuts(false)} />
+  ) : undefined;
 
   // --- Seed error state ---
   // If the async seed fetch failed, surface a retry prompt. This is distinct
@@ -2278,6 +2264,7 @@ export function ReviewSession() {
       const futureLearning = learningQueue.filter((e) => e.dueAt > now);
       if (futureLearning.length > 0) {
         const earliestDueAt = Math.min(...futureLearning.map((e) => e.dueAt));
+        canShowShortcutsOverlayRef.current = true;
         return (
           <ReviewCardLayout
             variant="countdown"
@@ -2285,6 +2272,7 @@ export function ReviewSession() {
             hasUndoSnapshot={hasUndoSnap}
             onUndo={handleUndo}
             showOutOfScopeHint={false}
+            keyboardShortcutsOverlay={shortcutsOverlay}
             cardRegion={
               <CountdownScreen
                 dueAt={earliestDueAt}
@@ -3221,6 +3209,7 @@ export function ReviewSession() {
   // Cry cards: cry plays as the prompt; sprite + name + grade buttons
   // appear after the user taps Reveal (or the visually-merged Play tile).
   if (effectiveCard.cardType === "cry") {
+    canShowShortcutsOverlayRef.current = true;
     return (
       <ReviewCardLayout
         key="review-card-layout"
@@ -3301,11 +3290,7 @@ export function ReviewSession() {
             </button>
           )
         }
-        keyboardShortcutsOverlay={
-          showKeyboardShortcuts ? (
-            <KeyboardShortcutsOverlay onClose={() => setShowKeyboardShortcuts(false)} />
-          ) : undefined
-        }
+        keyboardShortcutsOverlay={shortcutsOverlay}
         showOutOfScopeHint={outOfScopeLearningSet.has(effectiveCard.id)}
         queueCounts={{ newCount, learningCount, reviewCount }}
         hasUndoSnapshot={hasUndoSnap}
@@ -3344,11 +3329,13 @@ export function ReviewSession() {
     );
     const playCryOnAnswer = playCryOnReveal;
     const speakNameOnAnswer = speakNameOnReveal;
+    canShowShortcutsOverlayRef.current = true;
     return (
       <ReviewCardLayout
         key="review-card-layout"
         variant="reverse"
         floatingNotices={sharedFloatingNotices}
+        keyboardShortcutsOverlay={shortcutsOverlay}
         topChrome={
           <>
             <SpritePreloader urls={preloadSpriteUrls} sizedUrls={preloadPickerUrls} />
@@ -3453,6 +3440,7 @@ export function ReviewSession() {
         )
       : null;
 
+  canShowShortcutsOverlayRef.current = true;
   return (
     <ReviewCardLayout
       key="review-card-layout"
@@ -3582,11 +3570,7 @@ export function ReviewSession() {
           </div>
         )
       }
-      keyboardShortcutsOverlay={
-        showKeyboardShortcuts ? (
-          <KeyboardShortcutsOverlay onClose={() => setShowKeyboardShortcuts(false)} />
-        ) : undefined
-      }
+      keyboardShortcutsOverlay={shortcutsOverlay}
       showOutOfScopeHint={outOfScopeLearningSet.has(effectiveCard.id)}
       queueCounts={{ newCount, learningCount, reviewCount }}
       hasUndoSnapshot={hasUndoSnap}
