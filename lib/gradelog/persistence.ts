@@ -11,6 +11,14 @@ import { KEY_GRADE_LOG } from "@/lib/storage/keys";
 import type { AppLocale } from "@/i18n/locales";
 import { readLocalStorage } from "@/lib/storage/readLocalStorage";
 import { pageIsStale } from "@/lib/sync/deviceOwner";
+import {
+  buildNextFallbackRecord,
+  reconcileConcurrentFallback,
+  reconcileGradeLogStores,
+  resolveFallbackBase,
+  type FallbackUpdateMeta,
+  type GradeLogFallbackRecord,
+} from "@/lib/gradelog/fallback";
 
 export type GradeLogEntry = {
   date: string;
@@ -142,42 +150,114 @@ function synthesizeOccurredAt(date: string, indexWithinDay: number): number {
   return Date.UTC(y, m - 1, d, 12, 0, 0) + indexWithinDay;
 }
 
-function parseGradeLog(raw: string): GradeLog {
+function parseEntryArray(items: unknown[]): GradeLog | null {
+  if (!items.every(isStoredEntryShape)) return null;
+
+  // Backfill `occurredAt` for legacy entries that lack it. Counts how many
+  // legacy entries we've seen on each date so the synthesized timestamps
+  // are unique within a day.
+  const seenPerDay: Record<string, number> = {};
+  return (items as Array<Omit<GradeLogEntry, "occurredAt"> & { occurredAt?: number }>).map(
+    (entry) => {
+      if (typeof entry.occurredAt === "number") {
+        return entry as GradeLogEntry;
+      }
+      const index = seenPerDay[entry.date] ?? 0;
+      seenPerDay[entry.date] = index + 1;
+      const backfilled: GradeLogEntry = {
+        date: entry.date,
+        grade: entry.grade,
+        cardType: entry.cardType,
+        occurredAt: synthesizeOccurredAt(entry.date, index),
+      };
+      if (typeof entry.subjectKey === "string") {
+        backfilled.subjectKey = entry.subjectKey;
+      }
+      return backfilled;
+    },
+  );
+}
+
+function parseFallbackRecord(raw: string): GradeLogFallbackRecord | null {
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed) || !parsed.every(isStoredEntryShape)) return [];
-
-    // Backfill `occurredAt` for legacy entries that lack it. Counts how many
-    // legacy entries we've seen on each date so the synthesized timestamps
-    // are unique within a day.
-    const seenPerDay: Record<string, number> = {};
-    return (parsed as Array<Omit<GradeLogEntry, "occurredAt"> & { occurredAt?: number }>).map(
-      (entry) => {
-        if (typeof entry.occurredAt === "number") {
-          return entry as GradeLogEntry;
-        }
-        const index = seenPerDay[entry.date] ?? 0;
-        seenPerDay[entry.date] = index + 1;
-        const backfilled: GradeLogEntry = {
-          date: entry.date,
-          grade: entry.grade,
-          cardType: entry.cardType,
-          occurredAt: synthesizeOccurredAt(entry.date, index),
+    if (Array.isArray(parsed)) {
+      const entries = parseEntryArray(parsed);
+      return entries === null ? null : { entries, tombstones: [], authoritative: false };
+    }
+    if (typeof parsed === "object" && parsed !== null) {
+      const obj = parsed as Record<string, unknown>;
+      if (
+        obj.v === 2 &&
+        Array.isArray(obj.entries) &&
+        Array.isArray(obj.tombstones) &&
+        obj.tombstones.every((t) => typeof t === "number" && Number.isFinite(t)) &&
+        typeof obj.authoritative === "boolean"
+      ) {
+        const entries = parseEntryArray(obj.entries);
+        if (entries === null) return null;
+        return {
+          entries,
+          tombstones: obj.tombstones as number[],
+          authoritative: obj.authoritative,
+          ...(typeof obj.replacementId === "string" ? { replacementId: obj.replacementId } : {}),
         };
-        if (typeof entry.subjectKey === "string") {
-          backfilled.subjectKey = entry.subjectKey;
-        }
-        return backfilled;
-      },
-    );
+      }
+    }
+    return null;
   } catch {
-    return [];
+    return null;
   }
+}
+
+function parseGradeLog(raw: string): GradeLog {
+  return parseFallbackRecord(raw)?.entries ?? [];
+}
+
+// Raw localStorage read used for snapshot comparison before clearing a
+// reconciled fallback copy (#2336).
+function readRawFallbackLS(): string | null {
+  return readLocalStorage<string | null>(STORAGE_KEY, (raw) => raw, null);
+}
+
+// Synchronous localStorage fallback read. Returns `null` when absent/unreadable
+// so callers can distinguish "no fallback copy" from a persisted empty log.
+function readFallbackRecordLS(): GradeLogFallbackRecord | null {
+  const raw = readRawFallbackLS();
+  return raw === null ? null : parseFallbackRecord(raw);
 }
 
 // Synchronous localStorage fallback used when IndexedDB is unavailable.
 function loadGradeLogLS(): GradeLog {
-  return readLocalStorage(STORAGE_KEY, parseGradeLog, []);
+  return readFallbackRecordLS()?.entries ?? [];
+}
+
+// Removes a reconciled or superseded localStorage fallback copy once IDB
+// holds the authoritative log (#2336).
+function clearGradeLogLS(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Ignore restricted storage environments.
+  }
+}
+
+/**
+ * Compares the current raw localStorage fallback copy against the snapshot
+ * captured before an IDB commit. Clears the fallback copy only when it is
+ * unchanged so a concurrent second-tab fallback append between snapshot and
+ * commit is never erased (#2336). Returns true when a concurrent localStorage
+ * change was detected (so callers invalidate the in-memory read cache).
+ */
+function finalizeFallbackAfterIdbCommit(lsRawBefore: string | null): boolean {
+  const lsRawAfter = readRawFallbackLS();
+  if (lsRawAfter !== lsRawBefore) {
+    return true;
+  }
+  if (lsRawBefore !== null) {
+    clearGradeLogLS();
+  }
+  return false;
 }
 
 // In-memory grade-log read cache: avoids reading and JSON.parsing the unbounded
@@ -266,6 +346,13 @@ type AtomicUpdateResult = {
   written: boolean;
 };
 
+let replacementSeq = 0;
+
+function nextReplacementId(): string {
+  replacementSeq += 1;
+  return `${Date.now()}-${replacementSeq}`;
+}
+
 /**
  * Runs an atomic read-modify-write against IndexedDB (single `readwrite`
  * transaction on `STORE_KV`, serialised by IDB across all tabs) or falls back
@@ -274,26 +361,127 @@ type AtomicUpdateResult = {
  */
 async function atomicUpdateGradeLog(
   mutate: (current: GradeLog) => { next: GradeLog; write: boolean },
+  meta?: FallbackUpdateMeta,
 ): Promise<AtomicUpdateResult | null> {
   if (pageIsStale()) return null;
 
+  let idbSnapshot: GradeLog | null = null;
   if (isIdbAvailable(STORAGE_KEY)) {
     try {
       const db = await openAppDb();
-      const { current, finalLog, write } = await idbUpdateKey(db, STORAGE_KEY, (raw) => {
-        const current = typeof raw === "string" ? parseGradeLog(raw) : loadGradeLogLS();
-        const { next, write } = mutate(current);
-        const result = { current, finalLog: write ? next : current, write };
-        return write
-          ? { action: "put", value: JSON.stringify(next), result }
-          : { action: "keep", result };
-      });
+      const { current, finalLog, write, lsRawBefore, lsFallback, needsWrite } = await idbUpdateKey(
+        db,
+        STORAGE_KEY,
+        (raw) => {
+          const lsRawBefore = readRawFallbackLS();
+          const lsFallback = lsRawBefore !== null ? parseFallbackRecord(lsRawBefore) : null;
+          idbSnapshot = typeof raw === "string" ? parseGradeLog(raw) : null;
+          const current =
+            idbSnapshot !== null
+              ? reconcileGradeLogStores(idbSnapshot, lsFallback)
+              : (lsFallback?.entries ?? []);
+          const { next, write } = mutate(current);
+          const needsWrite = write || lsFallback !== null;
+          const result = {
+            current,
+            finalLog: write ? next : current,
+            write,
+            lsRawBefore,
+            lsFallback,
+            needsWrite,
+          };
+          return needsWrite
+            ? { action: "put", value: JSON.stringify(next), result }
+            : { action: "keep", result };
+        },
+      );
+      let latestFinalLog = finalLog;
+      let concurrentLsChange = needsWrite
+        ? finalizeFallbackAfterIdbCommit(lsRawBefore)
+        : readRawFallbackLS() !== lsRawBefore;
+
+      if (concurrentLsChange && needsWrite) {
+        // A concurrent tab updated the localStorage fallback while our IDB
+        // commit was in flight. Reconcile whenever that fallback is
+        // authoritative (leaving it would supersede IDB on reload) OR whenever
+        // this commit deleted an entry (`meta.removedOccurredAt`, which an
+        // ordinary concurrent fallback may still hold and resurrect on reload)
+        // (#2336). Retry reconciling into IDB, and on exhaustion or follow-up
+        // IDB failure re-read localStorage fresh to persist a reconciled
+        // fallback (or return null if that save also fails).
+        const requiresReconcile = (
+          record: GradeLogFallbackRecord | null,
+        ): record is GradeLogFallbackRecord =>
+          record !== null && (record.authoritative || meta?.removedOccurredAt !== undefined);
+
+        let prevFallback = lsFallback;
+        let reconciled = false;
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const lsRawNow = readRawFallbackLS();
+          const lsNow = lsRawNow !== null ? parseFallbackRecord(lsRawNow) : null;
+          if (!requiresReconcile(lsNow)) {
+            reconciled = true;
+            break;
+          }
+
+          try {
+            await idbUpdateKey(db, STORAGE_KEY, (rawNow) => {
+              const idbNow = typeof rawNow === "string" ? parseGradeLog(rawNow) : latestFinalLog;
+              const nextRecord = reconcileConcurrentFallback({
+                committedIdbLog: idbNow,
+                appliedBefore: prevFallback,
+                concurrentLs: lsNow,
+                committedMeta: meta,
+              });
+              latestFinalLog = nextRecord.entries;
+              return {
+                action: "put",
+                value: JSON.stringify(nextRecord.entries),
+                result: undefined,
+              };
+            });
+            concurrentLsChange = finalizeFallbackAfterIdbCommit(lsRawNow);
+            prevFallback = lsNow;
+            if (!concurrentLsChange) {
+              reconciled = true;
+              break;
+            }
+          } catch (reconcileErr) {
+            console.warn(
+              "[poke-memory] concurrent fallback reconcile failed, updating localStorage:",
+              reconcileErr,
+            );
+            idbTurnOff(STORAGE_KEY);
+            break;
+          }
+        }
+
+        if (!reconciled) {
+          const freshLs = readFallbackRecordLS();
+          if (requiresReconcile(freshLs)) {
+            const freshReconciled = reconcileConcurrentFallback({
+              committedIdbLog: latestFinalLog,
+              appliedBefore: prevFallback,
+              concurrentLs: freshLs,
+              committedMeta: meta,
+            });
+            if (!saveGradeLogLS(freshReconciled)) {
+              cachedGradeLog = null;
+              return null;
+            }
+            latestFinalLog = freshReconciled.entries;
+            concurrentLsChange = true;
+          }
+        }
+      }
+
       ensureCacheWindow();
-      cachedGradeLog = finalLog.slice();
+      cachedGradeLog = concurrentLsChange ? null : latestFinalLog.slice();
       if (write) {
         notifyOtherTabs();
       }
-      return { current, next: finalLog, written: write };
+      return { current, next: latestFinalLog, written: write };
     } catch (err) {
       console.warn("[poke-memory] atomic grade log IDB mutation failed, falling back:", err);
       idbTurnOff(STORAGE_KEY);
@@ -301,10 +489,16 @@ async function atomicUpdateGradeLog(
     }
   }
 
-  const current = loadGradeLogLS();
+  const lsRecord = readFallbackRecordLS();
+  const current = resolveFallbackBase({
+    idbSnapshot,
+    cachedLog: cachedGradeLog,
+    lsRecord,
+  });
   const { next, write } = mutate(current);
   if (write) {
-    const ok = saveGradeLogLS(next);
+    const nextRecord = buildNextFallbackRecord(next, lsRecord, meta);
+    const ok = saveGradeLogLS(nextRecord);
     if (!ok) return null;
   }
   const finalLog = write ? next : current;
@@ -337,9 +531,10 @@ export async function loadGradeLog(): Promise<GradeLog> {
 
   try {
     const raw = await idbGet(STORAGE_KEY);
+    const lsFallback = readFallbackRecordLS();
     if (raw === null) {
       // IDB had nothing - fall back to localStorage as last resort.
-      const loaded = loadGradeLogLS();
+      const loaded = lsFallback?.entries ?? [];
       // Only cache when non-empty or once confirmed stored, so an early empty
       // read before an async seed completes does not pin an empty cache.
       if (loaded.length > 0) {
@@ -347,7 +542,7 @@ export async function loadGradeLog(): Promise<GradeLog> {
       }
       return loaded.slice();
     }
-    const parsed = parseGradeLog(raw);
+    const parsed = reconcileGradeLogStores(parseGradeLog(raw), lsFallback);
     cachedGradeLog = parsed;
     return parsed.slice();
   } catch {
@@ -377,20 +572,34 @@ export function trimToQuota(log: GradeLog, quotaBytes: number): GradeLog {
   return trimmed;
 }
 
-// Synchronous localStorage fallback for appendGradeEntry.
+// Synchronous localStorage fallback for grade-log writes.
 // Applies a quota-aware safety valve before writing to avoid exceeding the
-// ~5 MB origin limit. Returns false on write failure.
-function saveGradeLogLS(log: GradeLog): boolean {
+// ~5 MB origin limit. Uses a plain JSON array when there are no tombstones and
+// the record is not an authoritative full replacement, or a versioned envelope
+// otherwise so deletions and replacements survive reload (#2336).
+function saveGradeLogLS(record: GradeLogFallbackRecord): boolean {
   if (typeof window === "undefined") return true;
   if (pageIsStale()) return false;
   try {
-    const trimmed = trimToQuota(log, LS_QUOTA_BYTES);
-    if (trimmed.length < log.length) {
+    const trimmed = trimToQuota(record.entries, LS_QUOTA_BYTES);
+    if (trimmed.length < record.entries.length) {
       console.warn(
-        `poke-memory: grade log trimmed ${log.length - trimmed.length} oldest entries to stay within localStorage quota`,
+        `poke-memory: grade log trimmed ${record.entries.length - trimmed.length} oldest entries to stay within localStorage quota`,
       );
     }
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+    const payload =
+      record.tombstones.length === 0 && !record.authoritative
+        ? trimmed
+        : {
+            v: 2,
+            entries: trimmed,
+            tombstones: record.tombstones,
+            authoritative: record.authoritative,
+            ...(record.replacementId !== undefined
+              ? { replacementId: record.replacementId }
+              : {}),
+          };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     return true;
   } catch (err) {
     if (err instanceof DOMException && err.name === "QuotaExceededError") {
@@ -448,10 +657,13 @@ export async function appendGradeEntry(
         ...(entry.stepStartedAt !== undefined ? { stepStartedAt: entry.stepStartedAt } : {}),
       };
 
-      const updated = await atomicUpdateGradeLog((existing) => ({
-        next: [...existing, stamped],
-        write: true,
-      }));
+      const updated = await atomicUpdateGradeLog(
+        (existing) => ({
+          next: [...existing, stamped],
+          write: true,
+        }),
+        { addedOccurredAt: stamped.occurredAt },
+      );
       if (updated === null) return null;
 
       if (opts?.holdCloudPush) {
@@ -487,10 +699,13 @@ export async function removeGradeEntry(occurredAt: number): Promise<void> {
   cloudPushHeld.delete(occurredAt);
   await enqueueMutation(async () => {
     try {
-      const updated = await atomicUpdateGradeLog((existing) => ({
-        next: existing.filter((e) => e.occurredAt !== occurredAt),
-        write: true,
-      }));
+      const updated = await atomicUpdateGradeLog(
+        (existing) => ({
+          next: existing.filter((e) => e.occurredAt !== occurredAt),
+          write: true,
+        }),
+        { removedOccurredAt: occurredAt },
+      );
       if (updated !== null) {
         window.dispatchEvent(new CustomEvent(GRADE_LOG_CHANGED_EVENT));
       }
@@ -586,14 +801,32 @@ export async function saveGradeLog(log: GradeLog): Promise<void> {
   await enqueueMutation(async () => {
     if (pageIsStale()) return;
     const json = JSON.stringify(log);
+    const fallbackRecord: GradeLogFallbackRecord = {
+      entries: log,
+      tombstones: [],
+      authoritative: true,
+      replacementId: nextReplacementId(),
+    };
     try {
+      let concurrentLsChange = false;
       if (isIdbAvailable(STORAGE_KEY)) {
+        const lsRawBefore = readRawFallbackLS();
         await idbSet(STORAGE_KEY, json);
-      } else if (!saveGradeLogLS(log)) {
+        // idbSet swallows internal errors and turns IDB off for this key (#2336).
+        // Re-check after the await so a silently-failed write falls back to
+        // localStorage instead of dropping the log.
+        if (isIdbAvailable(STORAGE_KEY)) {
+          concurrentLsChange = finalizeFallbackAfterIdbCommit(lsRawBefore);
+        } else if (!saveGradeLogLS(fallbackRecord)) {
+          cachedGradeLog = null;
+          return;
+        }
+      } else if (!saveGradeLogLS(fallbackRecord)) {
+        cachedGradeLog = null;
         return;
       }
       ensureCacheWindow();
-      cachedGradeLog = log.slice();
+      cachedGradeLog = concurrentLsChange ? null : log.slice();
       notifyOtherTabs();
       window.dispatchEvent(new CustomEvent(GRADE_LOG_CHANGED_EVENT));
     } catch (err) {
