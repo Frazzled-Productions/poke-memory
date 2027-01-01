@@ -421,10 +421,11 @@ A cry card SHALL auto-play each time the display lock pins it unrevealed, whatev
 
 ### Requirement: Keyboard controls the session (baseline)
 
-Unless focus is in a text field or the language panel is open, `?` SHALL set the shortcut overlay open, Escape
-SHALL close it, Space or Enter SHALL reveal unless a link or button has focus, and after reveal 1, 2, 4 and 5
-SHALL grade with 3 as a second Good. Grade keys SHALL NOT check modifiers (#2349). While the overlay is open
-these keys SHALL NOT reach the card.
+Unless focus is in a text field, the language panel is open, or `Cmd`/`Ctrl`/`Alt` is held, `?`
+(allowing `Shift`) SHALL open the overlay only when mounted (flip, cry, reverse, countdown) and do
+nothing otherwise; Escape SHALL close it; Space/Enter SHALL reveal unless a link or button has
+focus; after reveal 1, 2, 4 and 5 (with 3 as Good) SHALL grade only with no modifier, including
+`Shift`. While open, these keys SHALL NOT reach the card.
 
 #### Scenario: Focus in a text field
 - **WHEN** an input has focus and Space is pressed
@@ -440,15 +441,25 @@ these keys SHALL NOT reach the card.
 
 #### Scenario: Shortcut overlay on a reverse card
 - **WHEN** `?` is pressed on a reverse card
-- **THEN** no dialog opens, because only the flip layouts render the overlay (#2349)
+- **THEN** the keyboard shortcuts dialog opens, and Escape closes it
+
+#### Scenario: Question mark on an end screen
+- **WHEN** `?` is pressed on All caught up and the player then undoes back to a flip card
+- **THEN** `?` opens nothing, does not call `preventDefault`, and the overlay does not phantom-open after undo
 
 #### Scenario: Modified digit
-- **WHEN** Cmd+1 is pressed on a revealed card
-- **THEN** the card is graded (#2349)
+- **WHEN** Cmd+1, Ctrl+2, Alt+3, Cmd+4, Ctrl+5, or Shift+1..5 (including on digit-producing layouts such as AZERTY where Shift+digit emits key `"1"` with `shiftKey: true`) is pressed on a revealed card
+- **THEN** the card is not graded and `preventDefault` is not called
+
+#### Scenario: Shift+? opens the shortcut overlay
+- **WHEN** Shift+? (`key: "?"` with `shiftKey: true`) is pressed on a card screen that mounts the overlay
+- **THEN** the keyboard shortcuts dialog opens and `preventDefault` is called
 
 #### Scenario: Keys with the overlay open
 - **WHEN** the shortcut overlay is open on a revealed card and 1 or Space is pressed
 - **THEN** the card behind the overlay is not graded or revealed, and Escape still closes the overlay
+
+Source: `lib/review/shortcuts.ts`, `components/review/ReviewSession.tsx`, `lib/review/shortcuts.test.ts`, `components/review/ReviewSession.test.tsx`.
 
 ### Requirement: Space and Enter are taken whatever has focus (baseline)
 
@@ -468,14 +479,20 @@ which looks like a bug (#2261).
 
 ### Requirement: The undo shortcut has its own listener (baseline)
 
-Cmd or Ctrl+Z, without Shift, SHALL undo while Undo is armed and no grade is running. It SHALL NOT check for a text
-field or the language panel, so it works on end screens and takes the key from a focused field (#2349).
+Cmd or Ctrl+Z, without Shift or Alt, SHALL undo while Undo is armed and no grade is running,
+provided focus is not in an editable text field (`<input>`, `<textarea>`, `<select>`, or
+`contentEditable`) and the language switcher panel is not open. It continues to work on end screens
+when no text field has focus.
 
 #### Scenario: Undo with a text field focused
-- **WHEN** Ctrl+Z is pressed in a text field while Undo is armed
-- **THEN** the last grade is undone and the native undo is stopped (#2349)
+- **WHEN** Cmd+Z or Ctrl+Z is pressed inside a focused `<input>`, `<textarea>`, or `contentEditable` element while Undo is armed
+- **THEN** `preventDefault` is not called, native text undo is preserved, and the last grade is not undone
 
-<!-- source: RS:1556-1568 -->
+#### Scenario: Undo on an end screen with no text field focused
+- **WHEN** Ctrl+Z is pressed on All caught up while Undo is armed and no text field is focused
+- **THEN** the last grade is undone and the session returns to the revealed card
+
+Source: `lib/review/shortcuts.ts` (`shouldTriggerUndoShortcut`, `isEditableElement`, `isTextInputEvent`), `components/review/ReviewSession.tsx`, `lib/review/shortcuts.test.ts`, `components/review/ReviewSession.test.tsx`.
 
 ### Requirement: Swiping grades a revealed flip card (baseline)
 
