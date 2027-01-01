@@ -2416,17 +2416,32 @@ describe("SettingsPage - backup export (#2474)", () => {
   );
 
   it("clears the export error alert when a retry succeeds", async () => {
-    vi.mocked(exportProgress)
-      .mockResolvedValueOnce({ ok: false, reason: "read-failed" })
-      .mockResolvedValueOnce({ ok: true });
-    const user = userEvent.setup();
-    render(<SettingsPage />);
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      vi.mocked(exportProgress)
+        .mockResolvedValueOnce({ ok: false, reason: "read-failed" })
+        .mockResolvedValueOnce({ ok: true });
+      const user = userEvent.setup();
+      render(<SettingsPage />);
 
-    const exportBtn = await screen.findByRole("button", { name: /^export$/i });
-    await user.click(exportBtn);
-    expect(await screen.findByRole("alert")).toHaveTextContent(/nothing was downloaded/i);
+      const exportBtn = await screen.findByRole("button", { name: /^export$/i });
+      await user.click(exportBtn);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(/nothing was downloaded/i);
+      // WCAG AA contrast (>= 4.5:1 on light #fef6f7 and dark mascot surfaces)
+      // and bottom-chrome scroll clearance (#2474).
+      expect(alert.className).toContain("text-red-700");
+      expect(alert.className).toContain("dark:text-red-300");
+      expect(alert.className).not.toContain("text-red-600");
+      expect(alert.className).toContain("scroll-mb-[calc(var(--bottom-nav-height)+1rem)]");
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
 
-    await user.click(exportBtn);
-    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+      await user.click(exportBtn);
+      await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 });

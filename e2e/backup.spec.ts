@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { seedSessionIdb, awaitSeedIdb } from "./helpers/seedIdb";
+import { seedIdb, seedSessionIdb, awaitSeedIdb } from "./helpers/seedIdb";
 import { addOnboardingPreDismiss } from "./helpers/onboarding";
 
 test.beforeEach(async ({ page }) => {
@@ -279,4 +279,197 @@ test.describe("Backup - export then import round-trip (#766)", () => {
       page.getByRole("heading", { level: 1, name: "Settings" }),
     ).toBeVisible();
   });
+});
+
+test.describe("Backup export failure - contrast and 320x700 125% text clearance (#2474)", () => {
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`keeps the full export error alert above the footer with >= 4.5:1 contrast at 320x700 125% text (${colorScheme})`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.setViewportSize({ width: 320, height: 700 });
+      // Hamburger nav renders the visible <footer> below the scroll region on mobile
+      // (existing-user default and Settings -> Navigation -> Hamburger).
+      await page.addInitScript(() => {
+        const key = "poke-memory:settings:v1";
+        const current = JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, unknown>;
+        localStorage.setItem(
+          key,
+          JSON.stringify({
+            ...current,
+            mobileNav: "hamburger",
+            onboarding: {
+              ...(typeof current.onboarding === "object" && current.onboarding !== null
+                ? current.onboarding
+                : {}),
+              firstVisitOnboardingDismissed: true,
+            },
+          }),
+        );
+      });
+      await seedIdb(page, {
+        "poke-memory:review-session:v1": "{corrupt-json",
+      });
+
+      await page.goto("/settings");
+      await awaitSeedIdb(page);
+      await expect(page.getByLabel("Loading settings")).toBeHidden();
+
+      // Simulate 125% text size (20px root font-size).
+      await page.addStyleTag({ content: "html { font-size: 125% !important; }" });
+
+      await page.getByRole("button", { name: /data & backup/i, exact: true }).click();
+      const exportButton = page.getByRole("button", { name: /^export$/i });
+      await exportButton.click();
+
+      const alert = page.getByText(/couldn't read your saved progress/i);
+      await expect(alert).toBeVisible();
+
+      // 1. WCAG AA contrast check (>= 4.5:1 for small text) against effective opaque background.
+      const contrast = await alert.evaluate((el) => {
+        function parseRgb(colorStr: string): [number, number, number, number] {
+          // Use a canvas 2d context so oklch()/color-mix()/rgb() all resolve to sRGB bytes.
+          const canvas = document.createElement("canvas");
+          canvas.width = 1;
+          canvas.height = 1;
+          const ctx = canvas.getContext("2d")!;
+          ctx.clearRect(0, 0, 1, 1);
+          ctx.fillStyle = colorStr;
+          ctx.fillRect(0, 0, 1, 1);
+          const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+          return [r, g, b, a / 255];
+        }
+        function luminance([r, g, b]: [number, number, number, number]): number {
+          const toLin = (c: number) => {
+            const s = c / 255;
+            return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+          };
+          return 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+        }
+        const fg = parseRgb(getComputedStyle(el).color);
+        let bg: [number, number, number, number] = [255, 255, 255, 1];
+        let cur: HTMLElement | null = el as HTMLElement;
+        while (cur) {
+          const c = parseRgb(getComputedStyle(cur).backgroundColor);
+          if (c[3] > 0.99) {
+            bg = c;
+            break;
+          }
+          cur = cur.parentElement;
+        }
+        const l1 = luminance(fg);
+        const l2 = luminance(bg);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      });
+      expect(contrast).toBeGreaterThanOrEqual(4.5);
+
+      // 2. Geometry clearance check: the full alert must clear the scroll-region
+      //    clip and footer/bottom-nav without manual scrolling after clicking Export.
+      await expect
+        .poll(
+          async () =>
+            alert.evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              const scrollRegion = document.querySelector("[data-scroll-region]");
+              let bottomLimit = window.innerHeight;
+              if (scrollRegion) {
+                bottomLimit = Math.min(bottomLimit, scrollRegion.getBoundingClientRect().bottom);
+              }
+              const footer = document.querySelector("footer");
+              if (footer) {
+                const style = getComputedStyle(footer);
+                const r = footer.getBoundingClientRect();
+                if (style.display !== "none" && style.visibility !== "hidden" && r.height > 0) {
+                  bottomLimit = Math.min(bottomLimit, r.top);
+                }
+              }
+              for (const nav of document.querySelectorAll("nav")) {
+                const style = getComputedStyle(nav);
+                const r = nav.getBoundingClientRect();
+                if (
+                  style.position === "fixed" &&
+                  style.display !== "none" &&
+                  style.visibility !== "hidden" &&
+                  r.height > 0 &&
+                  r.bottom >= window.innerHeight - 2
+                ) {
+                  bottomLimit = Math.min(bottomLimit, r.top);
+                }
+              }
+              const hitEl = document.elementFromPoint(
+                rect.left + Math.min(rect.width / 2, 40),
+                rect.bottom - 2,
+              );
+              const obscuredPx = Math.max(0, Math.round(rect.bottom - bottomLimit));
+              return {
+                obscuredPx,
+                hitInsideAlert: hitEl === el || el.contains(hitEl),
+              };
+            }),
+          { timeout: 3000 },
+        )
+        .toEqual({
+          obscuredPx: 0,
+          hitInsideAlert: true,
+        });
+    });
+
+    test(`keeps the full export error alert above the fixed bottom tab bar at 320x700 125% text (${colorScheme})`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.setViewportSize({ width: 320, height: 700 });
+      await seedIdb(page, {
+        "poke-memory:review-session:v1": "{corrupt-json",
+      });
+
+      await page.goto("/settings");
+      await awaitSeedIdb(page);
+      await expect(page.getByLabel("Loading settings")).toBeHidden();
+      await page.addStyleTag({ content: "html { font-size: 125% !important; }" });
+
+      await page.getByRole("button", { name: /data & backup/i, exact: true }).click();
+      const exportButton = page.getByRole("button", { name: /^export$/i });
+      // Position the Export button just above the fixed bottom tab bar (worst-case tap position).
+      await exportButton.evaluate((btn) => {
+        const sr = document.querySelector("[data-scroll-region]");
+        const bar = Array.from(document.querySelectorAll("nav")).find(
+          (n) => getComputedStyle(n).position === "fixed",
+        );
+        if (!sr || !bar) return;
+        const barTop = bar.getBoundingClientRect().top;
+        const btnBottom = btn.getBoundingClientRect().bottom;
+        sr.scrollTop += btnBottom - (barTop - 8);
+      });
+      await exportButton.click();
+
+      const alert = page.getByText(/couldn't read your saved progress/i);
+      await expect(alert).toBeVisible();
+
+      await expect
+        .poll(
+          async () =>
+            alert.evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              const bar = Array.from(document.querySelectorAll("nav")).find(
+                (n) => getComputedStyle(n).position === "fixed",
+              );
+              const bottomLimit = bar ? bar.getBoundingClientRect().top : window.innerHeight;
+              const hitEl = document.elementFromPoint(
+                rect.left + Math.min(rect.width / 2, 40),
+                rect.bottom - 2,
+              );
+              return {
+                obscuredPx: Math.max(0, Math.round(rect.bottom - bottomLimit)),
+                hitInsideAlert: hitEl === el || el.contains(hitEl),
+              };
+            }),
+          { timeout: 3000 },
+        )
+        .toEqual({
+          obscuredPx: 0,
+          hitInsideAlert: true,
+        });
+    });
+  }
 });

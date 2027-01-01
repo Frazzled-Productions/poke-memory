@@ -481,6 +481,7 @@ export default function SettingsPage() {
   const savedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toggleErrorTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const exportErrorRef = useRef<HTMLParagraphElement>(null);
   // Tracks whether auto-detection ran on this mount so the push effect below
   // only fires when prefs were freshly detected, not on every auth change.
   const autoDetectedPrefsRef = useRef<{ timezone: string; dateFormat: DateFormat } | null>(null);
@@ -745,6 +746,11 @@ export default function SettingsPage() {
     updateFavourite(null);
     await signOut();
   }
+
+  useEffect(() => {
+    if (exportError === null) return;
+    exportErrorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [exportError]);
 
   async function handleExport() {
     setExportError(null);
@@ -2003,7 +2009,11 @@ export default function SettingsPage() {
                       {t("settings.backup.exportButton")}
                     </button>
                     {exportError !== null && (
-                      <p role="alert" className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">
+                      <p
+                        ref={exportErrorRef}
+                        role="alert"
+                        className="mt-2 scroll-mb-[calc(var(--bottom-nav-height)+1rem)] text-xs font-medium text-red-700 dark:text-red-300 md:scroll-mb-4"
+                      >
                         {exportError}
                       </p>
                     )}

@@ -36,7 +36,7 @@ and Settings SHALL show `settings.backup.exportFailed` as an inline `role="alert
 #### Scenario: Persistent IndexedDB read failure
 
 - **WHEN** both IndexedDB read attempts fail while the user clicks Export in Settings
-- **THEN** `exportProgress` downloads nothing and returns `{ ok: false, reason: "read-failed" }`, IndexedDB remains enabled on the page, and Settings renders `settings.backup.exportFailed` in a `role="alert"` element
+- **THEN** `exportProgress` downloads nothing and returns `{ ok: false, reason: "read-failed" }`, IndexedDB remains enabled on the page, and Settings renders `settings.backup.exportFailed` in a `role="alert"` element with WCAG AA (`>= 4.5:1`) contrast in light and dark themes and scrolls the full alert clear of the footer and bottom tab bar at narrow large-text viewports (`320x700` at `125%` text)
 
 #### Scenario: Earlier IndexedDB failure on the page or after reload
 
