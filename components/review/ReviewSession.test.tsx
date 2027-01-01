@@ -4891,12 +4891,17 @@ describe("persistenceChainRef: split-write guard (#1196)", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows the storage-full banner inside the top floating overlay on the All caught up end screen when the last card's save fails and removes it on dismiss (#2346)", async () => {
-    // Mount the layout's #floating-top-stack portal target so rendered
-    // visibility mirrors production RootLayout placement.
+  it("shows the storage-full banner in-flow above the All caught up end screen when the last card's save fails and removes it on dismiss (#2346)", async () => {
+    // Mount the layout's #floating-top-stack portal target and a scrolled
+    // [data-scroll-region] container to verify the end-screen banner reserves
+    // in-flow space instead of floating over the summary and resets scroll.
     const topStack = document.createElement("div");
     topStack.id = "floating-top-stack";
     document.body.appendChild(topStack);
+    const scrollRegion = document.createElement("div");
+    scrollRegion.setAttribute("data-scroll-region", "");
+    scrollRegion.scrollTop = 180;
+    document.body.appendChild(scrollRegion);
 
     try {
       // 1-card session: grading with Easy graduates the only card and transitions
@@ -4915,25 +4920,27 @@ describe("persistenceChainRef: split-write guard (#1196)", () => {
       await user.click(revealBtn);
       await user.click(screen.getByRole("button", { name: /easy/i }));
 
-      await waitFor(() => {
-        expect(
-          screen.getByText(/all caught up|new cards locked for today/i),
-        ).toBeInTheDocument();
-      });
+      const summaryHeading = await screen.findByText(
+        /all caught up|new cards locked for today/i,
+      );
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent(/progress saving is disabled/i);
-      expect(topStack.contains(alert)).toBe(true);
+      expect(topStack.contains(alert)).toBe(false);
+      expect(scrollRegion.scrollTop).toBe(0);
+      expect(
+        alert.compareDocumentPosition(summaryHeading) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
 
-      // Dismissing the banner removes it from the end screen and portal stack.
+      // Dismissing the banner removes it from the end screen.
       await user.click(screen.getByRole("button", { name: "Dismiss" }));
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-      expect(topStack.textContent).toBe("");
     } finally {
       topStack.remove();
+      scrollRegion.remove();
     }
   });
 
-  it("keeps the storage-full banner visible inside the top floating overlay on the Higher or Lower game view and clears it on dismiss (#2346)", async () => {
+  it("keeps the storage-full banner in-flow above the Higher or Lower game view and clears it on dismiss (#2346)", async () => {
     const topStack = document.createElement("div");
     topStack.id = "floating-top-stack";
     document.body.appendChild(topStack);
@@ -5005,25 +5012,30 @@ describe("persistenceChainRef: split-write guard (#1196)", () => {
       await user.click(revealBtn);
       await user.click(screen.getByRole("button", { name: /easy/i }));
 
-      await waitFor(() => {
-        expect(
-          screen.getByText(/all caught up|new cards locked for today/i),
-        ).toBeInTheDocument();
-      });
+      const summaryHeading = await screen.findByText(
+        /all caught up|new cards locked for today/i,
+      );
       const summaryAlert = await screen.findByRole("alert");
       expect(summaryAlert).toHaveTextContent(/progress saving is disabled/i);
-      expect(topStack.contains(summaryAlert)).toBe(true);
+      expect(topStack.contains(summaryAlert)).toBe(false);
+      expect(
+        summaryAlert.compareDocumentPosition(summaryHeading) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
 
       const playBtn = screen.getByRole("button", { name: /play higher or lower/i });
       await user.click(playBtn);
       const gameAlert = screen.getByRole("alert");
+      const gameRegion = screen.getByRole("region", { name: /higher or lower/i });
       expect(gameAlert).toHaveTextContent(/progress saving is disabled/i);
-      expect(topStack.contains(gameAlert)).toBe(true);
+      expect(topStack.contains(gameAlert)).toBe(false);
+      expect(
+        gameAlert.compareDocumentPosition(gameRegion) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
 
       // Dismissing on the game view removes the banner and stays cleared back on summary.
       await user.click(screen.getByRole("button", { name: "Dismiss" }));
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-      expect(topStack.textContent).toBe("");
 
       await user.click(screen.getByRole("button", { name: /back/i }));
       await waitFor(() => {
@@ -5038,7 +5050,7 @@ describe("persistenceChainRef: split-write guard (#1196)", () => {
   });
 
   it.each(["quota", "unknown"] as const)(
-    "shows the storage-full banner inside the top floating overlay on the countdown screen when the last playable card's save fails with %s and removes it on dismiss (#2346)",
+    "shows the storage-full banner in-flow above the countdown screen when the last playable card's save fails with %s and removes it on dismiss (#2346)",
     async (reason) => {
       const topStack = document.createElement("div");
       topStack.id = "floating-top-stack";
@@ -5112,17 +5124,18 @@ describe("persistenceChainRef: split-write guard (#1196)", () => {
         await user.click(revealBtn);
         await user.click(screen.getByRole("button", { name: /easy/i }));
 
-        await waitFor(() => {
-          expect(screen.getByText(/next card in/i)).toBeInTheDocument();
-        });
+        const countdownHeading = await screen.findByText(/next card in/i);
         const countdownAlert = await screen.findByRole("alert");
         expect(countdownAlert).toHaveTextContent(/progress saving is disabled/i);
-        expect(topStack.contains(countdownAlert)).toBe(true);
+        expect(topStack.contains(countdownAlert)).toBe(false);
+        expect(
+          countdownAlert.compareDocumentPosition(countdownHeading) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
 
-        // Dismissing removes the alert from the countdown screen and portal stack.
+        // Dismissing removes the alert from the countdown screen.
         await user.click(screen.getByRole("button", { name: "Dismiss" }));
         expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-        expect(topStack.textContent).toBe("");
       } finally {
         topStack.remove();
       }

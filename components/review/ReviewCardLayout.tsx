@@ -280,12 +280,17 @@ export function ReviewCardLayout({
 }: ReviewCardLayoutProps) {
   const { newCount, learningCount, reviewCount } = queueCounts;
 
-  // Countdown has a simpler, non-stretching layout.
+  // Countdown has a simpler, non-stretching layout. Render alert notices
+  // in-flow above the queue counter and countdown timer so the banner reserves
+  // vertical space instead of obscuring the timer across mobile, large text,
+  // and desktop viewports (#2346).
   if (variant === "countdown") {
     return (
-      <div className="flex flex-col items-center gap-6">
+      <div className="flex flex-col flex-1 min-h-0 w-full items-center gap-6 overflow-y-auto pb-4">
         {floatingNotices !== undefined && floatingNotices !== null && (
-          <FloatingOverlay position="top">{floatingNotices}</FloatingOverlay>
+          <div className="flex-none flex w-full flex-col items-center gap-2">
+            {floatingNotices}
+          </div>
         )}
         <QueueCounterRow
           newCount={newCount}
