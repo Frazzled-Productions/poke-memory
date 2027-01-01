@@ -892,6 +892,28 @@ describe("pullAndMerge", () => {
     );
   });
 
+  it("aborts with error and does not advance lastSeenResetAt when clearLocalProgress fails during remote reset", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockHasStoredSettings.mockReturnValue(true);
+    mockLoadSyncStatus.mockReturnValue({
+      ...baseSyncStatus,
+      lastSeenResetAt: "2026-05-12T10:00:00.000Z",
+    });
+    mockPullUserSettingsRow.mockResolvedValue({
+      settings: null,
+      updatedAt: null,
+      lastResetAt: "2026-05-13T15:00:00.000Z",
+    });
+    mockClearLocalProgress.mockRejectedValueOnce(new Error("idb delete failed"));
+
+    const result = await pullAndMerge(fakeClient, fakeUserId);
+
+    expect(result).toBe("error");
+    expect(mockSaveSyncStatus).not.toHaveBeenCalledWith(
+      expect.objectContaining({ lastSeenResetAt: "2026-05-13T15:00:00.000Z" }),
+    );
+  });
+
   it("does NOT clear local when cloud last_reset_at equals local cursor", async () => {
     mockHasStoredSettings.mockReturnValue(true);
     mockLoadSyncStatus.mockReturnValue({

@@ -2162,6 +2162,47 @@ describe("SettingsPage - reset progress keeps the favourite (#2187)", () => {
       );
     });
   });
+
+  it("surfaces local reset and account-delete IDB failures inside the confirmation dialogs (#2337)", async () => {
+    const { resetAllProgressEverywhere } = await import("@/lib/sync/reset");
+    const { deleteAccountEverywhere } = await import("@/lib/sync/deleteAccount");
+    const { signOut } = await import("@/lib/auth/actions");
+
+    mockUseAuth.mockReturnValue({
+      user: { id: "u1", email: "a@example.com", user_metadata: {} },
+      db: {},
+      loading: false,
+    });
+    vi.mocked(resetAllProgressEverywhere).mockResolvedValueOnce({
+      ok: false,
+      reason: "local-reset-failed",
+    });
+    vi.mocked(deleteAccountEverywhere).mockResolvedValueOnce({
+      ok: false,
+      reason: "local-clear-failed",
+    });
+
+    const user = userEvent.setup();
+    render(<SettingsPage />);
+
+    await user.click(await screen.findByRole("button", { name: "Reset all progress" }));
+    await user.type(screen.getByPlaceholderText("Type RESET to confirm"), "RESET");
+    await user.click(screen.getByRole("button", { name: "Reset" }));
+
+    expect(await screen.findByText(/could not clear local browser data/i)).toBeInTheDocument();
+    expect(mockSaveSettings).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await user.click(screen.getByRole("button", { name: /^delete account$/i }));
+    const deleteInput = screen.getByPlaceholderText(/DELETE/);
+    await user.type(deleteInput, "DELETE");
+    const deleteButtons = screen.getAllByRole("button", { name: /^delete account$/i });
+    await user.click(deleteButtons[deleteButtons.length - 1]!);
+
+    expect(await screen.findByText(/could not clear local browser data/i)).toBeInTheDocument();
+    expect(signOut).not.toHaveBeenCalled();
+  });
 });
 
 describe("SettingsPage - backup restore (#2218)", () => {

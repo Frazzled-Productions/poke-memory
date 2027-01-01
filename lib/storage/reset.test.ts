@@ -2,7 +2,8 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearLocalProgress } from "./reset";
 import { idbDelete, idbGet, idbSet, isIdbAvailable, MIGRATION_FLAG_KEY, __resetForTests } from "@/lib/idb/db";
-import { KEY_GRADE_LOG, KEY_PENDING_GRADE_QUEUE, KEY_REVIEW_SESSION } from "@/lib/storage/keys";
+import { KEY_GRADE_LOG, KEY_PENDING_GRADE_QUEUE, KEY_REVIEW_SESSION, KEY_SYNC_STATUS } from "@/lib/storage/keys";
+import { storedOwner } from "@/lib/sync/deviceOwner";
 import { savePendingQueue } from "@/lib/sync/persistence";
 import { deleteAccountEverywhere } from "@/lib/sync/deleteAccount";
 import { resetAllProgressEverywhere } from "@/lib/sync/reset";
@@ -356,6 +357,103 @@ describe("clearLocalProgress", () => {
 
       expect(stubLocalStorage.getItem("poke-memory:streak")).toBeNull();
       expect(stubLocalStorage.getItem("poke-memory:settings:theme")).toBe("dark");
+    });
+
+    it("preserves ownership and surfaces failure when both IDB deletion attempts fail, followed by reload", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      stubLocalStorage.setItem(
+        KEY_SYNC_STATUS,
+        JSON.stringify({ lastSyncedAt: null, ownerUserId: "user-a" }),
+      );
+      stubLocalStorage.setItem("poke-memory:streak", "7");
+      await idbSet(KEY_REVIEW_SESSION, "A-session");
+      await idbSet(KEY_GRADE_LOG, '[{"grade":4}]');
+      await idbSet(MIGRATION_FLAG_KEY, "true");
+      await seedPendingQueue();
+
+      // Both attempts inside idbTryDelete fail -> returns false.
+      const deleteSpy = vi
+        .spyOn(IDBObjectStore.prototype, "delete")
+        .mockImplementation(failOnce);
+      try {
+        await expect(clearLocalProgress()).rejects.toThrow(/local browser data/i);
+      } finally {
+        deleteSpy.mockRestore();
+      }
+
+      // Ownership and localStorage must stay intact and no reset events fired.
+      expect(storedOwner()).toBe("user-a");
+      expect(stubLocalStorage.getItem("poke-memory:streak")).toBe("7");
+      expect(events).toEqual([]);
+
+      // Simulate reload: surviving IDB progress and queued writes remain under
+      // user-a rather than orphaned under a cleared owner.
+      await __resetForTests();
+      expect(storedOwner()).toBe("user-a");
+      expect(await idbGet(KEY_REVIEW_SESSION)).toBe("A-session");
+      expect(await idbGet(KEY_GRADE_LOG)).toBe('[{"grade":4}]');
+      expect(await idbGet(MIGRATION_FLAG_KEY)).toBe("true");
+      expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).not.toBeNull();
+    });
+
+    it("preserves ownership and surfaces failure when both indexedDB.open attempts fail, followed by reload", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      stubLocalStorage.setItem(
+        KEY_SYNC_STATUS,
+        JSON.stringify({ lastSyncedAt: null, ownerUserId: "user-a" }),
+      );
+      await idbSet(KEY_REVIEW_SESSION, "A-session");
+      await seedPendingQueue();
+
+      await __resetForTests();
+      vi.spyOn(globalThis.indexedDB, "open")
+        .mockImplementationOnce(failOpenAsync)
+        .mockImplementationOnce(failOpenAsync);
+
+      await expect(clearLocalProgress()).rejects.toThrow(/local browser data/i);
+      expect(storedOwner()).toBe("user-a");
+      expect(events).toEqual([]);
+
+      await __resetForTests();
+      expect(storedOwner()).toBe("user-a");
+      expect(await idbGet(KEY_REVIEW_SESSION)).toBe("A-session");
+      expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).not.toBeNull();
+    });
+
+    it("surfaces local failure from resetAllProgressEverywhere and deleteAccountEverywhere without clearing ownership", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      stubLocalStorage.setItem(
+        KEY_SYNC_STATUS,
+        JSON.stringify({ lastSyncedAt: null, ownerUserId: "ann" }),
+      );
+      stubLocalStorage.setItem("poke-memory:settings:theme", "dark");
+      await idbSet(KEY_REVIEW_SESSION, "ann-session");
+      await seedPendingQueue();
+
+      const deleteSpy = vi
+        .spyOn(IDBObjectStore.prototype, "delete")
+        .mockImplementation(failOnce);
+      try {
+        expect(await resetAllProgressEverywhere(makeRpcClient(), "ann")).toEqual({
+          ok: false,
+          reason: "local-reset-failed",
+        });
+        expect(storedOwner()).toBe("ann");
+
+        expect(await deleteAccountEverywhere(makeRpcClient(), "ann")).toEqual({
+          ok: false,
+          reason: "local-clear-failed",
+        });
+      } finally {
+        deleteSpy.mockRestore();
+      }
+
+      await __resetForTests();
+      expect(storedOwner()).toBe("ann");
+      expect(stubLocalStorage.getItem("poke-memory:settings:theme")).toBe("dark");
+      expect(await idbGet(KEY_REVIEW_SESSION)).toBe("ann-session");
+      expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).not.toBeNull();
     });
   });
 });

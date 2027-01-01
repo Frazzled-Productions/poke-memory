@@ -368,6 +368,35 @@ describe("Error page - Reset local practice data button (guest user)", () => {
     });
   });
 
+  it("does not reload when clearLocalProgress rejects", async () => {
+    mockUseAuth.mockReturnValue({ user: null, loading: false, db: null });
+    const { clearLocalProgress } = await import("@/lib/storage/reset");
+    const mockClear = vi.mocked(clearLocalProgress);
+    mockClear.mockRejectedValueOnce(new Error("idb delete failed"));
+
+    const reloadMock = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...originalLocation, reload: reloadMock },
+    });
+    window.confirm = vi.fn().mockReturnValue(true);
+
+    setOnline(true);
+    renderWithIntl(<ErrorPage error={fakeError} reset={noop} />);
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /reset local practice data/i }));
+
+    expect(mockClear).toHaveBeenCalledOnce();
+    expect(reloadMock).not.toHaveBeenCalled();
+
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: originalLocation,
+    });
+  });
+
   it("does NOT call clearLocalProgress when user cancels the confirm dialog", async () => {
     mockUseAuth.mockReturnValue({ user: null, loading: false, db: null });
     const { clearLocalProgress } = await import("@/lib/storage/reset");

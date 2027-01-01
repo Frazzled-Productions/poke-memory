@@ -217,7 +217,12 @@ export async function pullAndMerge(
       (syncStatus.lastSeenResetAt === null ||
         isLaterInstant(pulledRow.lastResetAt, syncStatus.lastSeenResetAt))
     ) {
-      await clearLocalProgress({ keepOwner: true });
+      try {
+        await clearLocalProgress({ keepOwner: true });
+      } catch (err) {
+        console.warn("[pullAndMerge] clearLocalProgress failed during remote reset", err);
+        return "error";
+      }
       syncStatus = loadSyncStatus();
       baselineSession = null;
       if (usedIncrementalCards) {

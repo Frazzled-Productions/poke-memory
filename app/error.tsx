@@ -58,7 +58,11 @@ export default function Error({
   // should use Settings > Reset to avoid leaving cloud data out of sync.
   const handleResetLocalData = useCallback(async () => {
     if (!window.confirm(t("resetLocalDataConfirm"))) return;
-    await clearLocalProgress();
+    try {
+      await clearLocalProgress();
+    } catch {
+      return;
+    }
     window.location.reload();
   }, [t]);
 

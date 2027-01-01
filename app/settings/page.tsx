@@ -707,7 +707,13 @@ export default function SettingsPage() {
     if (anyFlagOn) return;
     if (user && db) {
       const result = await resetAllProgressEverywhere(db, user.id);
-      if (!result.ok) throw new Error("Could not delete cloud data. Check your connection and try again.");
+      if (!result.ok) {
+        throw new Error(
+          result.reason === "local-reset-failed"
+            ? "Could not clear local browser data. Close other tabs or restart your browser and try again."
+            : "Could not delete cloud data. Check your connection and try again.",
+        );
+      }
     } else {
       await clearLocalProgress();
     }
@@ -722,7 +728,9 @@ export default function SettingsPage() {
     const result = await deleteAccountEverywhere(db, user.id);
     if (!result.ok) {
       throw new Error(
-        "Could not delete your account. Check your connection and try again.",
+        result.reason === "local-clear-failed"
+          ? "Could not clear local browser data. Close other tabs or restart your browser and try again."
+          : "Could not delete your account. Check your connection and try again.",
       );
     }
     updateFavourite(null);

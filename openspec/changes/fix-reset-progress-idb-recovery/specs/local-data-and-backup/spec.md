@@ -2,10 +2,11 @@
 
 ### Requirement: A local reset clears progress but keeps the settings keys and archives (baseline)
 
-`clearLocalProgress` SHALL remove every localStorage key starting `poke-memory:` except `poke-memory:settings:` and
-`poke-memory:user-archive:`, and SHALL atomically delete the IndexedDB session, grade log, migration flag and
-pending-grade queue even after an earlier IndexedDB failure, retrying once and reconnecting on success. A localStorage
-error SHALL NOT stop those deletes. It SHALL dispatch same-tab `storage` events and keep the owner when `keepOwner` is set.
+`clearLocalProgress` SHALL atomically delete the IndexedDB session, grade log, migration flag and
+pending-grade queue first (even after earlier IDB failures, retrying once and reconnecting on success).
+If both attempts fail, it SHALL preserve ownership and localStorage and throw. Otherwise it SHALL clear
+`poke-memory:` keys except `settings:` and `user-archive:`, keep owner if `keepOwner` is set, and fire
+same-tab `storage` events; localStorage errors SHALL NOT block those events.
 
 #### Scenario: Shared device
 - **WHEN** a reset runs and another account's archive is on the device
@@ -26,6 +27,10 @@ error SHALL NOT stop those deletes. It SHALL dispatch same-tab `storage` events 
 #### Scenario: Reset after an IndexedDB failure
 - **WHEN** a reset runs on a page where IndexedDB has turned off (per-key or globally), and the page reloads
 - **THEN** all four IndexedDB progress keys are deleted and remain absent after reload
+
+#### Scenario: Both IndexedDB deletion attempts fail
+- **WHEN** both `idbTryDelete` attempts fail during a reset or account deletion and the page reloads
+- **THEN** `clearLocalProgress` rejects, callers surface the failure instead of reporting success, and device ownership and localStorage remain intact alongside any surviving IndexedDB data
 
 #### Scenario: Open pages update
 - **WHEN** a reset finishes with Stats or Pasture subscribed

@@ -42,10 +42,29 @@ export function shouldClearLocalStorageKey(key: string): boolean {
  */
 export async function clearLocalProgress({ keepOwner = false } = {}): Promise<void> {
   if (typeof window !== "undefined" && pageIsStale()) return;
+
+  // Delete all progress keys from IndexedDB atomically BEFORE touching
+  // localStorage or clearing device ownership (#2337). idbTryDelete bypasses
+  // page-scoped IDB off-switches and retries once on transient open/delete
+  // errors; if both attempts still fail, preserve localStorage + ownership and
+  // throw so callers surface the failure instead of leaving old progress and
+  // queued writes orphaned under a cleared owner.
+  if (typeof window !== "undefined") {
+    const deleted = await idbTryDelete(RESET_IDB_KEYS);
+    if (!deleted) {
+      throw new Error(
+        "Could not clear local browser data. Close other tabs or restart your browser and try again.",
+      );
+    }
+    if (typeof indexedDB !== "undefined") {
+      for (const key of RESET_IDB_KEYS) idbReconnect(key);
+    }
+  }
+
   const ownerUserId = keepOwner ? storedOwner() : null;
   // localStorage and IDB are independent subsystems. Wrap localStorage
   // in its own try/catch so that a thrown error (e.g. Safari ITP) does
-  // not prevent the IDB deletes from running.
+  // not block the synthetic events once IDB has been cleared.
   try {
     if (typeof window !== "undefined") {
       Object.keys(localStorage)
@@ -62,17 +81,6 @@ export async function clearLocalProgress({ keepOwner = false } = {}): Promise<vo
     // localStorage inaccessible (e.g. Safari ITP in a third-party context).
   }
   if (ownerUserId !== null) saveSyncStatus({ ...loadSyncStatus(), ownerUserId });
-
-  // Delete all progress keys from IndexedDB atomically, bypassing any earlier
-  // page-scoped IDB failure flags and retrying once on transient open/delete
-  // errors (#2337). Using idbDelete here silently no-opped after an earlier
-  // IDB error on the page, causing old progress to return after a reload.
-  if (typeof window !== "undefined") {
-    const deleted = await idbTryDelete(RESET_IDB_KEYS);
-    if (deleted && typeof indexedDB !== "undefined") {
-      for (const key of RESET_IDB_KEYS) idbReconnect(key);
-    }
-  }
 
   // Same-tab subscribers (Stats / Pasture / Pokédex) re-read on storage events;
   // dispatch synthetic ones keyed to both stores so they pick up the empty

@@ -35,7 +35,7 @@ export async function resetAllProgress(client: DataClient, userId: string): Prom
 
 export type ResetEverywhereResult =
   | { ok: true }
-  | { ok: false; reason: "cloud-reset-failed" };
+  | { ok: false; reason: "cloud-reset-failed" | "local-reset-failed" };
 
 /**
  * The signed-in destructive path: wipe cloud first, then local. The order
@@ -54,6 +54,11 @@ export async function resetAllProgressEverywhere(
 ): Promise<ResetEverywhereResult> {
   const cloudOk = await resetAllProgress(client, userId);
   if (!cloudOk) return { ok: false, reason: "cloud-reset-failed" };
-  await clearLocalProgress({ keepOwner: true });
+  try {
+    await clearLocalProgress({ keepOwner: true });
+  } catch (err) {
+    console.error("[sync] clearLocalProgress failed after cloud reset:", err);
+    return { ok: false, reason: "local-reset-failed" };
+  }
   return { ok: true };
 }
