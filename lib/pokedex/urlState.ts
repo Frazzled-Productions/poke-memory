@@ -28,11 +28,20 @@ export type PokedexUrlState = {
   /** Canonical URL most recently observed from the router (`searchParams`). */
   syncedUrl: string;
   /**
-   * Ordered FIFO queue of URLs emitted by our own `router.replace` calls that
-   * have not yet echoed back via `syncExternal`. Distinguishes stale
-   * self-navigation echoes from genuine external URL changes.
+   * Ordered FIFO queue of unique URLs emitted by our own `router.replace` calls
+   * that have not yet echoed back via `syncExternal`. Ambiguous repeat writes
+   * are serialised via `deferredSelfUrl` rather than enqueuing duplicates, so
+   * every entry in `pendingSelfUrls` is unique and `indexOf` is always
+   * unambiguous regardless of router coalescing or delivery order.
    */
   pendingSelfUrls: readonly string[];
+  /**
+   * Desired URL whose `router.replace` was deferred because an identical URL
+   * was already in flight in `pendingSelfUrls` or equalled `syncedUrl` while
+   * other self-navigations were in flight. Flushed once `syncExternal` drains
+   * the conflicting entry, or cleared if superseded or settled externally.
+   */
+  deferredSelfUrl: string | null;
 };
 
 export type PokedexUrlAction =
@@ -59,13 +68,42 @@ export type PokedexUrlTransition = {
   timer: "schedule" | "cancel" | "none";
 };
 
-function enqueueSelfUrl(state: PokedexUrlState, nextUrl: string): readonly string[] {
+type SelfNavSchedule = {
+  pendingSelfUrls: readonly string[];
+  deferredSelfUrl: string | null;
+  navigateTo: string | null;
+};
+
+function scheduleSelfNavigation(
+  state: Pick<PokedexUrlState, "syncedUrl" | "pendingSelfUrls">,
+  nextUrl: string,
+): SelfNavSchedule {
   const lastExpected =
     state.pendingSelfUrls.length > 0
       ? state.pendingSelfUrls[state.pendingSelfUrls.length - 1]
       : state.syncedUrl;
-  if (nextUrl === lastExpected) return state.pendingSelfUrls;
-  return [...state.pendingSelfUrls, nextUrl];
+
+  if (nextUrl === lastExpected) {
+    return {
+      pendingSelfUrls: state.pendingSelfUrls,
+      deferredSelfUrl: null,
+      navigateTo: null,
+    };
+  }
+
+  if (state.pendingSelfUrls.includes(nextUrl) || nextUrl === state.syncedUrl) {
+    return {
+      pendingSelfUrls: state.pendingSelfUrls,
+      deferredSelfUrl: nextUrl,
+      navigateTo: null,
+    };
+  }
+
+  return {
+    pendingSelfUrls: [...state.pendingSelfUrls, nextUrl],
+    deferredSelfUrl: null,
+    navigateTo: nextUrl,
+  };
 }
 
 export function createPokedexUrlState(
@@ -80,6 +118,7 @@ export function createPokedexUrlState(
     mounted: true,
     syncedUrl: buildPokedexUrl(filters, urlSort),
     pendingSelfUrls: [],
+    deferredSelfUrl: null,
   };
 }
 
@@ -111,7 +150,13 @@ export function reducePokedexUrlState(
 
   if (action.type === "unmount") {
     return {
-      state: { ...state, mounted: false, pendingQuery: false, pendingSelfUrls: [] },
+      state: {
+        ...state,
+        mounted: false,
+        pendingQuery: false,
+        pendingSelfUrls: [],
+        deferredSelfUrl: null,
+      },
       navigateTo: null,
       timer: "cancel",
     };
@@ -119,26 +164,34 @@ export function reducePokedexUrlState(
 
   if (action.type === "syncExternal") {
     const incomingUrl = buildPokedexUrl(action.filters, action.urlSort ?? action.sort);
-    const lastIdx = state.pendingSelfUrls.length - 1;
-    // If the incoming URL matches the latest emitted self-navigation, consume
-    // the entire pending queue (so coalesced repeated URLs such as [1, 2, 1]
-    // settling on final 1 do not leave stale [2, 1] entries behind). Otherwise
-    // match the earliest occurrence so ordered echoes (e.g. [1, 2, 1, 3]) stay
-    // aligned without dropping intermediate echoes.
-    const matchIdx =
-      lastIdx >= 0 && state.pendingSelfUrls[lastIdx] === incomingUrl
-        ? lastIdx
-        : state.pendingSelfUrls.indexOf(incomingUrl);
+    const matchIdx = state.pendingSelfUrls.indexOf(incomingUrl);
     if (matchIdx !== -1) {
       // Stale or current self-navigation echo from an earlier router.replace:
       // consume this entry (and any earlier coalesced entries) without
-      // overwriting newer local filter/sort/query state.
+      // overwriting newer local filter/sort/query state. Because ambiguous
+      // repeats are serialised via `deferredSelfUrl`, `pendingSelfUrls` has
+      // strictly unique entries so `indexOf` is always unambiguous.
+      const remaining = state.pendingSelfUrls.slice(matchIdx + 1);
+      const nextStateBase: PokedexUrlState = {
+        ...state,
+        syncedUrl: incomingUrl,
+        pendingSelfUrls: remaining,
+        deferredSelfUrl: null,
+      };
+      if (state.deferredSelfUrl !== null) {
+        const flushed = scheduleSelfNavigation(nextStateBase, state.deferredSelfUrl);
+        return {
+          state: {
+            ...nextStateBase,
+            pendingSelfUrls: flushed.pendingSelfUrls,
+            deferredSelfUrl: flushed.deferredSelfUrl,
+          },
+          navigateTo: flushed.navigateTo,
+          timer: "none",
+        };
+      }
       return {
-        state: {
-          ...state,
-          syncedUrl: incomingUrl,
-          pendingSelfUrls: state.pendingSelfUrls.slice(matchIdx + 1),
-        },
+        state: nextStateBase,
         navigateTo: null,
         timer: "none",
       };
@@ -157,6 +210,7 @@ export function reducePokedexUrlState(
         sort: action.sort,
         syncedUrl: incomingUrl,
         pendingSelfUrls: [],
+        deferredSelfUrl: null,
       },
       navigateTo: null,
       timer: "none",
@@ -183,15 +237,16 @@ export function reducePokedexUrlState(
     if (!state.pendingQuery) {
       return { state, navigateTo: null, timer: "none" };
     }
-    const navigateTo = buildPokedexUrl(state.filters, state.sort);
-    const next: PokedexUrlState = {
-      ...state,
-      pendingQuery: false,
-      pendingSelfUrls: enqueueSelfUrl(state, navigateTo),
-    };
+    const targetUrl = buildPokedexUrl(state.filters, state.sort);
+    const scheduled = scheduleSelfNavigation(state, targetUrl);
     return {
-      state: next,
-      navigateTo,
+      state: {
+        ...state,
+        pendingQuery: false,
+        pendingSelfUrls: scheduled.pendingSelfUrls,
+        deferredSelfUrl: scheduled.deferredSelfUrl,
+      },
+      navigateTo: scheduled.navigateTo,
       timer: "none",
     };
   }
@@ -222,18 +277,18 @@ export function reducePokedexUrlState(
       break;
   }
 
-  const navigateTo = buildPokedexUrl(nextFilters, nextSort);
-  const next: PokedexUrlState = {
-    ...state,
-    filters: nextFilters,
-    sort: nextSort,
-    pendingQuery: false,
-    pendingSelfUrls: enqueueSelfUrl(state, navigateTo),
-  };
-
+  const targetUrl = buildPokedexUrl(nextFilters, nextSort);
+  const scheduled = scheduleSelfNavigation(state, targetUrl);
   return {
-    state: next,
-    navigateTo,
+    state: {
+      ...state,
+      filters: nextFilters,
+      sort: nextSort,
+      pendingQuery: false,
+      pendingSelfUrls: scheduled.pendingSelfUrls,
+      deferredSelfUrl: scheduled.deferredSelfUrl,
+    },
+    navigateTo: scheduled.navigateTo,
     timer: "cancel",
   };
 }

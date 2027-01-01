@@ -791,36 +791,78 @@ describe("PokedexFiltered - search debounce safety (#2345)", () => {
     });
   });
 
-  it("reconciles repeated gen 1 -> 2 -> 1 emits when router delivers only final gen=1 so genuine gen=2 navigation applies", () => {
-    const { rerender } = renderWithIntl(<PokedexFiltered enrichedPokemon={SAMPLE} />);
-
+  function setupOpenPanel() {
+    const view = renderWithIntl(<PokedexFiltered enrichedPokemon={SAMPLE} />);
     act(() => {
       screen.getByRole("button", { name: /Filters/i }).click();
     });
     const input = screen.getByLabelText("filter-query") as HTMLInputElement;
+    const clickButtons = (...names: string[]) => {
+      act(() => {
+        for (const name of names) {
+          screen.getByRole("button", { name }).click();
+        }
+      });
+    };
+    const deliverParams = (params: Record<string, string>) => {
+      setSearchParams(params);
+      view.rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+    };
+    const typeAndDebounce = (value: string) => {
+      act(() => {
+        fireEvent.change(input, { target: { value } });
+        vi.advanceTimersByTime(150);
+      });
+    };
+    return { clickButtons, deliverParams, typeAndDebounce };
+  }
 
-    // Rapidly emit gen 1, gen 2, gen 1 before router rerenders.
-    act(() => {
-      screen.getByRole("button", { name: "Gen 1" }).click();
-      screen.getByRole("button", { name: "Gen 2" }).click();
-      screen.getByRole("button", { name: "Gen 1" }).click();
-    });
+  it("serialises repeated gen 1 -> 2 -> 1 writes, settles cleanly, and applies a subsequent genuine Back to gen=2", () => {
+    const { clickButtons, deliverParams, typeAndDebounce } = setupOpenPanel();
+
+    // Rapidly click Gen 1, Gen 2, Gen 1 before router rerenders: the duplicate
+    // gen=1 is serialised rather than enqueuing an ambiguous duplicate write.
+    clickButtons("Gen 1", "Gen 2", "Gen 1");
+    expect(mockReplace).toHaveBeenCalledTimes(2);
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?gen=2", { scroll: false });
+
+    // Router coalesces [1, 2] to gen=2 -> flushes deferred /pokedex?gen=1.
+    deliverParams({ gen: "2" });
+    expect(mockReplace).toHaveBeenCalledTimes(3);
     expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?gen=1", { scroll: false });
 
-    // Router coalesces and delivers only the final gen=1 URL.
-    setSearchParams({ gen: "1" });
-    rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
-
-    // Genuine external navigation to gen=2 MUST apply (not be swallowed by stale queue).
-    setSearchParams({ gen: "2" });
-    rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
-
-    // Typing "bul" and letting debounce fire MUST emit /pokedex?q=bul&gen=2.
-    act(() => {
-      fireEvent.change(input, { target: { value: "bul" } });
-      vi.advanceTimersByTime(150);
-    });
+    // Router delivers flushed gen=1 -> settled cleanly; genuine Back to gen=2 MUST apply.
+    deliverParams({ gen: "1" });
+    deliverParams({ gen: "2" });
+    typeAndDebounce("bul");
     expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=2", { scroll: false });
+  });
+
+  it("preserves type=fire when gen 1 -> 2 -> 1 delivers the first 1 before Fire is toggled and delayed 2 arrives", () => {
+    const { clickButtons, deliverParams, typeAndDebounce } = setupOpenPanel();
+
+    clickButtons("Gen 1", "Gen 2", "Gen 1");
+    deliverParams({ gen: "1" });
+    clickButtons("Toggle Fire");
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?type=fire&gen=1", { scroll: false });
+
+    // Delayed gen=2 echo arrives and must not clobber type=fire.
+    deliverParams({ gen: "2" });
+    typeAndDebounce("bul");
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&type=fire&gen=1", { scroll: false });
+  });
+
+  it("preserves type=fire when gen 1 -> 2 -> 1 -> 2 skips the first 1 and Fire is toggled after the first 2", () => {
+    const { clickButtons, deliverParams, typeAndDebounce } = setupOpenPanel();
+
+    clickButtons("Gen 1", "Gen 2", "Gen 1", "Gen 2");
+    expect(mockReplace).toHaveBeenCalledTimes(2);
+
+    // Router skips gen=1 and delivers gen=2, then user toggles Fire and types "bul".
+    deliverParams({ gen: "2" });
+    clickButtons("Toggle Fire");
+    typeAndDebounce("bul");
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&type=fire&gen=2", { scroll: false });
   });
 });
 

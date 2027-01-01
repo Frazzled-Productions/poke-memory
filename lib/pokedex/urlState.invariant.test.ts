@@ -9,6 +9,8 @@ import {
   reducePokedexUrlState,
   SEARCH_DEBOUNCE_MS,
   type PokedexUrlAction,
+  type PokedexUrlState,
+  type PokedexUrlTransition,
 } from "./urlState";
 import { parseFilters, type MasteryStatus, type PokedexFilters } from "@/lib/pokemon/filter";
 import { parseSort, type PokedexSortOrder } from "./sort";
@@ -29,6 +31,119 @@ function mulberry32(seed: number): () => number {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+function parseUrlParts(url: string): { filters: PokedexFilters; sort: PokedexSortOrder } {
+  const parsed = new URL(`https://example.test${url}`);
+  return {
+    filters: parseFilters(parsed.searchParams),
+    sort: parseSort(parsed.searchParams.get("sort")),
+  };
+}
+
+function assertUniquePendingUrls(state: PokedexUrlState): void {
+  expect(new Set(state.pendingSelfUrls).size).toBe(state.pendingSelfUrls.length);
+}
+
+/**
+ * Simulated Next.js App Router queue paired with `reducePokedexUrlState`.
+ * Every non-null `navigateTo` (from user actions, debounce fires, or deferred
+ * flushes inside `syncExternal`) is appended to `routerQueue`, and deliveries
+ * can select any index in `routerQueue` independently of the tail URL.
+ */
+function createRouterHarness(
+  initialFilters: PokedexFilters = EMPTY_FILTERS,
+  initialSort: PokedexSortOrder = "national",
+) {
+  let state = createPokedexUrlState(initialFilters, initialSort);
+  let routerQueue: string[] = [];
+  let currentUrl = buildPokedexUrl(initialFilters, initialSort);
+
+  const enqueueNav = (url: string | null) => {
+    if (url === null) return;
+    const tail = routerQueue.length > 0 ? routerQueue[routerQueue.length - 1] : currentUrl;
+    if (url !== tail) routerQueue.push(url);
+  };
+
+  return {
+    get state() {
+      return state;
+    },
+    get routerQueue() {
+      return routerQueue;
+    },
+    get currentUrl() {
+      return currentUrl;
+    },
+    dispatch(action: PokedexUrlAction): PokedexUrlTransition {
+      const t = reducePokedexUrlState(state, action);
+      state = t.state;
+      if (action.type === "unmount") {
+        routerQueue = [];
+      } else {
+        enqueueNav(t.navigateTo);
+      }
+      assertUniquePendingUrls(state);
+      return t;
+    },
+    deliverAt(index: number): PokedexUrlTransition {
+      const url = routerQueue[index]!;
+      routerQueue = routerQueue.slice(index + 1);
+      currentUrl = url;
+      const { filters, sort } = parseUrlParts(url);
+      const t = reducePokedexUrlState(state, {
+        type: "syncExternal",
+        filters,
+        sort,
+        urlSort: sort,
+      });
+      state = t.state;
+      enqueueNav(t.navigateTo);
+      assertUniquePendingUrls(state);
+      return t;
+    },
+    deliverExternal(filters: PokedexFilters, sort: PokedexSortOrder): PokedexUrlTransition {
+      const url = buildPokedexUrl(filters, sort);
+      routerQueue = [];
+      currentUrl = url;
+      const t = reducePokedexUrlState(state, {
+        type: "syncExternal",
+        filters,
+        sort,
+        urlSort: sort,
+      });
+      state = t.state;
+      enqueueNav(t.navigateTo);
+      assertUniquePendingUrls(state);
+      return t;
+    },
+    drain(pickIndex: (len: number) => number = () => 0): number {
+      let steps = 0;
+      while (routerQueue.length > 0) {
+        this.deliverAt(pickIndex(routerQueue.length));
+        steps++;
+        expect(steps).toBeLessThan(30);
+      }
+      return steps;
+    },
+  };
+}
+
+function applyExternalAndAssert(
+  h: ReturnType<typeof createRouterHarness>,
+  oracle: { filters: PokedexFilters; sort: PokedexSortOrder },
+  extFilters: PokedexFilters,
+  extSort: PokedexSortOrder,
+): void {
+  const t = h.deliverExternal(extFilters, extSort);
+  expect(t.navigateTo).toBeNull();
+  expect(t.timer).toBe("none");
+  oracle.filters = { ...extFilters, query: oracle.filters.query };
+  oracle.sort = extSort;
+  expect(h.state.filters).toEqual(oracle.filters);
+  expect(h.state.sort).toBe(oracle.sort);
+  expect(h.state.pendingSelfUrls).toEqual([]);
+  expect(h.state.deferredSelfUrl).toBeNull();
 }
 
 describe("buildPokedexUrl", () => {
@@ -131,9 +246,9 @@ describe("reducePokedexUrlState - edge cases", () => {
   it("handles coalesced self-echoes, sticky-sort urlSort mismatches, no-op replaces, and subsequent genuine back-navigation", () => {
     let s = createPokedexUrlState(EMPTY_FILTERS, "national", "national");
 
-    // No-op gen=null emits /pokedex without leaving an un-popped self URL.
+    // No-op gen=null suppresses a redundant router.replace and leaves pendingSelfUrls empty.
     const noop = reducePokedexUrlState(s, { type: "gen", gen: null });
-    expect(noop.navigateTo).toBe("/pokedex");
+    expect(noop.navigateTo).toBeNull();
     expect(noop.state.pendingSelfUrls).toEqual([]);
     s = noop.state;
 
@@ -175,95 +290,141 @@ describe("reducePokedexUrlState - edge cases", () => {
     expect(s.sort).toBe("national");
   });
 
-  it("drains repeated self-URL queue on final coalesced delivery (gen 1 -> 2 -> 1) so genuine gen 2 navigation applies", () => {
-    let s = createPokedexUrlState(EMPTY_FILTERS, "national");
+  it("serialises repeated gen 1 -> 2 -> 1 writes, settles cleanly on coalesced delivery, and applies a subsequent genuine Back to gen=2", () => {
+    const h = createRouterHarness();
 
-    // Emit gen 1, gen 2, gen 1 before router delivers any echo.
-    s = reducePokedexUrlState(s, { type: "gen", gen: 1 }).state;
-    s = reducePokedexUrlState(s, { type: "gen", gen: 2 }).state;
-    s = reducePokedexUrlState(s, { type: "gen", gen: 1 }).state;
-    expect(s.pendingSelfUrls).toEqual(["/pokedex?gen=1", "/pokedex?gen=2", "/pokedex?gen=1"]);
+    // Emit gen 1, gen 2, then repeat gen 1 while [1, 2] is still in flight.
+    expect(h.dispatch({ type: "gen", gen: 1 }).navigateTo).toBe("/pokedex?gen=1");
+    expect(h.dispatch({ type: "gen", gen: 2 }).navigateTo).toBe("/pokedex?gen=2");
+    const repeat1 = h.dispatch({ type: "gen", gen: 1 });
+    expect(repeat1.navigateTo).toBeNull();
+    expect(h.state.pendingSelfUrls).toEqual(["/pokedex?gen=1", "/pokedex?gen=2"]);
+    expect(h.state.deferredSelfUrl).toBe("/pokedex?gen=1");
 
-    // Router coalesces intermediate states and delivers only the final gen=1.
-    s = reducePokedexUrlState(s, {
-      type: "syncExternal",
-      filters: { ...EMPTY_FILTERS, gen: 1 },
-      sort: "national",
-      urlSort: "national",
-    }).state;
-    expect(s.pendingSelfUrls).toEqual([]);
-    expect(s.filters.gen).toBe(1);
+    // Router coalesces [1, 2] to final gen=2 -> drains queue and flushes deferred gen=1.
+    const flushed = h.deliverAt(h.routerQueue.length - 1);
+    expect(flushed.navigateTo).toBe("/pokedex?gen=1");
+    expect(h.state.pendingSelfUrls).toEqual(["/pokedex?gen=1"]);
+    expect(h.state.deferredSelfUrl).toBeNull();
 
-    // Genuine external navigation to gen=2 MUST NOT be swallowed as a stale echo.
-    s = reducePokedexUrlState(s, {
-      type: "syncExternal",
-      filters: { ...EMPTY_FILTERS, gen: 2 },
-      sort: "national",
-      urlSort: "national",
-    }).state;
-    expect(s.filters.gen).toBe(2);
-    expect(s.pendingSelfUrls).toEqual([]);
+    // Router delivers flushed gen=1 -> settled cleanly at gen=1.
+    h.deliverAt(0);
+    expect(h.state.pendingSelfUrls).toEqual([]);
+    expect(h.state.filters.gen).toBe(1);
+    expect(h.currentUrl).toBe("/pokedex?gen=1");
+
+    // Genuine external Back navigation to gen=2 MUST apply (not be swallowed).
+    h.deliverExternal({ ...EMPTY_FILTERS, gen: 2 }, "national");
+    expect(h.state.filters.gen).toBe(2);
+    expect(h.state.pendingSelfUrls).toEqual([]);
 
     // Typing "bul" and firing debounce MUST write /pokedex?q=bul&gen=2.
-    s = reducePokedexUrlState(s, { type: "query", query: "bul" }).state;
-    const fired = reducePokedexUrlState(s, { type: "debounceFire" });
+    h.dispatch({ type: "query", query: "bul" });
+    const fired = h.dispatch({ type: "debounceFire" });
     expect(fired.navigateTo).toBe("/pokedex?q=bul&gen=2");
   });
 
-  it("preserves ordered echoes when a repeated URL appears before a newer final target (gen 1 -> 2 -> 1 -> 3)", () => {
-    let s = createPokedexUrlState(EMPTY_FILTERS, "national");
+  it("preserves type=fire when gen 1 -> 2 -> 1 delivers the first 1 before Fire is toggled and delayed 2 arrives", () => {
+    const h = createRouterHarness();
 
-    s = reducePokedexUrlState(s, { type: "gen", gen: 1 }).state;
-    s = reducePokedexUrlState(s, { type: "gen", gen: 2 }).state;
-    s = reducePokedexUrlState(s, { type: "gen", gen: 1 }).state;
-    s = reducePokedexUrlState(s, { type: "gen", gen: 3 }).state;
-    expect(s.pendingSelfUrls).toEqual([
-      "/pokedex?gen=1",
-      "/pokedex?gen=2",
-      "/pokedex?gen=1",
-      "/pokedex?gen=3",
-    ]);
+    // Emit generations 1, 2, 1 (third write is serialised rather than duplicating gen=1).
+    h.dispatch({ type: "gen", gen: 1 });
+    h.dispatch({ type: "gen", gen: 2 });
+    h.dispatch({ type: "gen", gen: 1 });
+    expect(h.routerQueue).toEqual(["/pokedex?gen=1", "/pokedex?gen=2"]);
 
-    // Deliver all four echoes in order; none may clobber gen=3.
-    s = reducePokedexUrlState(s, {
-      type: "syncExternal",
-      filters: { ...EMPTY_FILTERS, gen: 1 },
-      sort: "national",
-      urlSort: "national",
-    }).state;
-    expect(s.filters.gen).toBe(3);
-    expect(s.pendingSelfUrls).toEqual(["/pokedex?gen=2", "/pokedex?gen=1", "/pokedex?gen=3"]);
+    // Deliver the first 1 (index 0): deferred gen=1 stays held while gen=2 is in flight.
+    const afterFirst1 = h.deliverAt(0);
+    expect(afterFirst1.navigateTo).toBeNull();
+    expect(h.state.pendingSelfUrls).toEqual(["/pokedex?gen=2"]);
+    expect(h.state.deferredSelfUrl).toBe("/pokedex?gen=1");
 
-    s = reducePokedexUrlState(s, {
-      type: "syncExternal",
-      filters: { ...EMPTY_FILTERS, gen: 2 },
-      sort: "national",
-      urlSort: "national",
-    }).state;
-    expect(s.filters.gen).toBe(3);
-    expect(s.pendingSelfUrls).toEqual(["/pokedex?gen=1", "/pokedex?gen=3"]);
+    // Toggle Fire: supersedes deferred gen=1 and emits /pokedex?type=fire&gen=1.
+    const toggledFire = h.dispatch({ type: "toggleType", pokemonType: "fire" });
+    expect(toggledFire.navigateTo).toBe("/pokedex?type=fire&gen=1");
+    expect(h.state.deferredSelfUrl).toBeNull();
 
-    s = reducePokedexUrlState(s, {
-      type: "syncExternal",
-      filters: { ...EMPTY_FILTERS, gen: 1 },
-      sort: "national",
-      urlSort: "national",
-    }).state;
-    expect(s.filters.gen).toBe(3);
-    expect(s.pendingSelfUrls).toEqual(["/pokedex?gen=3"]);
+    // Deliver any remaining pre-Fire echoes from the router queue (gen=2).
+    while (h.routerQueue.length > 1) {
+      h.deliverAt(0);
+    }
 
-    s = reducePokedexUrlState(s, {
-      type: "syncExternal",
-      filters: { ...EMPTY_FILTERS, gen: 3 },
-      sort: "national",
-      urlSort: "national",
-    }).state;
-    expect(s.filters.gen).toBe(3);
-    expect(s.pendingSelfUrls).toEqual([]);
+    // Type "bul" and fire debounce: type=fire MUST survive alongside gen=1.
+    h.dispatch({ type: "query", query: "bul" });
+    const fired = h.dispatch({ type: "debounceFire" });
+    expect(fired.navigateTo).toBe("/pokedex?q=bul&type=fire&gen=1");
+  });
+
+  it("preserves type=fire when gen 1 -> 2 -> 1 -> 2 skips the first 1, delivers the first 2, toggles Fire, and remaining echoes arrive", () => {
+    const h = createRouterHarness();
+
+    // Emit generations 1, 2, 1, 2: the repeat 1 is deferred, then the repeat 2
+    // matches the in-flight tail so no duplicate 1 or 2 enters the router queue.
+    h.dispatch({ type: "gen", gen: 1 });
+    h.dispatch({ type: "gen", gen: 2 });
+    h.dispatch({ type: "gen", gen: 1 });
+    const repeat2 = h.dispatch({ type: "gen", gen: 2 });
+    expect(repeat2.navigateTo).toBeNull();
+    expect(h.routerQueue).toEqual(["/pokedex?gen=1", "/pokedex?gen=2"]);
+    expect(h.state.deferredSelfUrl).toBeNull();
+
+    // Skip the first 1 (index 0) and deliver the first 2 (index 1), then toggle Fire.
+    h.deliverAt(1);
+    expect(h.routerQueue).toEqual([]);
+    const toggledFire = h.dispatch({ type: "toggleType", pokemonType: "fire" });
+    expect(toggledFire.navigateTo).toBe("/pokedex?type=fire&gen=2");
+
+    // Deliver any remaining pre-Fire echoes (none remain because duplicates were serialised).
+    while (h.routerQueue.length > 1) {
+      h.deliverAt(0);
+    }
+
+    // Type "bul" and fire debounce: type=fire MUST survive alongside gen=2.
+    h.dispatch({ type: "query", query: "bul" });
+    const fired = h.dispatch({ type: "debounceFire" });
+    expect(fired.navigateTo).toBe("/pokedex?q=bul&type=fire&gen=2");
+  });
+
+  it("serialises returning to syncedUrl while another write is in flight (gen 1 -> All Gens) so coalescing cannot wedge the queue", () => {
+    const h = createRouterHarness();
+
+    expect(h.dispatch({ type: "gen", gen: 1 }).navigateTo).toBe("/pokedex?gen=1");
+    const reset = h.dispatch({ type: "gen", gen: null });
+    expect(reset.navigateTo).toBeNull();
+    expect(h.state.pendingSelfUrls).toEqual(["/pokedex?gen=1"]);
+    expect(h.state.deferredSelfUrl).toBe("/pokedex");
+
+    // Once gen=1 echoes, deferred /pokedex flushes and settles cleanly.
+    const flushed = h.deliverAt(0);
+    expect(flushed.navigateTo).toBe("/pokedex");
+    h.deliverAt(0);
+    expect(h.currentUrl).toBe("/pokedex");
+    expect(h.state.pendingSelfUrls).toEqual([]);
+    expect(h.state.deferredSelfUrl).toBeNull();
+  });
+
+  it("supersedes a deferred repeat cleanly when a newer unique target arrives (gen 1 -> 2 -> 1 -> 3)", () => {
+    const h = createRouterHarness();
+
+    h.dispatch({ type: "gen", gen: 1 });
+    h.dispatch({ type: "gen", gen: 2 });
+    h.dispatch({ type: "gen", gen: 1 });
+    expect(h.state.deferredSelfUrl).toBe("/pokedex?gen=1");
+
+    const gen3 = h.dispatch({ type: "gen", gen: 3 });
+    expect(gen3.navigateTo).toBe("/pokedex?gen=3");
+    expect(h.state.deferredSelfUrl).toBeNull();
+    expect(h.state.pendingSelfUrls).toEqual(["/pokedex?gen=1", "/pokedex?gen=2", "/pokedex?gen=3"]);
+
+    // Deliver all three echoes in order; none may clobber gen=3.
+    h.drain(() => 0);
+    expect(h.state.filters.gen).toBe(3);
+    expect(h.state.pendingSelfUrls).toEqual([]);
+    expect(h.currentUrl).toBe("/pokedex?gen=3");
   });
 });
 
-describe("reducePokedexUrlState - 300-seed interleaved search/filter/echo/unmount invariants", () => {
+describe("reducePokedexUrlState - seeded interleaved search/filter/echo/unmount invariants", () => {
   const TYPES = ["fire", "water", "grass", "electric"] as const;
   const QUERIES = ["", "b", "bul", "pika", "フシギダネ", "char"] as const;
   const MASTERIES: readonly MasteryStatus[] = ["all", "new", "learning", "mastered"];
@@ -274,25 +435,14 @@ describe("reducePokedexUrlState - 300-seed interleaved search/filter/echo/unmoun
     let unmountAfterPendingCount = 0;
     let filterCancelledDebounceCount = 0;
     let staleEchoIgnoredCount = 0;
+    let deferredFlushCount = 0;
     let genuineExternalAppliedCount = 0;
 
     for (let seed = 1; seed <= 300; seed++) {
       const rng = mulberry32(seed * 7907);
-
-      let state = createPokedexUrlState(EMPTY_FILTERS, "national");
+      const h = createRouterHarness();
       let timerRemainingMs: number | null = null;
       let unmounted = false;
-
-      // Simulated delayed Next.js App Router queue of emitted self-navigation URLs.
-      let routerQueue: string[] = [];
-      let routerCurrentUrl = "/pokedex";
-
-      const recordRouterReplace = (url: string) => {
-        const tail = routerQueue.length > 0 ? routerQueue[routerQueue.length - 1] : routerCurrentUrl;
-        if (url !== tail) {
-          routerQueue.push(url);
-        }
-      };
 
       // Independent reference oracle tracking the exact expected state.
       const oracle = {
@@ -308,8 +458,7 @@ describe("reducePokedexUrlState - 300-seed interleaved search/filter/echo/unmoun
         if (roll < 0.22) {
           // Type in search box.
           const query = QUERIES[Math.floor(rng() * QUERIES.length)];
-          const t = reducePokedexUrlState(state, { type: "query", query });
-          state = t.state;
+          const t = h.dispatch({ type: "query", query });
           expect(t.navigateTo).toBeNull();
           if (!unmounted) {
             expect(t.timer).toBe("schedule");
@@ -358,8 +507,7 @@ describe("reducePokedexUrlState - 300-seed interleaved search/filter/echo/unmoun
             if (!unmounted) oracle.sort = sort;
           }
 
-          const t = reducePokedexUrlState(state, action);
-          state = t.state;
+          const t = h.dispatch(action);
           if (unmounted) {
             expect(t.navigateTo).toBeNull();
             expect(t.timer).toBe("none");
@@ -368,48 +516,30 @@ describe("reducePokedexUrlState - 300-seed interleaved search/filter/echo/unmoun
             expect(t.timer).toBe("cancel");
             timerRemainingMs = null;
             oracle.pending = false;
-            expect(t.navigateTo).toBe(buildPokedexUrl(oracle.filters, oracle.sort));
-            recordRouterReplace(t.navigateTo!);
-            expect(state.pendingSelfUrls).toEqual(routerQueue);
+            if (t.navigateTo !== null) {
+              expect(t.navigateTo).toBe(buildPokedexUrl(oracle.filters, oracle.sort));
+              totalNavigations++;
+            }
+            expect(h.state.pendingSelfUrls).toEqual(h.routerQueue);
+          }
+        } else if (roll < 0.70 && h.routerQueue.length > 0 && !unmounted) {
+          // Deliver a delayed (possibly coalesced) self-navigation echo from routerQueue,
+          // choosing the delivery index completely independently of any tail match.
+          const lastIdx = h.routerQueue.length - 1;
+          const deliverIdx = rng() < 0.75 ? 0 : Math.floor(rng() * h.routerQueue.length);
+          const isStale = deliverIdx < lastIdx || oracle.pending || h.state.deferredSelfUrl !== null;
+
+          const t = h.deliverAt(deliverIdx);
+          expect(t.timer).toBe("none");
+          if (t.navigateTo !== null) {
+            deferredFlushCount++;
             totalNavigations++;
           }
-        } else if (roll < 0.70 && routerQueue.length > 0 && !unmounted) {
-          // Deliver a delayed (possibly coalesced) self-navigation echo from routerQueue.
-          const lastIdx = routerQueue.length - 1;
-          const tailUrl = routerQueue[lastIdx]!;
-          let deliverIdx = rng() < 0.75 ? 0 : Math.floor(rng() * routerQueue.length);
-          // Delivering an earlier duplicate of the final URL is indistinguishable
-          // from a coalesced delivery of that final URL; deliver the final index
-          // in that case, and for intermediate non-tail duplicates deliver their
-          // earliest occurrence to match FIFO ordered echo semantics.
-          if (routerQueue[deliverIdx] === tailUrl) {
-            deliverIdx = lastIdx;
-          } else {
-            deliverIdx = routerQueue.indexOf(routerQueue[deliverIdx]!);
-          }
-          const echoedUrl = routerQueue[deliverIdx]!;
-          const isStale = deliverIdx < lastIdx || oracle.pending;
-          routerQueue = routerQueue.slice(deliverIdx + 1);
-          routerCurrentUrl = echoedUrl;
-
-          const parsedUrl = new URL(`https://example.test${echoedUrl}`);
-          const echoedFilters = parseFilters(parsedUrl.searchParams);
-          const echoedSort = parseSort(parsedUrl.searchParams.get("sort"));
-
-          const t = reducePokedexUrlState(state, {
-            type: "syncExternal",
-            filters: echoedFilters,
-            sort: echoedSort,
-            urlSort: echoedSort,
-          });
-          state = t.state;
-          expect(t.navigateTo).toBeNull();
-          expect(t.timer).toBe("none");
           // Stale or in-flight self-echo MUST NEVER clobber newer oracle state,
           // and queue consumption MUST match the exact remaining router queue.
-          expect(state.filters).toEqual(oracle.filters);
-          expect(state.sort).toBe(oracle.sort);
-          expect(state.pendingSelfUrls).toEqual(routerQueue);
+          expect(h.state.filters).toEqual(oracle.filters);
+          expect(h.state.sort).toBe(oracle.sort);
+          expect(h.state.pendingSelfUrls).toEqual(h.routerQueue);
           if (isStale) staleEchoIgnoredCount++;
         } else if (roll < 0.80) {
           // Genuine external URL change (guaranteed distinct from any in-flight self-navigation).
@@ -428,25 +558,10 @@ describe("reducePokedexUrlState - 300-seed interleaved search/filter/echo/unmoun
             extSort = SORTS[Math.floor(rng() * SORTS.length)];
             extUrl = buildPokedexUrl(extFilters, extSort);
             attempts += 1;
-          } while (routerQueue.includes(extUrl) && attempts < 10);
+          } while (h.routerQueue.includes(extUrl) && attempts < 10);
 
-          if (!routerQueue.includes(extUrl)) {
-            const t = reducePokedexUrlState(state, {
-              type: "syncExternal",
-              filters: extFilters,
-              sort: extSort,
-              urlSort: extSort,
-            });
-            state = t.state;
-            expect(t.navigateTo).toBeNull();
-            expect(t.timer).toBe("none");
-            routerQueue = [];
-            routerCurrentUrl = extUrl;
-            oracle.filters = { ...extFilters, query: oracle.filters.query };
-            oracle.sort = extSort;
-            expect(state.filters).toEqual(oracle.filters);
-            expect(state.sort).toBe(oracle.sort);
-            expect(state.pendingSelfUrls).toEqual([]);
+          if (!h.routerQueue.includes(extUrl)) {
+            applyExternalAndAssert(h, oracle, extFilters, extSort);
             genuineExternalAppliedCount++;
           }
         } else if (roll < 0.93) {
@@ -456,45 +571,57 @@ describe("reducePokedexUrlState - 300-seed interleaved search/filter/echo/unmoun
             timerRemainingMs -= dt;
             if (timerRemainingMs <= 0) {
               timerRemainingMs = null;
-              const t = reducePokedexUrlState(state, { type: "debounceFire" });
-              state = t.state;
+              const t = h.dispatch({ type: "debounceFire" });
               if (unmounted) {
                 expect(t.navigateTo).toBeNull();
               } else {
                 expect(oracle.pending).toBe(true);
                 oracle.pending = false;
-                expect(t.navigateTo).toBe(buildPokedexUrl(oracle.filters, oracle.sort));
-                recordRouterReplace(t.navigateTo!);
-                expect(state.pendingSelfUrls).toEqual(routerQueue);
-                // Round-trip URL check: parsed URL must match oracle state byte-for-byte.
-                const url = new URL(`https://example.test${t.navigateTo!}`);
-                expect(parseFilters(url.searchParams)).toEqual(oracle.filters);
-                expect(parseSort(url.searchParams.get("sort"))).toBe(oracle.sort);
-                totalNavigations++;
+                if (t.navigateTo !== null) {
+                  expect(t.navigateTo).toBe(buildPokedexUrl(oracle.filters, oracle.sort));
+                  const parsed = parseUrlParts(t.navigateTo);
+                  expect(parsed.filters).toEqual(oracle.filters);
+                  expect(parsed.sort).toBe(oracle.sort);
+                  totalNavigations++;
+                }
+                expect(h.state.pendingSelfUrls).toEqual(h.routerQueue);
               }
             }
           }
         } else if (!unmounted) {
           // Unmount (user tapped a tile or navigated away).
           if (timerRemainingMs !== null) unmountAfterPendingCount++;
-          const t = reducePokedexUrlState(state, { type: "unmount" });
-          state = t.state;
+          const t = h.dispatch({ type: "unmount" });
           expect(t.timer).toBe("cancel");
           expect(t.navigateTo).toBeNull();
           timerRemainingMs = null;
           unmounted = true;
           oracle.pending = false;
-          routerQueue = [];
-          expect(state.pendingSelfUrls).toEqual([]);
+          expect(h.state.pendingSelfUrls).toEqual([]);
+          expect(h.state.deferredSelfUrl).toBeNull();
         }
       }
 
-      // Final settlement check: if still mounted with a pending query, firing
-      // the debounce must emit the exact latest oracle URL.
-      if (!unmounted && timerRemainingMs !== null) {
-        const t = reducePokedexUrlState(state, { type: "debounceFire" });
-        expect(t.navigateTo).toBe(buildPokedexUrl(oracle.filters, oracle.sort));
-        totalNavigations++;
+      // Final settlement check: once any pending debounce fires and the router
+      // drains all queued replaces (including any deferred flush), the browser
+      // URL MUST converge to the exact latest oracle state.
+      if (!unmounted) {
+        if (timerRemainingMs !== null) {
+          const t = h.dispatch({ type: "debounceFire" });
+          if (t.navigateTo !== null) totalNavigations++;
+        }
+        h.drain((len) => Math.floor(rng() * len));
+        expect(h.state.pendingSelfUrls).toEqual([]);
+        expect(h.state.deferredSelfUrl).toBeNull();
+        // When the last change was a genuine external URL while local query differed
+        // and no subsequent action wrote the URL, `currentUrl` holds the external URL
+        // with the external query; otherwise it matches oracle filters + sort.
+        const settled = parseUrlParts(h.currentUrl);
+        expect(settled.filters.types).toEqual(oracle.filters.types);
+        expect(settled.filters.gen).toEqual(oracle.filters.gen);
+        expect(settled.filters.hasAlternateForms).toBe(oracle.filters.hasAlternateForms);
+        expect(settled.filters.masteryStatus).toBe(oracle.filters.masteryStatus);
+        expect(settled.sort).toBe(oracle.sort);
       }
     }
 
@@ -502,133 +629,109 @@ describe("reducePokedexUrlState - 300-seed interleaved search/filter/echo/unmoun
     expect(filterCancelledDebounceCount).toBeGreaterThan(50);
     expect(unmountAfterPendingCount).toBeGreaterThan(20);
     expect(staleEchoIgnoredCount).toBeGreaterThan(100);
+    expect(deferredFlushCount).toBeGreaterThan(0);
     expect(genuineExternalAppliedCount).toBeGreaterThan(100);
   });
 
-  it("handles high-density repeated-URL collisions and queue consumption across 200 seeded sequences", () => {
+  it("handles high-density repeated-URL collisions with independent delivery indices across 200 seeded sequences", () => {
     const SMALL_GENS = [null, 1, 2, 3] as const;
-    let coalescedTailCollisionCount = 0;
-    let orderedDuplicateEchoCount = 0;
-    let externalToSupersededUrlCount = 0;
+    let deferredRepeatCount = 0;
+    let deferredFlushCount = 0;
+    let fireToggleDuringQueueCount = 0;
+    let externalAfterSettleCount = 0;
 
     for (let seed = 1; seed <= 200; seed++) {
       const rng = mulberry32(seed * 104729);
-      let state = createPokedexUrlState(EMPTY_FILTERS, "national");
-      let routerQueue: string[] = [];
-      let routerCurrentUrl = "/pokedex";
-      let supersededUrls: string[] = [];
+      const h = createRouterHarness();
+      const recentUrls: string[] = [];
 
       const oracle = {
         filters: { ...EMPTY_FILTERS, types: [] as string[] },
         sort: "national" as PokedexSortOrder,
       };
 
-      const recordReplace = (url: string) => {
-        const tail = routerQueue.length > 0 ? routerQueue[routerQueue.length - 1] : routerCurrentUrl;
-        if (url !== tail) {
-          routerQueue.push(url);
-        }
-      };
-
-      for (let step = 0; step < 30; step++) {
+      for (let step = 0; step < 36; step++) {
         const roll = rng();
 
-        if (roll < 0.50) {
-          // Rapidly toggle between a compact set of gens so repeated URLs
-          // like [gen=1, gen=2, gen=1] and [gen=1, gen=2, gen=1, gen=3] collide often.
+        if (roll < 0.42) {
+          // Rapidly toggle between a compact set of gens so repeated URLs such as
+          // 1 -> 2 -> 1 and 1 -> 2 -> 1 -> 2 collide constantly.
           const gen = SMALL_GENS[Math.floor(rng() * SMALL_GENS.length)];
           oracle.filters = { ...oracle.filters, gen };
-          const t = reducePokedexUrlState(state, { type: "gen", gen });
-          state = t.state;
-          expect(t.navigateTo).toBe(buildPokedexUrl(oracle.filters, oracle.sort));
-          recordReplace(t.navigateTo!);
-          expect(state.pendingSelfUrls).toEqual(routerQueue);
-        } else if (roll < 0.80 && routerQueue.length > 0) {
-          const lastIdx = routerQueue.length - 1;
-          const tailUrl = routerQueue[lastIdx]!;
-          const hasTailDuplicate = routerQueue.indexOf(tailUrl) < lastIdx;
-          const hasEarlierDuplicate = routerQueue.some(
-            (url, idx) => idx < lastIdx && url !== tailUrl && routerQueue.indexOf(url, idx + 1) !== -1,
-          );
-
-          let deliverIdx: number;
-          if (hasTailDuplicate && rng() < 0.8) {
-            // Coalesce straight to the repeated final URL (e.g. [1, 2, 1] -> final 1).
-            deliverIdx = lastIdx;
-            coalescedTailCollisionCount++;
-            supersededUrls = routerQueue.slice(0, lastIdx).filter((u) => u !== tailUrl);
-          } else if (hasEarlierDuplicate && routerQueue[0] !== tailUrl) {
-            // Ordered head echo while an earlier URL repeats before a distinct tail (e.g. [1, 2, 1, 3]).
-            deliverIdx = 0;
-            orderedDuplicateEchoCount++;
-          } else {
-            deliverIdx = rng() < 0.5 ? 0 : lastIdx;
-            if (routerQueue[deliverIdx] === tailUrl) deliverIdx = lastIdx;
-            else deliverIdx = routerQueue.indexOf(routerQueue[deliverIdx]!);
+          const t = h.dispatch({ type: "gen", gen });
+          if (t.navigateTo === null && h.state.deferredSelfUrl !== null) {
+            deferredRepeatCount++;
+          } else if (t.navigateTo !== null) {
+            recentUrls.push(t.navigateTo);
           }
-
-          const echoedUrl = routerQueue[deliverIdx]!;
-          routerQueue = routerQueue.slice(deliverIdx + 1);
-          routerCurrentUrl = echoedUrl;
-
-          const parsed = new URL(`https://example.test${echoedUrl}`);
-          const t = reducePokedexUrlState(state, {
-            type: "syncExternal",
-            filters: parseFilters(parsed.searchParams),
-            sort: parseSort(parsed.searchParams.get("sort")),
-            urlSort: parseSort(parsed.searchParams.get("sort")),
-          });
-          state = t.state;
-          expect(state.filters).toEqual(oracle.filters);
-          expect(state.sort).toBe(oracle.sort);
-          expect(state.pendingSelfUrls).toEqual(routerQueue);
-        } else if (routerQueue.length === 0) {
-          // Genuine external navigation, preferentially targeting a previously
-          // superseded URL (e.g. gen=2 right after [1, 2, 1] settled on 1).
+          expect(h.state.pendingSelfUrls).toEqual(h.routerQueue);
+        } else if (roll < 0.56) {
+          // Interleave toggling Fire mid-queue (covering both Karasu sequences).
+          const hasFire = oracle.filters.types.includes("fire");
+          oracle.filters = {
+            ...oracle.filters,
+            types: hasFire ? [] : ["fire"],
+          };
+          if (h.routerQueue.length > 0 || h.state.deferredSelfUrl !== null) {
+            fireToggleDuringQueueCount++;
+          }
+          const t = h.dispatch({ type: "toggleType", pokemonType: "fire" });
+          if (t.navigateTo === null && h.state.deferredSelfUrl !== null) {
+            deferredRepeatCount++;
+          }
+          expect(h.state.pendingSelfUrls).toEqual(h.routerQueue);
+        } else if (roll < 0.84 && h.routerQueue.length > 0) {
+          // Choose delivery index strictly independently of the tail match.
+          const deliverIdx = Math.floor(rng() * h.routerQueue.length);
+          const t = h.deliverAt(deliverIdx);
+          if (t.navigateTo !== null) {
+            deferredFlushCount++;
+          }
+          expect(h.state.filters).toEqual(oracle.filters);
+          expect(h.state.sort).toBe(oracle.sort);
+          expect(h.state.pendingSelfUrls).toEqual(h.routerQueue);
+        } else if (h.routerQueue.length === 0) {
+          // Settled Back / external navigation, preferentially revisiting a
+          // previously superseded URL (e.g. gen=2 after 1 -> 2 -> 1 settled on 1).
           const targetUrl =
-            supersededUrls.length > 0
-              ? supersededUrls.shift()!
+            recentUrls.length > 0
+              ? recentUrls.shift()!
               : buildPokedexUrl(
                   { ...EMPTY_FILTERS, gen: SMALL_GENS[Math.floor(rng() * SMALL_GENS.length)] },
                   "national",
                 );
-          if (targetUrl === routerCurrentUrl) continue;
+          if (targetUrl === h.currentUrl) continue;
 
-          const parsed = new URL(`https://example.test${targetUrl}`);
-          const extFilters = parseFilters(parsed.searchParams);
-          const extSort = parseSort(parsed.searchParams.get("sort"));
+          const { filters: extFilters, sort: extSort } = parseUrlParts(targetUrl);
+          applyExternalAndAssert(h, oracle, extFilters, extSort);
+          externalAfterSettleCount++;
 
-          const t = reducePokedexUrlState(state, {
-            type: "syncExternal",
-            filters: extFilters,
-            sort: extSort,
-            urlSort: extSort,
-          });
-          state = t.state;
-          routerCurrentUrl = targetUrl;
-          oracle.filters = { ...extFilters, query: oracle.filters.query };
-          oracle.sort = extSort;
-          expect(state.filters).toEqual(oracle.filters);
-          expect(state.sort).toBe(oracle.sort);
-          expect(state.pendingSelfUrls).toEqual([]);
-          externalToSupersededUrlCount++;
-
-          // Follow with typing "bul" and firing debounce to prove the external
-          // gen survives into the next emitted URL.
-          const q = reducePokedexUrlState(state, { type: "query", query: "bul" });
-          state = q.state;
+          // Follow with typing "bul" and firing debounce to prove the settled
+          // external navigation survives into the next emitted URL.
+          h.dispatch({ type: "query", query: "bul" });
           oracle.filters = { ...oracle.filters, query: "bul" };
-          const fired = reducePokedexUrlState(state, { type: "debounceFire" });
-          state = fired.state;
-          expect(fired.navigateTo).toBe(buildPokedexUrl(oracle.filters, oracle.sort));
-          recordReplace(fired.navigateTo!);
-          expect(state.pendingSelfUrls).toEqual(routerQueue);
+          const fired = h.dispatch({ type: "debounceFire" });
+          if (fired.navigateTo !== null) {
+            expect(fired.navigateTo).toBe(buildPokedexUrl(oracle.filters, oracle.sort));
+          }
+          expect(h.state.pendingSelfUrls).toEqual(h.routerQueue);
         }
       }
+
+      // Drain remaining router queue with independent random delivery indices
+      // and verify final convergence to oracle filters + sort.
+      h.drain((len) => Math.floor(rng() * len));
+      expect(h.state.pendingSelfUrls).toEqual([]);
+      expect(h.state.deferredSelfUrl).toBeNull();
+      const settled = parseUrlParts(h.currentUrl);
+      expect(settled.filters.types).toEqual(oracle.filters.types);
+      expect(settled.filters.gen).toEqual(oracle.filters.gen);
+      expect(settled.sort).toBe(oracle.sort);
     }
 
-    expect(coalescedTailCollisionCount).toBeGreaterThan(100);
-    expect(orderedDuplicateEchoCount).toBeGreaterThan(50);
-    expect(externalToSupersededUrlCount).toBeGreaterThan(100);
+    expect(deferredRepeatCount).toBeGreaterThan(200);
+    expect(deferredFlushCount).toBeGreaterThan(100);
+    expect(fireToggleDuringQueueCount).toBeGreaterThan(100);
+    expect(externalAfterSettleCount).toBeGreaterThan(100);
   });
 });

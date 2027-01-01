@@ -3,10 +3,10 @@
 ### Requirement: Search filters at once and writes the URL after 150 ms (baseline)
 
 The search box SHALL filter from local state and update the URL after a 150 ms debounce using the
-latest filters and sort. The local query is seeded once and never follows external URL changes (#2291).
+latest filters and sort, keeping the local query independent of external URL changes (#2291).
 Filter or sort changes within 150 ms SHALL cancel the debounce and commit both in one `router.replace`.
-Delayed self-navigation URL echoes SHALL NOT overwrite newer filter or sort state, while genuine
-external URL changes SHALL apply. Unmounting SHALL cancel pending debounces.
+Delayed self-navigation echoes SHALL NOT overwrite newer filter or sort state, ambiguous repeat
+writes SHALL be serialised, genuine external updates SHALL apply, and unmounting SHALL cancel debounces.
 
 #### Scenario: Clear filters after an empty search
 
@@ -33,15 +33,15 @@ external URL changes SHALL apply. Unmounting SHALL cancel pending debounces.
 - **WHEN** a browser back/forward navigation or external link updates `searchParams` to a URL that is not an in-flight self-navigation echo
 - **THEN** the new external filters and sort apply while preserving the typed local query
 
-#### Scenario: Repeated emitted URLs settle on coalesced final delivery
+#### Scenario: Repeated writes are serialised and settle before genuine Back navigation
 
-- **WHEN** the player emits `gen=1`, `gen=2`, `gen=1` and the router coalesces and delivers only the final `gen=1`, followed by a genuine external navigation to `gen=2` and typing `bul`
-- **THEN** the final `gen=1` clears the entire pending self-navigation queue, the genuine `gen=2` navigation applies, and the debounced URL writes `/pokedex?q=bul&gen=2`
+- **WHEN** the player selects `gen=1`, `gen=2`, `gen=1` before echoes arrive, the router settles the serialised writes, and a genuine Back navigation to `gen=2` arrives followed by typing `bul`
+- **THEN** the repeat `gen=1` write is deferred until the conflicting in-flight entry drains, flushes cleanly to settle at `gen=1`, the genuine `gen=2` Back navigation applies, and the debounced URL writes `/pokedex?q=bul&gen=2`
 
-#### Scenario: Ordered echoes with a repeated earlier URL before a newer target
+#### Scenario: Repeated writes do not drain the queue prematurely before a type toggle
 
-- **WHEN** the player emits `gen=1`, `gen=2`, `gen=1`, `gen=3` and the router delivers all four echoes in order
-- **THEN** each echo consumes only its earliest matching pending entry and none overwrites `gen=3`
+- **WHEN** the player selects `gen=1`, `gen=2`, `gen=1` and the router delivers the first `gen=1` before the player toggles Fire and delayed `gen=2` arrives (or selects `gen=1`, `gen=2`, `gen=1`, `gen=2`, skips the first `gen=1`, delivers `gen=2`, and toggles Fire), followed by typing `bul`
+- **THEN** no duplicate URL enters the in-flight queue, delayed echoes never overwrite `type=fire`, and the debounced URL preserves `type=fire` alongside `q=bul` and the active generation
 
 #### Scenario: Page left inside the debounce
 
@@ -50,5 +50,5 @@ external URL changes SHALL apply. Unmounting SHALL cancel pending debounces.
 
 #### Scenario: Seeded interleaved search, filter, and unmount sequences
 
-- **WHEN** 300 deterministic seeded sequences interleave search typing, filter/sort actions, delayed/coalesced self-navigation echoes, genuine external URL updates, clock advances, and unmounts in `reducePokedexUrlState`
-- **THEN** stale self-echoes never clobber newer filter or sort state, genuine external changes apply cleanly, every emitted URL matches the latest oracle state, and zero navigations occur after unmount
+- **WHEN** deterministic seeded sequences interleave search typing, filter/sort actions, delayed/coalesced self-navigation echoes with independent delivery indices, genuine external URL updates, clock advances, and unmounts in `reducePokedexUrlState`
+- **THEN** `pendingSelfUrls` stays strictly unique, stale self-echoes never clobber newer filter or sort state, genuine external changes apply cleanly, deferred writes flush on drain, and zero navigations occur after unmount
