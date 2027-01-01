@@ -256,6 +256,68 @@ describe("exportProgress - failed read safety (#2474, real fake-indexeddb)", () 
     expect(parsed.cards[0].state.reps).toBe(3);
   });
 
+  it("exports reviewed localStorage cards after reload when IndexedDB is enabled and holds an empty [] session (#2474)", async () => {
+    // Reproduces post-reload state: IDB holds [] while localStorage holds a reviewed card.
+    const db = await openAppDb();
+    await db.put(STORE_KV, JSON.stringify({ cards: [], limits: DEFAULT_LIMITS }), KEY_REVIEW_SESSION);
+    lsStore.set(
+      KEY_REVIEW_SESSION,
+      JSON.stringify({ cards: [makeReviewedCard(1, 3, "2026-05-10")], limits: DEFAULT_LIMITS }),
+    );
+    await __resetForTests();
+    expect(isIdbAvailable(KEY_REVIEW_SESSION)).toBe(true);
+
+    const result = await exportProgress();
+    expect(result).toEqual({ ok: true });
+    expect(anchorClick).toHaveBeenCalledOnce();
+    const parsed = JSON.parse(await capturedBlob!.text()) as BackupFile;
+    expect(parsed.cards).toHaveLength(1);
+    expect(parsed.cards[0].id).toBe(1);
+    expect(parsed.cards[0].state.reps).toBe(3);
+  });
+
+  it("exports newer localStorage cards and fails closed on split-brain even when IndexedDB is enabled after reload (#2474)", async () => {
+    // 1. Newer localStorage covering older IDB while IDB is enabled.
+    const db = await openAppDb();
+    await db.put(
+      STORE_KV,
+      JSON.stringify({ cards: [makeReviewedCard(1, 2, "2026-05-09")], limits: DEFAULT_LIMITS }),
+      KEY_REVIEW_SESSION,
+    );
+    lsStore.set(
+      KEY_REVIEW_SESSION,
+      JSON.stringify({ cards: [makeReviewedCard(1, 4, "2026-05-10")], limits: DEFAULT_LIMITS }),
+    );
+    await __resetForTests();
+    expect(isIdbAvailable(KEY_REVIEW_SESSION)).toBe(true);
+
+    const covered = await exportProgress();
+    expect(covered).toEqual({ ok: true });
+    const parsed = JSON.parse(await capturedBlob!.text()) as BackupFile;
+    expect(parsed.cards[0].state.reps).toBe(4);
+
+    // 2. Diverged split-brain while IDB is enabled fails closed without downloading.
+    capturedBlob = undefined;
+    anchorClick.mockClear();
+    const db2 = await openAppDb();
+    await db2.put(
+      STORE_KV,
+      JSON.stringify({ cards: [makeReviewedCard(1, 5), makeReviewedCard(4, 0)], limits: DEFAULT_LIMITS }),
+      KEY_REVIEW_SESSION,
+    );
+    lsStore.set(
+      KEY_REVIEW_SESSION,
+      JSON.stringify({ cards: [makeReviewedCard(1, 0), makeReviewedCard(4, 2)], limits: DEFAULT_LIMITS }),
+    );
+    await __resetForTests();
+    expect(isIdbAvailable(KEY_REVIEW_SESSION)).toBe(true);
+
+    const diverged = await exportProgress();
+    expect(diverged).toEqual({ ok: false, reason: "read-failed" });
+    expect(anchorClick).not.toHaveBeenCalled();
+    expect(capturedBlob).toBeUndefined();
+  });
+
   it("downloads nothing when IndexedDB holds a corrupt unparseable record", async () => {
     const db = await openAppDb();
     await db.put(STORE_KV, "{not-json", KEY_REVIEW_SESSION);
@@ -310,6 +372,55 @@ describe("exportProgress - failed read safety (#2474, real fake-indexeddb)", () 
     const result = await exportProgress();
     expect(result).toEqual({ ok: false, reason: "read-failed" });
     expect(anchorClick).not.toHaveBeenCalled();
+  });
+
+  it("preserves IDB availability and subsequent save routing when two async VersionError open rejections occur (#2474)", async () => {
+    // Pre-create the database at version 3 (> DB_VERSION=2) so fake-indexeddb
+    // asynchronously rejects both openDB(DB_NAME, 2) attempts with VersionError.
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open("poke-memory", 3);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(STORE_KV)) {
+          req.result.createObjectStore(STORE_KV);
+        }
+      };
+      req.onsuccess = () => {
+        req.result.close();
+        resolve();
+      };
+      req.onerror = () => reject(req.error);
+    });
+    await __resetForTests();
+    expect(isIdbAvailable(KEY_REVIEW_SESSION)).toBe(true);
+
+    const result = await exportProgress();
+    expect(result).toEqual({ ok: false, reason: "read-failed" });
+    expect(createObjectUrlSpy).not.toHaveBeenCalled();
+    expect(anchorClick).not.toHaveBeenCalled();
+    expect(capturedBlob).toBeUndefined();
+    // Crucial: async open rejections during export MUST NOT flip IDB off!
+    expect(isIdbAvailable(KEY_REVIEW_SESSION)).toBe(true);
+
+    // Once the conflicting v3 DB is gone, subsequent saveSession MUST still
+    // route to IndexedDB rather than falling back to localStorage.
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.deleteDatabase("poke-memory");
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+      req.onblocked = () => resolve();
+    });
+
+    const saveRes = await saveSession({
+      cards: [makeReviewedCard(25, 4)],
+      limits: DEFAULT_LIMITS,
+    });
+    expect(saveRes).toEqual({ ok: true });
+    expect(lsStore.get(KEY_REVIEW_SESSION)).toBeUndefined();
+
+    const db = await openAppDb();
+    const rawInIdb = await db.get(STORE_KV, KEY_REVIEW_SESSION);
+    expect(typeof rawInIdb).toBe("string");
+    expect(JSON.parse(rawInIdb as string).cards[0].id).toBe(25);
   });
 
   it("exports from localStorage on a browser without IndexedDB", async () => {
@@ -411,7 +522,7 @@ function oracleCovers(a: SavedSession | null, b: SavedSession | null): boolean {
   return true;
 }
 
-describe("resolveSessionForExport - deterministic seeded invariants (250 seeds)", () => {
+describe("resolveSessionForExport - deterministic seeded invariants (400 seeds)", () => {
   const DATES = ["2026-05-08", "2026-05-09", "2026-05-10", "2026-05-11"] as const;
 
   function randomSession(rng: () => number): SavedSession {
@@ -427,8 +538,8 @@ describe("resolveSessionForExport - deterministic seeded invariants (250 seeds)"
     return { cards, limits: DEFAULT_LIMITS };
   }
 
-  it("matches the independent oracle and never silently drops reviewed cards across 250 seeds", () => {
-    const SEEDS = 250;
+  it("matches the independent oracle and never silently drops reviewed cards across 400 seeds", () => {
+    const SEEDS = 400;
     let okCount = 0;
     let failCount = 0;
 
@@ -437,7 +548,6 @@ describe("resolveSessionForExport - deterministic seeded invariants (250 seeds)"
 
       const idbMode = Math.floor(rng() * 6); // 0=ok(null), 1=ok(valid), 2=ok(corrupt json), 3=failed, 4=unavailable, 5=corrupt non-string
       const hasIndexedDB = rng() < 0.7;
-      const idbWasAvailable = rng() < 0.5;
       const lsMode = Math.floor(rng() * 4); // 0=null, 1=valid, 2=corrupt, 3=throws
 
       const idbSession = idbMode === 1 ? randomSession(rng) : null;
@@ -464,7 +574,7 @@ describe("resolveSessionForExport - deterministic seeded invariants (250 seeds)"
               ? { ok: true, raw: "{bad-ls" }
               : { ok: false };
 
-      const result = resolveSessionForExport({ idb, hasIndexedDB, idbWasAvailable, ls });
+      const result = resolveSessionForExport({ idb, hasIndexedDB, ls });
 
       if (result.ok) {
         okCount++;
@@ -478,12 +588,13 @@ describe("resolveSessionForExport - deterministic seeded invariants (250 seeds)"
         if (idbSession !== null) {
           expect(oracleCovers(result.session, idbSession)).toBe(true);
         }
-        // Invariant 4: when LS was consulted (unavailable without IDB, IDB empty, or IDB previously off),
+        // Invariant 4: whenever LS is consulted (unavailable without IDB, or any
+        // successful IDB read - whether IDB was enabled or previously disabled),
         // LS must not have failed/corrupted and no reviewed LS card may be dropped.
         const lsConsulted =
           (idbMode === 4 && !hasIndexedDB) ||
           idbMode === 0 ||
-          (idbMode === 1 && !idbWasAvailable);
+          idbMode === 1;
         if (lsConsulted) {
           expect(lsMode).toBeLessThan(2);
           if (lsSession !== null) {
@@ -507,7 +618,6 @@ describe("resolveSessionForExport - deterministic seeded invariants (250 seeds)"
           expect(result.reason).toBe("corrupt");
         } else {
           expect(result.reason).toBe("diverged");
-          expect(idbWasAvailable).toBe(false);
           expect(oracleCovers(lsSession, idbSession)).toBe(false);
           expect(oracleCovers(idbSession, lsSession)).toBe(false);
         }

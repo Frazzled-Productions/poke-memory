@@ -645,6 +645,21 @@ describe("idbTryGet and idbTryDelete", () => {
     open.mockImplementationOnce(fail);
     expect((await idbTryGet("k")).status).toBe("ok");
   });
+
+  it("preserves isIdbAvailable() when two asynchronous VersionError open rejections occur (#2474)", async () => {
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open("poke-memory", 3);
+      req.onsuccess = () => {
+        req.result.close();
+        resolve();
+      };
+      req.onerror = () => reject(req.error);
+    });
+    const { idbTryGet, isIdbAvailable } = await import("./db");
+    expect(isIdbAvailable()).toBe(true);
+    expect(await idbTryGet("k")).toEqual({ status: "unavailable" });
+    expect(isIdbAvailable()).toBe(true);
+  });
 });
 
 describe("a failure on one key", () => {

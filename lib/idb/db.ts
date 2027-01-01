@@ -204,8 +204,9 @@ export async function idbTryGet(key: string): Promise<IdbTryGetResult> {
     db = await open().catch(open);
   } catch {
     return { status: "unavailable" };
+  } finally {
+    idbAvailable = wasAvailable;
   }
-  idbAvailable = wasAvailable;
   const read = async () => idbReadKey(db, key, true);
   try {
     const entry = await read().catch(read);
