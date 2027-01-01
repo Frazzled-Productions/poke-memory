@@ -1,11 +1,6 @@
 import type { SeedPokemon, FlavorTextEntry } from "@/lib/pokemon/seed";
 import { formatVersions } from "@/lib/pokemon/versionNames";
-
-// Lazy-loaded flavor text map: populated on first call to `loadFlavorTexts()`.
-// `generated-flavor.json` is only fetched after the initial render so it never
-// blocks the critical JS evaluation path.
-let _flavorCache: Map<number, FlavorTextEntry[]> | null = null;
-let _flavorLoadPromise: Promise<Map<number, FlavorTextEntry[]>> | null = null;
+import { createAsyncCache } from "@/lib/pokemon/asyncCache";
 
 /**
  * Shape stored in `generated-flavor.json` (post-#1559).
@@ -28,37 +23,35 @@ function normaliseFlavorEntry(raw: FlavorTextEntry | string): FlavorTextEntry {
   return raw;
 }
 
+// Lazy-loaded flavor text map: populated on first successful `loadFlavorTexts()`.
+// `generated-flavor.json` is only fetched after the initial render so it never
+// blocks the critical JS evaluation path. Failed fetches fall back to an empty
+// Map without caching so a subsequent call retries cleanly (#2350).
+const flavorCache = createAsyncCache<Map<number, FlavorTextEntry[]>>(
+  async () => {
+    const res = await fetch("/pokemon-data/generated-flavor.json");
+    if (!res.ok) throw new Error(`Flavor fetch failed: ${res.status}`);
+    const entries = (await res.json()) as FlavorJsonEntry[];
+    return new Map<number, FlavorTextEntry[]>(
+      entries.map((e) => [e.id, e.flavorTexts.map(normaliseFlavorEntry)]),
+    );
+  },
+  { onError: () => new Map() },
+);
+
 /** Fetch and cache the flavor text lookup. Safe to call multiple times. */
-export async function loadFlavorTexts(): Promise<Map<number, FlavorTextEntry[]>> {
-  if (_flavorCache !== null) return _flavorCache;
-  if (_flavorLoadPromise !== null) return _flavorLoadPromise;
-  _flavorLoadPromise = (async () => {
-    try {
-      const res = await fetch("/pokemon-data/generated-flavor.json");
-      if (!res.ok) throw new Error(`Flavor fetch failed: ${res.status}`);
-      const entries = (await res.json()) as FlavorJsonEntry[];
-      const map = new Map<number, FlavorTextEntry[]>(
-        entries.map((e) => [e.id, e.flavorTexts.map(normaliseFlavorEntry)]),
-      );
-      _flavorCache = map;
-      return map;
-    } catch {
-      // Non-fatal - facts panel renders without Pokédex entries.
-      _flavorCache = new Map();
-      return _flavorCache;
-    }
-  })();
-  return _flavorLoadPromise;
+export function loadFlavorTexts(): Promise<Map<number, FlavorTextEntry[]>> {
+  return flavorCache.load();
 }
 
 /** Returns true if the flavour cache has already been populated. */
 export function isFlavorTextsReady(): boolean {
-  return _flavorCache !== null;
+  return flavorCache.getIfLoaded() !== null;
 }
 
 /** Return flavor text entries for a given Pokémon id, or an empty array if not yet loaded. */
 export function getFlavorTexts(pokemonId: number): FlavorTextEntry[] {
-  return _flavorCache?.get(pokemonId) ?? [];
+  return flavorCache.getIfLoaded()?.get(pokemonId) ?? [];
 }
 
 export type PokemonFact = {
