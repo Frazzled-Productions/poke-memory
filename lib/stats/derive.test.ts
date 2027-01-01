@@ -320,6 +320,13 @@ describe("classifyCard", () => {
           expect(classifyCard(nameCard)).toBe("learning");
           expect(arrival.id).toBe(1);
         }
+
+        const stats = computeStats([nameCard], TODAY);
+        expect(stats.introduced).toBe(1);
+        expect(stats.locked).toBe(0);
+        expect(stats.learning).toBe(1);
+        expect(stats.perGeneration[0].introduced).toBe(1);
+        expect(stats.perType.find((t) => t.type === "normal")?.introduced).toBe(1);
       }
     }
 
@@ -339,6 +346,13 @@ describe("classifyCard", () => {
       const expected = !seen ? "locked" : stability >= MASTERY_STABILITY_DAYS ? "mastered" : "learning";
       expect(classifyCard(nameCard)).toBe(expected);
       expect(computeSpeciesLegStatuses([nameCard]).get(7)!.name).toBe(expected);
+
+      const stats = computeStats([nameCard], TODAY);
+      expect(stats.introduced).toBe(seen ? 1 : 0);
+      expect(stats.locked).toBe(seen ? 0 : 1);
+      expect(stats.learning).toBe(seen ? 1 : 0);
+      expect(stats.perGeneration[0].introduced).toBe(seen ? 1 : 0);
+      expect(stats.perType.find((t) => t.type === "normal")?.introduced).toBe(seen ? 1 : 0);
     }
   });
 });
@@ -348,6 +362,54 @@ describe("classifyCard", () => {
 // ---------------------------------------------------------------------------
 
 describe("computeStats mastery boundary", () => {
+  it("counts a first-learning-step card (firstSeen set, lastReview null) as introduced and learning across all tallies, not locked (#2344)", () => {
+    const now = new Date(`${TODAY}T12:00:00Z`);
+    const firstStep = nextReview(initialReviewState(now), 4, now);
+    expect(firstStep.firstSeen).toBe(TODAY);
+    expect(firstStep.lastReview).toBeNull();
+
+    const firstGoodCard: NameReviewCard = {
+      ...card(1, firstStep),
+      types: ["grass", "poison"],
+    };
+    const unseenCard: NameReviewCard = {
+      ...card(4, initialReviewState(now)),
+      types: ["fire"],
+    };
+
+    const result = computeStats([firstGoodCard, unseenCard], TODAY);
+    expect(result.totalCards).toBe(2);
+    expect(result.introduced).toBe(1);
+    expect(result.learning).toBe(1);
+    expect(result.mastered).toBe(0);
+    expect(result.locked).toBe(1);
+    expect(result.perGeneration[0]).toMatchObject({
+      gen: 1,
+      total: 2,
+      introduced: 1,
+      mastered: 0,
+    });
+    expect(result.perType.find((t) => t.type === "grass")).toMatchObject({
+      total: 1,
+      introduced: 1,
+      mastered: 0,
+    });
+    expect(result.perType.find((t) => t.type === "poison")).toMatchObject({
+      total: 1,
+      introduced: 1,
+      mastered: 0,
+    });
+    expect(result.perType.find((t) => t.type === "fire")).toMatchObject({
+      total: 1,
+      introduced: 0,
+      mastered: 0,
+    });
+    // First-learning-step card has not graduated, so it stays out of the daily
+    // review forecast and struggling list.
+    expect(result.dueForecast.every((d) => d.count === 0)).toBe(true);
+    expect(result.struggling).toEqual([]);
+  });
+
   it("does not count card with stability below MASTERY_STABILITY_DAYS as mastered (#1765)", () => {
     const cards = [card(1, { lastReview: TODAY, stability: MASTERY_STABILITY_DAYS - 1 })];
     const result = computeStats(cards, TODAY);

@@ -14,8 +14,28 @@ import { screen, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderWithIntl } from "@/components/test-utils/renderWithIntl";
 import { initialReviewState, nextReview } from "@/lib/srs/scheduler";
+import { computeStats } from "@/lib/stats/derive";
+import { computePerGameStats } from "@/lib/stats/per-game";
 import { formatDate } from "@/lib/utils/format-date";
 import type { SeedPokemon } from "@/lib/pokemon/seed";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+  usePathname: () => "/pokedex",
+}));
+
+vi.mock("next/link", () => ({
+  default: ({
+    children,
+    href,
+    ...rest
+  }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+}));
 
 vi.mock("next/image", () => ({
   default: ({ preload: _preload, ...props }: React.ImgHTMLAttributes<HTMLImageElement> & { preload?: boolean }) => (
@@ -50,12 +70,31 @@ vi.mock("@/lib/timeline/useSpeciesMasteryDate", () => ({
   useSpeciesMasteryDate: () => null,
 }));
 
-const { mockLoadSession } = vi.hoisted(() => ({
+const { mockLoadSession, mockSaveSession } = vi.hoisted(() => ({
   mockLoadSession: vi.fn(),
+  mockSaveSession: vi.fn().mockResolvedValue({ ok: true }),
 }));
 
 vi.mock("@/lib/review/persistence", () => ({
   loadSession: () => mockLoadSession(),
+  saveSession: (...args: unknown[]) => mockSaveSession(...args),
+  STORAGE_KEY: "poke-memory:review-session:v1",
+}));
+
+vi.mock("@/lib/hooks/useLocalStorageKey", () => ({
+  useLocalStorageKey: () => 0,
+}));
+
+vi.mock("@/lib/pokemon/SeedContext", () => ({
+  useSeed: () => ({
+    seed: {
+      seedPokemon: [BULBASAUR, CHARMANDER],
+      seedEvolutionCards: [],
+      seedReverseEvolutionCards: [],
+    },
+    error: null,
+    retry: vi.fn(),
+  }),
 }));
 
 vi.mock("@/lib/settings/persistence", async (importOriginal) => {
@@ -71,6 +110,7 @@ vi.mock("@/lib/settings/persistence", async (importOriginal) => {
 });
 
 import { PokemonDetailDisclosure } from "./PokemonDetailDisclosure";
+import PokedexPage from "@/app/pokedex/page";
 
 const BULBASAUR: SeedPokemon = {
   id: 1,
@@ -99,6 +139,18 @@ const BULBASAUR: SeedPokemon = {
   isLegendary: false,
   isMythical: false,
   cryUrl: null,
+  versionGroups: ["red-blue"],
+};
+
+const CHARMANDER: SeedPokemon = {
+  ...BULBASAUR,
+  id: 4,
+  speciesId: 4,
+  displayName: "Charmander",
+  name: "Charmander",
+  spriteUrl: "/sprites/pokemon/4.png",
+  types: ["fire"],
+  versionGroups: ["red-blue"],
 };
 
 const TODAY = "2026-04-14";
@@ -168,5 +220,91 @@ describe("PokemonDetailDisclosure - first learning step integration (#2344)", ()
     });
     expect(screen.queryByRole("heading", { name: "Bulbasaur" })).toBeNull();
     expect(screen.queryByText(/First reviewed/i)).toBeNull();
+  });
+
+  it("agrees across Pokédex grid, detail disclosure, and Stats tallies on the exact same first-Good card state (#2344)", async () => {
+    const now = new Date(`${TODAY}T12:00:00Z`);
+    const firstGoodState = nextReview(initialReviewState(now), 4, now);
+    const unseenState = initialReviewState(now);
+    expect(firstGoodState.firstSeen).toBe(TODAY);
+    expect(firstGoodState.lastReview).toBeNull();
+    expect(firstGoodState.learningStep).toBe(0);
+
+    const sessionCards = [
+      {
+        ...BULBASAUR,
+        cardType: "name" as const,
+        subjectKey: "1",
+        locale: "en" as const,
+        state: firstGoodState,
+      },
+      {
+        ...CHARMANDER,
+        cardType: "name" as const,
+        subjectKey: "4",
+        locale: "en" as const,
+        state: unseenState,
+      },
+    ];
+
+    mockLoadSession.mockResolvedValue({
+      cards: sessionCards,
+      limits: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+    });
+
+    // 1. Pokédex page + real unmocked grid: Bulbasaur is introduced & learning; Charmander is locked.
+    const gridView = renderWithIntl(<PokedexPage />);
+    expect(await screen.findByText("1 / 2 introduced")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("link", { name: "Bulbasaur, learning" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Pokémon #004, locked" }),
+    ).toBeInTheDocument();
+    gridView.unmount();
+
+    // 2. Detail disclosure on the exact same session cards: unlocked, Learning, First reviewed shown.
+    renderWithIntl(<PokemonDetailDisclosure pokemon={BULBASAUR} />);
+    expect(await screen.findByRole("heading", { name: "Bulbasaur" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "#001 (locked)" })).toBeNull();
+    expect(
+      await screen.findByText(`First reviewed ${EXPECTED_DATE}`),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Learning")).toBeInTheDocument();
+
+    // 3. Stats tallies on the exact same session cards: introduced/learning/locked/gen/type/game all agree.
+    const stats = computeStats(sessionCards, TODAY);
+    expect(stats.totalCards).toBe(2);
+    expect(stats.introduced).toBe(1);
+    expect(stats.learning).toBe(1);
+    expect(stats.mastered).toBe(0);
+    expect(stats.locked).toBe(1);
+    expect(stats.perGeneration[0]).toMatchObject({
+      gen: 1,
+      total: 2,
+      introduced: 1,
+      mastered: 0,
+    });
+    expect(stats.perType.find((t) => t.type === "grass")).toMatchObject({
+      total: 1,
+      introduced: 1,
+      mastered: 0,
+    });
+    expect(stats.perType.find((t) => t.type === "poison")).toMatchObject({
+      total: 1,
+      introduced: 1,
+      mastered: 0,
+    });
+    expect(stats.perType.find((t) => t.type === "fire")).toMatchObject({
+      total: 1,
+      introduced: 0,
+      mastered: 0,
+    });
+    expect(stats.dueForecast.every((d) => d.count === 0)).toBe(true);
+
+    const perGame = computePerGameStats(sessionCards, [BULBASAUR, CHARMANDER], false, "en");
+    expect(perGame).toEqual([
+      { slug: "red-blue", total: 2, introduced: 1, mastered: 0 },
+    ]);
   });
 });
