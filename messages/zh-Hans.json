@@ -448,7 +448,10 @@
       "deleteAccount": "删除账户",
       "deleteDescription": "永久清除您的账户、云端数据和登录凭据。此操作无法撤销。",
       "syncPausedSuperuser": "同步已暂停（超级用户）",
-      "deletePausedTitle": "超级用户标志开启时，账户删除已暂停。"
+      "deletePausedTitle": "超级用户标志开启时，账户删除已暂停。",
+      "localClearFailed": "无法清除本地浏览器数据。请关闭其他标签页或重启浏览器后重试。",
+      "resetCloudFailed": "无法删除云端数据。请检查网络连接后重试。",
+      "deleteAccountCloudFailed": "无法删除您的账户。请检查网络连接后重试。"
     },
     "developer": {
       "heading": "开发者",
@@ -1217,6 +1220,7 @@
     "goHome": "前往练习",
     "resetLocalData": "重置本地练习数据",
     "resetLocalDataConfirm": "这将删除您的本地练习进度并重新开始。是否继续？",
+    "resetLocalDataFailed": "无法清除本地浏览器数据。请关闭其他标签页或重启浏览器后重试。",
     "signedInHealHint": "如果此错误是由损坏的卡片数据引起的，重新加载将自动修复它。"
   },
   "onboarding": {

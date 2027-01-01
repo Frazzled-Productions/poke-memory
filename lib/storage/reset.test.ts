@@ -1,8 +1,9 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearLocalProgress } from "./reset";
-import { idbDelete, idbGet, idbSet, __resetForTests } from "@/lib/idb/db";
-import { KEY_PENDING_GRADE_QUEUE } from "@/lib/storage/keys";
+import { idbDelete, idbGet, idbSet, isIdbAvailable, MIGRATION_FLAG_KEY, __resetForTests } from "@/lib/idb/db";
+import { KEY_GRADE_LOG, KEY_PENDING_GRADE_QUEUE, KEY_REVIEW_SESSION, KEY_SYNC_STATUS } from "@/lib/storage/keys";
+import { storedOwner } from "@/lib/sync/deviceOwner";
 import { savePendingQueue } from "@/lib/sync/persistence";
 import { deleteAccountEverywhere } from "@/lib/sync/deleteAccount";
 import { resetAllProgressEverywhere } from "@/lib/sync/reset";
@@ -249,5 +250,210 @@ describe("clearLocalProgress", () => {
     // tab subscribers that read grade-log independently of the session would
     // not pick up the reset.
     expect(keys).toContain("poke-memory:grade-log:v1");
+  });
+
+  describe("reset after an earlier IndexedDB failure (#2337)", () => {
+    const failOnce = () => {
+      throw new DOMException("forced failure", "UnknownError");
+    };
+
+    /** Returns an IDBOpenDBRequest that fails asynchronously, tripping `idbAvailable = false`. */
+    function failOpenAsync(): IDBOpenDBRequest {
+      const listeners = new Map<string, Array<() => void>>();
+      const req = Object.assign(Object.create(IDBOpenDBRequest.prototype), {
+        error: new DOMException("open failed", "UnknownError"),
+        addEventListener(type: string, fn: () => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(fn);
+          listeners.set(type, list);
+        },
+        removeEventListener() {},
+      }) as IDBOpenDBRequest;
+      queueMicrotask(() => {
+        for (const fn of listeners.get("error") ?? []) fn();
+      });
+      return req;
+    }
+
+    it("clears IndexedDB progress after an earlier IDBObjectStore.put failure so reload stays empty", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      await idbSet(KEY_REVIEW_SESSION, "A-session");
+      await idbSet(KEY_GRADE_LOG, '[{"grade":4}]');
+      await idbSet(MIGRATION_FLAG_KEY, "true");
+      await idbSet(KEY_PENDING_GRADE_QUEUE, '[{"id":1}]');
+
+      // One forced put failure turns KEY_REVIEW_SESSION off for the page.
+      vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(failOnce);
+      await idbSet(KEY_REVIEW_SESSION, "B-session");
+      expect(isIdbAvailable(KEY_REVIEW_SESSION)).toBe(false);
+
+      await clearLocalProgress();
+
+      // Simulate a page reload by resetting the IDB module state.
+      await __resetForTests();
+
+      expect(await idbGet(KEY_REVIEW_SESSION)).toBeNull();
+      expect(await idbGet(KEY_GRADE_LOG)).toBeNull();
+      expect(await idbGet(MIGRATION_FLAG_KEY)).toBeNull();
+      expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBeNull();
+    });
+
+    it("clears IndexedDB progress after an earlier IDBObjectStore.get failure", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      await idbSet(KEY_REVIEW_SESSION, "A-session");
+      await idbSet(KEY_GRADE_LOG, '[{"grade":4}]');
+
+      vi.spyOn(IDBObjectStore.prototype, "get").mockImplementationOnce(failOnce);
+      await idbGet(KEY_REVIEW_SESSION);
+      expect(isIdbAvailable(KEY_REVIEW_SESSION)).toBe(false);
+
+      await clearLocalProgress();
+      await __resetForTests();
+
+      expect(await idbGet(KEY_REVIEW_SESSION)).toBeNull();
+      expect(await idbGet(KEY_GRADE_LOG)).toBeNull();
+    });
+
+    it("clears IndexedDB progress after an earlier indexedDB.open failure and reconnects IDB", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      await idbSet(KEY_REVIEW_SESSION, "A-session");
+      await idbSet(KEY_GRADE_LOG, '[{"grade":4}]');
+
+      // Simulate reload followed by one async open() failure on the new page
+      // so `idbAvailable` flips to false globally (not just one key in offKeys).
+      await __resetForTests();
+      vi.spyOn(globalThis.indexedDB, "open").mockImplementationOnce(failOpenAsync);
+      await idbGet(KEY_REVIEW_SESSION);
+      expect(isIdbAvailable(KEY_GRADE_LOG)).toBe(false);
+
+      await clearLocalProgress();
+      expect(isIdbAvailable(KEY_GRADE_LOG)).toBe(true);
+
+      await __resetForTests();
+      expect(await idbGet(KEY_REVIEW_SESSION)).toBeNull();
+      expect(await idbGet(KEY_GRADE_LOG)).toBeNull();
+    });
+
+    it("retries past a single transient IDBObjectStore.delete failure during reset", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      await idbSet(KEY_REVIEW_SESSION, "A-session");
+      await idbSet(KEY_GRADE_LOG, '[{"grade":4}]');
+
+      vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementationOnce(failOnce);
+      await clearLocalProgress();
+
+      await __resetForTests();
+      expect(await idbGet(KEY_REVIEW_SESSION)).toBeNull();
+      expect(await idbGet(KEY_GRADE_LOG)).toBeNull();
+    });
+
+    it("still clears localStorage cleanly when indexedDB is absent", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      stubLocalStorage.setItem("poke-memory:streak", "5");
+      stubLocalStorage.setItem("poke-memory:settings:theme", "dark");
+      vi.stubGlobal("indexedDB", undefined);
+
+      await clearLocalProgress();
+
+      expect(stubLocalStorage.getItem("poke-memory:streak")).toBeNull();
+      expect(stubLocalStorage.getItem("poke-memory:settings:theme")).toBe("dark");
+    });
+
+    it("preserves ownership and surfaces failure when both IDB deletion attempts fail, followed by reload", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      stubLocalStorage.setItem(
+        KEY_SYNC_STATUS,
+        JSON.stringify({ lastSyncedAt: null, ownerUserId: "user-a" }),
+      );
+      stubLocalStorage.setItem("poke-memory:streak", "7");
+      await idbSet(KEY_REVIEW_SESSION, "A-session");
+      await idbSet(KEY_GRADE_LOG, '[{"grade":4}]');
+      await idbSet(MIGRATION_FLAG_KEY, "true");
+      await seedPendingQueue();
+
+      // Both attempts inside idbTryDelete fail -> returns false.
+      const deleteSpy = vi
+        .spyOn(IDBObjectStore.prototype, "delete")
+        .mockImplementation(failOnce);
+      try {
+        await expect(clearLocalProgress()).rejects.toThrow(/local browser data/i);
+      } finally {
+        deleteSpy.mockRestore();
+      }
+
+      // Ownership and localStorage must stay intact and no reset events fired.
+      expect(storedOwner()).toBe("user-a");
+      expect(stubLocalStorage.getItem("poke-memory:streak")).toBe("7");
+      expect(events).toEqual([]);
+
+      // Simulate reload: surviving IDB progress and queued writes remain under
+      // user-a rather than orphaned under a cleared owner.
+      await __resetForTests();
+      expect(storedOwner()).toBe("user-a");
+      expect(await idbGet(KEY_REVIEW_SESSION)).toBe("A-session");
+      expect(await idbGet(KEY_GRADE_LOG)).toBe('[{"grade":4}]');
+      expect(await idbGet(MIGRATION_FLAG_KEY)).toBe("true");
+      expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).not.toBeNull();
+    });
+
+    it("preserves ownership and surfaces failure when both indexedDB.open attempts fail, followed by reload", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      stubLocalStorage.setItem(
+        KEY_SYNC_STATUS,
+        JSON.stringify({ lastSyncedAt: null, ownerUserId: "user-a" }),
+      );
+      await idbSet(KEY_REVIEW_SESSION, "A-session");
+      await seedPendingQueue();
+
+      await __resetForTests();
+      vi.spyOn(globalThis.indexedDB, "open")
+        .mockImplementationOnce(failOpenAsync)
+        .mockImplementationOnce(failOpenAsync);
+
+      await expect(clearLocalProgress()).rejects.toThrow(/local browser data/i);
+      expect(storedOwner()).toBe("user-a");
+      expect(events).toEqual([]);
+
+      await __resetForTests();
+      expect(storedOwner()).toBe("user-a");
+      expect(await idbGet(KEY_REVIEW_SESSION)).toBe("A-session");
+      expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).not.toBeNull();
+    });
+
+    it("surfaces local failure from resetAllProgressEverywhere and deleteAccountEverywhere without clearing ownership", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      stubLocalStorage.setItem(
+        KEY_SYNC_STATUS,
+        JSON.stringify({ lastSyncedAt: null, ownerUserId: "ann" }),
+      );
+      stubLocalStorage.setItem("poke-memory:settings:theme", "dark");
+      await idbSet(KEY_REVIEW_SESSION, "ann-session");
+      await seedPendingQueue();
+
+      const deleteSpy = vi
+        .spyOn(IDBObjectStore.prototype, "delete")
+        .mockImplementation(failOnce);
+      try {
+        expect(await resetAllProgressEverywhere(makeRpcClient(), "ann")).toEqual({
+          ok: false,
+          reason: "local-reset-failed",
+        });
+        expect(storedOwner()).toBe("ann");
+
+        expect(await deleteAccountEverywhere(makeRpcClient(), "ann")).toEqual({
+          ok: false,
+          reason: "local-clear-failed",
+        });
+      } finally {
+        deleteSpy.mockRestore();
+      }
+
+      await __resetForTests();
+      expect(storedOwner()).toBe("ann");
+      expect(stubLocalStorage.getItem("poke-memory:settings:theme")).toBe("dark");
+      expect(await idbGet(KEY_REVIEW_SESSION)).toBe("ann-session");
+      expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).not.toBeNull();
+    });
   });
 });

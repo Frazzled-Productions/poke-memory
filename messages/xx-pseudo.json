@@ -448,7 +448,10 @@
       "deleteAccount": "[Delete account]",
       "deleteDescription": "[Permanently erases your account, cloud data, and sign-in identity. This cannot be undone.]",
       "syncPausedSuperuser": "[Sync paused (superuser)]",
-      "deletePausedTitle": "[Account deletion is paused while a superuser flag is on.]"
+      "deletePausedTitle": "[Account deletion is paused while a superuser flag is on.]",
+      "localClearFailed": "[Could not clear local browser data. Close other tabs or restart your browser and try again.]",
+      "resetCloudFailed": "[Could not delete cloud data. Check your connection and try again.]",
+      "deleteAccountCloudFailed": "[Could not delete your account. Check your connection and try again.]"
     },
     "developer": {
       "heading": "[Developer]",
@@ -1217,6 +1220,7 @@
     "goHome": "[Go to Practice]",
     "resetLocalData": "[Reset local practice data]",
     "resetLocalDataConfirm": "[This will delete your local practice progress and start fresh. Continue?]",
+    "resetLocalDataFailed": "[Could not clear local browser data. Close other tabs or restart your browser and try again.]",
     "signedInHealHint": "[If this error is caused by corrupted card data, reloading will repair it automatically.]"
   },
   "onboarding": {

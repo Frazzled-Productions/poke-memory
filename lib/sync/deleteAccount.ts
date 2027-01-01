@@ -60,7 +60,7 @@ function clearAllLocalData(): void {
 
 export type DeleteAccountResult =
   | { ok: true }
-  | { ok: false; reason: "cloud-delete-failed" };
+  | { ok: false; reason: "cloud-delete-failed" | "local-clear-failed" };
 
 /**
  * The signed-in destructive path for full account erasure: delete the cloud
@@ -84,8 +84,15 @@ export async function deleteAccountEverywhere(
   if (!cloudOk) return { ok: false, reason: "cloud-delete-failed" };
   // clearLocalProgress handles the IDB stores and the synthetic storage events
   // that same-tab subscribers listen for; it intentionally spares the settings
-  // keys, so sweep those separately for a full erasure.
-  await clearLocalProgress();
+  // keys, so sweep those separately for a full erasure. Abort before sweeping
+  // localStorage if IDB clearing fails so ownership is preserved alongside any
+  // surviving IDB records (#2337).
+  try {
+    await clearLocalProgress();
+  } catch (err) {
+    console.error("[sync] clearLocalProgress failed after cloud delete:", err);
+    return { ok: false, reason: "local-clear-failed" };
+  }
   clearAllLocalData();
   await clearIdbArchives();
   return { ok: true };

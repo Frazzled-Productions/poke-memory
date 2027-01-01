@@ -1,4 +1,4 @@
-import { idbDelete, MIGRATION_FLAG_KEY } from "@/lib/idb/db";
+import { idbReconnect, idbTryDelete, MIGRATION_FLAG_KEY } from "@/lib/idb/db";
 import {
   KEY_REVIEW_SESSION,
   KEY_GRADE_LOG,
@@ -7,11 +7,26 @@ import {
 import { pageIsStale, storedOwner } from "@/lib/sync/deviceOwner";
 import { loadSyncStatus, saveSyncStatus } from "@/lib/sync/persistence";
 
-// Local aliases so the idbDelete calls below read like named store handles
-// rather than raw key strings. Both constants are sourced from the shared
-// key registry (lib/storage/keys.ts) - lib/idb/db.ts does the same.
-const SESSION_IDB_KEY = KEY_REVIEW_SESSION;
-const GRADE_LOG_IDB_KEY = KEY_GRADE_LOG;
+/** IndexedDB keys wiped by a local progress reset (single source of truth). */
+export const RESET_IDB_KEYS = [
+  KEY_REVIEW_SESSION,
+  KEY_GRADE_LOG,
+  MIGRATION_FLAG_KEY,
+  KEY_PENDING_GRADE_QUEUE,
+] as const;
+
+/**
+ * Pure predicate deciding which localStorage keys are cleared by a local
+ * progress reset: every `poke-memory:*` key except user settings and other
+ * accounts' offline archives (F56 / #1856).
+ */
+export function shouldClearLocalStorageKey(key: string): boolean {
+  return (
+    key.startsWith("poke-memory:") &&
+    !key.startsWith("poke-memory:settings:") &&
+    !key.startsWith("poke-memory:user-archive:")
+  );
+}
 
 /**
  * Wipes localStorage + IDB stores for a guest reset. **Local-only** - does
@@ -27,50 +42,45 @@ const GRADE_LOG_IDB_KEY = KEY_GRADE_LOG;
  */
 export async function clearLocalProgress({ keepOwner = false } = {}): Promise<void> {
   if (typeof window !== "undefined" && pageIsStale()) return;
+
+  // Delete all progress keys from IndexedDB atomically BEFORE touching
+  // localStorage or clearing device ownership (#2337). idbTryDelete bypasses
+  // page-scoped IDB off-switches and retries once on transient open/delete
+  // errors; if both attempts still fail, preserve localStorage + ownership and
+  // throw so callers surface the failure instead of leaving old progress and
+  // queued writes orphaned under a cleared owner.
+  if (typeof window !== "undefined") {
+    const deleted = await idbTryDelete(RESET_IDB_KEYS);
+    if (!deleted) {
+      throw new Error(
+        "Could not clear local browser data. Close other tabs or restart your browser and try again.",
+      );
+    }
+    if (typeof indexedDB !== "undefined") {
+      for (const key of RESET_IDB_KEYS) idbReconnect(key);
+    }
+  }
+
   const ownerUserId = keepOwner ? storedOwner() : null;
   // localStorage and IDB are independent subsystems. Wrap localStorage
   // in its own try/catch so that a thrown error (e.g. Safari ITP) does
-  // not prevent the IDB deletes from running. idbDelete has its own
-  // no-op guard for IDB-unavailable environments.
+  // not block the synthetic events once IDB has been cleared.
   try {
     if (typeof window !== "undefined") {
       Object.keys(localStorage)
-        .filter(
-          (k) =>
-            k.startsWith("poke-memory:") &&
-            !k.startsWith("poke-memory:settings:") &&
-            // Preserve other users' archived state on shared devices. The archive
-            // prefix (poke-memory:user-archive:<userId>) stores un-pushed local
-            // progress for accounts other than the current user. clearLocalProgress
-            // is a progress reset, NOT an account deletion; wiping other users'
-            // archives here would silently discard their offline grades
-            // (F56 / #1856). deleteAccountEverywhere removes archives explicitly.
-            !k.startsWith("poke-memory:user-archive:"),
-        )
+        .filter(shouldClearLocalStorageKey)
         .forEach((k) => localStorage.removeItem(k));
       // Also remove the primary progress keys directly so non-enumerable
       // Storage implementations (or mocks backed by a Map) cannot leave a
       // pre-reset session or queue behind for a subsequent atomic merge (#2481).
-      localStorage.removeItem(SESSION_IDB_KEY);
-      localStorage.removeItem(GRADE_LOG_IDB_KEY);
+      localStorage.removeItem(KEY_REVIEW_SESSION);
+      localStorage.removeItem(KEY_GRADE_LOG);
       localStorage.removeItem(KEY_PENDING_GRADE_QUEUE);
     }
   } catch {
     // localStorage inaccessible (e.g. Safari ITP in a third-party context).
   }
   if (ownerUserId !== null) saveSyncStatus({ ...loadSyncStatus(), ownerUserId });
-
-  // When IDB is unavailable, idbDelete is a no-op - that's fine because the
-  // persistence layers fall back to localStorage, so the sweep above already
-  // cleared those keys (they start with "poke-memory:" but not "poke-memory:settings:").
-  // Run all four deletes in parallel - each opens its own short transaction
-  // and there is no ordering dependency between them.
-  await Promise.all([
-    idbDelete(SESSION_IDB_KEY),
-    idbDelete(GRADE_LOG_IDB_KEY),
-    idbDelete(MIGRATION_FLAG_KEY),
-    idbDelete(KEY_PENDING_GRADE_QUEUE),
-  ]);
 
   // Same-tab subscribers (Stats / Pasture / Pokédex) re-read on storage events;
   // dispatch synthetic ones keyed to both stores so they pick up the empty
@@ -81,8 +91,8 @@ export async function clearLocalProgress({ keepOwner = false } = {}): Promise<vo
   // log read from its session read would silently stop reacting to resets.
   if (typeof window !== "undefined") {
     try {
-      window.dispatchEvent(new StorageEvent("storage", { key: SESSION_IDB_KEY }));
-      window.dispatchEvent(new StorageEvent("storage", { key: GRADE_LOG_IDB_KEY }));
+      window.dispatchEvent(new StorageEvent("storage", { key: KEY_REVIEW_SESSION }));
+      window.dispatchEvent(new StorageEvent("storage", { key: KEY_GRADE_LOG }));
     } catch {
       // Older browsers / non-standard envs without a StorageEvent constructor.
     }

@@ -448,7 +448,10 @@
       "deleteAccount": "アカウントを削除",
       "deleteDescription": "アカウント、クラウドデータ、サインイン情報を完全に消去します。この操作は復元不可です。",
       "syncPausedSuperuser": "同期一時停止中（スーパーユーザー）",
-      "deletePausedTitle": "スーパーユーザーフラグがオンの間、アカウント削除は一時停止されています。"
+      "deletePausedTitle": "スーパーユーザーフラグがオンの間、アカウント削除は一時停止されています。",
+      "localClearFailed": "ブラウザのローカルデータを消去できませんでした。他のタブを閉じるか、ブラウザを再起動してもう一度お試しください。",
+      "resetCloudFailed": "クラウドデータを削除できませんでした。通信環境を確認してもう一度お試しください。",
+      "deleteAccountCloudFailed": "アカウントを削除できませんでした。通信環境を確認してもう一度お試しください。"
     },
     "developer": {
       "heading": "開発者",
@@ -1217,6 +1220,7 @@
     "goHome": "練習に戻る",
     "resetLocalData": "ローカルの練習データをリセット",
     "resetLocalDataConfirm": "ローカルの練習の進捗を削除して最初からやり直します。続けますか？",
+    "resetLocalDataFailed": "ブラウザのローカルデータを消去できませんでした。他のタブを閉じるか、ブラウザを再起動してもう一度お試しください。",
     "signedInHealHint": "このエラーが壊れたカードデータによるものであれば、再読み込みすると自動的に修復されます。"
   },
   "onboarding": {

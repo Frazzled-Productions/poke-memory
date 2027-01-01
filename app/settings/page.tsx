@@ -707,9 +707,21 @@ export default function SettingsPage() {
     if (anyFlagOn) return;
     if (user && db) {
       const result = await resetAllProgressEverywhere(db, user.id);
-      if (!result.ok) throw new Error("Could not delete cloud data. Check your connection and try again.");
+      if (!result.ok) {
+        throw new Error(
+          t(
+            result.reason === "local-reset-failed"
+              ? "settings.dangerZone.localClearFailed"
+              : "settings.dangerZone.resetCloudFailed",
+          ),
+        );
+      }
     } else {
-      await clearLocalProgress();
+      try {
+        await clearLocalProgress();
+      } catch {
+        throw new Error(t("settings.dangerZone.localClearFailed"));
+      }
     }
     saveSettings(settingsAfterProgressReset(loadSettings()));
     updateFavourite(null);
@@ -722,7 +734,11 @@ export default function SettingsPage() {
     const result = await deleteAccountEverywhere(db, user.id);
     if (!result.ok) {
       throw new Error(
-        "Could not delete your account. Check your connection and try again.",
+        t(
+          result.reason === "local-clear-failed"
+            ? "settings.dangerZone.localClearFailed"
+            : "settings.dangerZone.deleteAccountCloudFailed",
+        ),
       );
     }
     updateFavourite(null);

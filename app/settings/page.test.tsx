@@ -283,12 +283,26 @@ vi.mock("@/lib/pwa/useServiceWorkerVersion", () => ({
   useServiceWorkerVersion: () => mockSwVersionState.current,
 }));
 
-// Stub next-intl - t() resolves keys against the real en.json catalogue so
-// tests can match on English strings without caring about translation internals.
-// The mock also accepts string-valued parameters ({percent}, {query}).
-const { mockT } = vi.hoisted(() => {
+// Stub next-intl - t() resolves keys against the active locale catalogue
+// (defaulting to en.json; tests can switch to ja/zh-Hans/zh-Hant via
+// setMockMessages to assert zero raw English leaks in translated dialogs).
+const { mockT, setMockLocaleMessages, allLocaleMessages } = vi.hoisted(() => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const enMessages = require("../../messages/en.json") as Record<string, unknown>;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const jaMessages = require("../../messages/ja.json") as Record<string, unknown>;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const zhHansMessages = require("../../messages/zh-Hans.json") as Record<string, unknown>;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const zhHantMessages = require("../../messages/zh-Hant.json") as Record<string, unknown>;
+
+  const catalogues: Record<string, Record<string, unknown>> = {
+    en: enMessages,
+    ja: jaMessages,
+    "zh-Hans": zhHansMessages,
+    "zh-Hant": zhHantMessages,
+  };
+  let activeMessages: Record<string, unknown> = enMessages;
 
   function resolveDotPath(obj: Record<string, unknown>, path: string): string {
     const parts = path.split(".");
@@ -301,7 +315,7 @@ const { mockT } = vi.hoisted(() => {
   }
 
   const t = (key: string, params?: Record<string, string | number>): string => {
-    let val = resolveDotPath(enMessages, key);
+    let val = resolveDotPath(activeMessages, key);
     if (params) {
       for (const [k, v] of Object.entries(params)) {
         val = val.replace(`{${k}}`, String(v));
@@ -313,7 +327,7 @@ const { mockT } = vi.hoisted(() => {
   // t.rich: resolve the message, apply <tag>...</tag> renderers, return array.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (t as unknown as Record<string, unknown>).rich = (key: string, tags: Record<string, (chunks: any) => any>): any => {
-    const raw = resolveDotPath(enMessages, key);
+    const raw = resolveDotPath(activeMessages, key);
     const parts: unknown[] = [];
     // Match <tagName>...</tagName> with backreference \1.
     const tagRe = new RegExp("<(\\w+)>(.*?)<\\/\\1>", "g");
@@ -331,7 +345,13 @@ const { mockT } = vi.hoisted(() => {
     return parts.length === 1 ? parts[0] : parts;
   };
 
-  return { mockT: t };
+  return {
+    mockT: t,
+    setMockLocaleMessages: (locale: "en" | "ja" | "zh-Hans" | "zh-Hant") => {
+      activeMessages = catalogues[locale] ?? enMessages;
+    },
+    allLocaleMessages: catalogues,
+  };
 });
 
 vi.mock("next-intl", () => ({
@@ -2161,6 +2181,110 @@ describe("SettingsPage - reset progress keeps the favourite (#2187)", () => {
         }),
       );
     });
+  });
+
+  it("surfaces localised reset and account-delete failures across all locales without English leaks (#2337)", async () => {
+    const { clearLocalProgress } = await import("@/lib/storage/reset");
+    const { resetAllProgressEverywhere } = await import("@/lib/sync/reset");
+    const { deleteAccountEverywhere } = await import("@/lib/sync/deleteAccount");
+    const { signOut } = await import("@/lib/auth/actions");
+
+    const locales = ["en", "ja", "zh-Hans", "zh-Hant"] as const;
+
+    try {
+      for (const locale of locales) {
+        setMockLocaleMessages(locale);
+        const settingsMsgs = (allLocaleMessages[locale].settings as Record<string, Record<string, string>>);
+        const dangerZone = settingsMsgs.dangerZone;
+        const deleteDialog = settingsMsgs.deleteAccount;
+
+        // 1. Signed-in reset (both local-reset-failed and cloud-reset-failed) + delete account (both local-clear-failed and cloud-delete-failed)
+        mockSaveSettings.mockClear();
+        vi.mocked(signOut).mockClear();
+        mockUseAuth.mockReturnValue({
+          user: { id: "u1", email: "a@example.com", user_metadata: {} },
+          db: {},
+          loading: false,
+        });
+        vi.mocked(resetAllProgressEverywhere)
+          .mockResolvedValueOnce({ ok: false, reason: "local-reset-failed" })
+          .mockResolvedValueOnce({ ok: false, reason: "cloud-reset-failed" });
+        vi.mocked(deleteAccountEverywhere)
+          .mockResolvedValueOnce({ ok: false, reason: "local-clear-failed" })
+          .mockResolvedValueOnce({ ok: false, reason: "cloud-delete-failed" });
+
+        const user = userEvent.setup();
+        const { unmount } = render(<SettingsPage />);
+
+        // Signed-in Reset: local-reset-failed (both IDB delete attempts failed)
+        await user.click(await screen.findByRole("button", { name: dangerZone.resetAllProgress }));
+        await user.type(screen.getByPlaceholderText("Type RESET to confirm"), "RESET");
+        await user.click(screen.getByRole("button", { name: "Reset" }));
+
+        const resetLocalAlert = await screen.findByRole("alert");
+        expect(resetLocalAlert, `locale=${locale} reset local`).toHaveTextContent(dangerZone.localClearFailed);
+        if (locale !== "en") {
+          expect(resetLocalAlert.textContent).not.toContain("Could not clear local browser data");
+        }
+        expect(mockSaveSettings).not.toHaveBeenCalled();
+
+        // Signed-in Reset: cloud-reset-failed
+        await user.click(screen.getByRole("button", { name: "Reset" }));
+        await waitFor(() => {
+          expect(screen.getByRole("alert")).toHaveTextContent(dangerZone.resetCloudFailed);
+        });
+        if (locale !== "en") {
+          expect(screen.getByRole("alert").textContent).not.toContain("Could not delete cloud data");
+        }
+
+        await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+        // Signed-in Delete Account: local-clear-failed (both IDB delete attempts failed)
+        await user.click(screen.getByRole("button", { name: dangerZone.deleteAccount }));
+        await user.type(screen.getByPlaceholderText(deleteDialog.placeholder), "DELETE");
+        const deleteConfirmButtons = screen.getAllByRole("button", { name: deleteDialog.confirm });
+        const confirmDeleteBtn = deleteConfirmButtons[deleteConfirmButtons.length - 1]!;
+        await user.click(confirmDeleteBtn);
+
+        const deleteLocalAlert = await screen.findByRole("alert");
+        expect(deleteLocalAlert, `locale=${locale} delete local`).toHaveTextContent(dangerZone.localClearFailed);
+        if (locale !== "en") {
+          expect(deleteLocalAlert.textContent).not.toContain("Could not clear local browser data");
+        }
+        expect(signOut).not.toHaveBeenCalled();
+
+        // Signed-in Delete Account: cloud-delete-failed
+        await user.click(confirmDeleteBtn);
+        await waitFor(() => {
+          expect(screen.getByRole("alert")).toHaveTextContent(dangerZone.deleteAccountCloudFailed);
+        });
+        if (locale !== "en") {
+          expect(screen.getByRole("alert").textContent).not.toContain("Could not delete your account");
+        }
+        expect(signOut).not.toHaveBeenCalled();
+        unmount();
+
+        // 2. Guest Reset: clearLocalProgress rejects with raw English error after both IDB delete attempts fail
+        mockUseAuth.mockReturnValue({ user: null, db: null, loading: false });
+        vi.mocked(clearLocalProgress).mockRejectedValueOnce(
+          new Error("Could not clear local browser data. Close other tabs or restart your browser and try again."),
+        );
+        const guestRender = render(<SettingsPage />);
+        await user.click(await screen.findByRole("button", { name: dangerZone.resetAllProgress }));
+        await user.type(screen.getByPlaceholderText("Type RESET to confirm"), "RESET");
+        await user.click(screen.getByRole("button", { name: "Reset" }));
+
+        const guestAlert = await screen.findByRole("alert");
+        expect(guestAlert, `locale=${locale} guest reset`).toHaveTextContent(dangerZone.localClearFailed);
+        if (locale !== "en") {
+          expect(guestAlert.textContent).not.toContain("Could not clear local browser data");
+        }
+        expect(mockSaveSettings).not.toHaveBeenCalled();
+        guestRender.unmount();
+      }
+    } finally {
+      setMockLocaleMessages("en");
+    }
   });
 });
 
