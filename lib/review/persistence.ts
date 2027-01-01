@@ -347,19 +347,34 @@ function covers(held: SavedSession | null, stored: SavedSession): boolean {
  */
 async function lookAtSession(): Promise<
   { kind: "seen" | "unreadable"; session: SavedSession | null } | { kind: "unseen" }
+>;
+async function lookAtSession(strictFallback: true): Promise<
+  | { kind: "seen" | "unreadable"; session: SavedSession | null }
+  | { kind: "unseen" }
+  | { kind: "corrupt" }
+>;
+async function lookAtSession(strictFallback = false): Promise<
+  | { kind: "seen" | "unreadable"; session: SavedSession | null }
+  | { kind: "unseen" }
+  | { kind: "corrupt" }
 > {
+  const readFallback = (): StrictSessionRead =>
+    strictFallback ? readLocalStorageSessionStrict() : { ok: true, session: loadSessionLS() };
+
   const read = await idbTryGet(STORAGE_KEY);
   if (read.status === "failed") {
     idbTurnOff(STORAGE_KEY);
-    return { kind: "unreadable", session: loadSessionLS() };
+    const ls = readFallback();
+    return ls.ok ? { kind: "unreadable", session: ls.session } : { kind: "corrupt" };
   }
   const stored = read.status === "ok" && read.value !== null ? parseSession(read.value) : null;
   if (isIdbAvailable(STORAGE_KEY) && read.status === "ok" && read.value !== null) {
     return { kind: "seen", session: stored };
   }
-  const fallback = loadSessionLS();
-  if (stored !== null && !covers(fallback, stored)) return { kind: "unseen" };
-  return { kind: "seen", session: fallback ?? stored };
+  const ls = readFallback();
+  if (!ls.ok) return { kind: "corrupt" };
+  if (stored !== null && !covers(ls.session, stored)) return { kind: "unseen" };
+  return { kind: "seen", session: ls.session ?? stored };
 }
 
 /**
@@ -555,13 +570,13 @@ function parseAtomicCurrentSession(raw: unknown, exists: boolean): StrictSession
 async function mergeSessionFallbackLS(
   merge: (current: SavedSession | null) => SavedSession,
 ): Promise<MergeSessionResult> {
-  const found = await lookAtSession();
+  const found = await lookAtSession(true);
   if (found.kind === "unseen") return { ok: false, reason: "unseen" };
-  if (pageIsStale()) return { ok: false, reason: "unknown" };
-  if (!readLocalStorageSessionStrict().ok) {
+  if (found.kind === "corrupt") {
     console.warn("[poke-memory] mergeSessionAtomic: corrupt or unreadable localStorage session, aborting merge");
     return { ok: false, reason: "unknown" };
   }
+  if (pageIsStale()) return { ok: false, reason: "unknown" };
   const before = found.session;
   const after = merge(before);
   const saved = saveSessionToLocalStorage(after);

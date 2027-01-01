@@ -885,6 +885,46 @@ describe("pullAndMerge: in-flight local grades during cloud pull (#2481)", () =>
     warn.mockRestore();
   });
 
+  it("fails closed on a one-shot localStorage.getItem throw during an incremental pull without writing, resetting reps, or advancing cursor", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { prevCursor, gate, cloudDelta, pullPromise } = await startSuspendedIncrementalPull({
+      localStorageOnly: true,
+    });
+    const rawBefore = window.localStorage.getItem("poke-memory:review-session:v1");
+    expect(rawBefore).not.toBeNull();
+
+    // Only the FIRST read of the session key throws; any subsequent read succeeds.
+    // Using one strict fallback snapshot for both coverage and merge ensures the
+    // first failure aborts instead of merging against null and resetting reps 3 -> 0.
+    const origGetItem = window.localStorage.getItem.bind(window.localStorage);
+    const setItemSpy = vi.spyOn(window.localStorage, "setItem");
+    let threwOnce = false;
+    const getSpy = vi.spyOn(window.localStorage, "getItem").mockImplementation((key: string) => {
+      if (key === "poke-memory:review-session:v1" && !threwOnce) {
+        threwOnce = true;
+        throw new DOMException("transient blocked read", "SecurityError");
+      }
+      return origGetItem(key);
+    });
+
+    gate.resolve(cloudDelta);
+    expect(await pullPromise).toBe("error");
+
+    getSpy.mockRestore();
+    expect(threwOnce).toBe(true);
+    expect(
+      setItemSpy.mock.calls.some(([key]) => key === "poke-memory:review-session:v1"),
+    ).toBe(false);
+    expect(loadSyncStatus().lastPullAt).toBe(prevCursor);
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBe(rawBefore);
+    const afterAbort = await loadSession();
+    expect(afterAbort).not.toBeNull();
+    expect(findCard(afterAbort!.cards, String(SEED[0].id)).state.reps).toBe(3);
+    expect(dispatched.some((e) => e.type === SYNC_PULL_APPLIED_EVENT)).toBe(false);
+    setItemSpy.mockRestore();
+    warn.mockRestore();
+  });
+
   it("aborts incremental pull without disabling IDB, hiding cards, or advancing cursor on an actual indexedDB.open rejection, then recovers", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const initialCards = buildSession(SEED, EVO_SEED).map((c) =>

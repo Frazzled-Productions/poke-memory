@@ -50,8 +50,8 @@ storage, or advancing cursors. A throwing `merge` callback SHALL propagate witho
 
 #### Scenario: Malformed session JSON, stored undefined, non-string IDB record, or throwing localStorage read during incremental pull
 
-- **WHEN** IndexedDB contains malformed JSON, an invalid session schema, or a present non-string record (including stored `undefined`), or `localStorage.getItem` returns malformed JSON or throws when `mergeSessionAtomic` runs during an incremental `pullAndMerge`
-- **THEN** `mergeSessionAtomic` aborts without invoking `merge` or overwriting storage, `pullAndMerge` returns `"error"`, and both the stored record and `lastPullAt` cursor are preserved
+- **WHEN** IndexedDB contains malformed JSON, an invalid session schema, or a present non-string record (including stored `undefined`), or `localStorage.getItem` returns malformed JSON or throws (even on a one-shot first read) when `mergeSessionAtomic` runs during an incremental `pullAndMerge`
+- **THEN** `mergeSessionAtomic` uses a single strict fallback snapshot for coverage and merge, aborts without invoking `merge` or overwriting storage, `pullAndMerge` returns `"error"`, and both the stored record and `lastPullAt` cursor are preserved
 
 #### Scenario: Actual IndexedDB open rejection during incremental pull
 
