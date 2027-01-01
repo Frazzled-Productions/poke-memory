@@ -775,7 +775,7 @@ describe("IndexedDB write failure fallback and reload recovery (#2336)", () => {
     expect(dispatched).not.toContain(GRADE_LOG_CHANGED_EVENT);
   });
 
-  it("preserves prior IDB entries on the same page when removeGradeEntry hits an IDB write failure", async () => {
+  it("preserves prior IDB entries and does not resurrect an undone grade after reload when removeGradeEntry hits an IDB write failure", async () => {
     let clock = 1_750_000_010_000;
     vi.spyOn(Date, "now").mockImplementation(() => {
       clock += 100;
@@ -795,8 +795,113 @@ describe("IndexedDB write failure fallback and reload recovery (#2336)", () => {
     putSpy.mockRestore();
 
     invalidateGradeLogCache();
-    const remaining = await loadGradeLog();
-    expect(remaining.map((e) => e.subjectKey)).toEqual(["1"]);
+    const samePage = await loadGradeLog();
+    expect(samePage.map((e) => e.subjectKey)).toEqual(["1"]);
+
+    // Simulate reload: IDB comes back on with stale [1, 25], while localStorage
+    // holds the failed-undo fallback. The undone grade ("25") MUST NOT return.
+    await __resetForTests();
+    invalidateGradeLogCache();
+    const afterReload = await loadGradeLog();
+    expect(afterReload.map((e) => e.subjectKey)).toEqual(["1"]);
+
+    // Next IDB write heals IDB without "25" and clears the fallback copy.
+    const third = await appendGradeEntry({ date: "2026-05-09", grade: 5, cardType: "name", subjectKey: "7" });
+    expect(third).not.toBeNull();
+    expect(lsStore.get(KEY)).toBeUndefined();
+
+    await __resetForTests();
+    invalidateGradeLogCache();
+    const afterHeal = await loadGradeLog();
+    expect(afterHeal.map((e) => e.subjectKey)).toEqual(["1", "7"]);
+  });
+
+  it("does not erase a concurrent second-tab localStorage fallback append made between snapshot and IDB commit", async () => {
+    let clock = 1_750_000_015_000;
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      clock += 100;
+      return clock;
+    });
+
+    // Entry 1 is already committed to IDB.
+    const first = await appendGradeEntry({ date: "2026-05-09", grade: 4, cardType: "name", subjectKey: "1" });
+    expect(first).not.toBeNull();
+
+    // Entry 2 sits in localStorage fallback from an earlier fallback write.
+    const priorFallbackEntry: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 2,
+      cardType: "name",
+      subjectKey: "25",
+      occurredAt: clock + 50,
+    };
+    lsStore.set(KEY, JSON.stringify([priorFallbackEntry]));
+
+    // Entry 3 will be appended to localStorage by a second tab AFTER Tab 1 reads
+    // its snapshot inside the IDB transaction but BEFORE Tab 1 commits and checks
+    // whether to clear localStorage.
+    const secondTabEntry: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 5,
+      cardType: "name",
+      subjectKey: "150",
+      occurredAt: clock + 250,
+    };
+
+    const origPut = IDBObjectStore.prototype.put;
+    const putSpy = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementationOnce(function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["put"]>) {
+        // Simulate Tab 2 appending to localStorage fallback before Tab 1 commits.
+        lsStore.set(KEY, JSON.stringify([priorFallbackEntry, secondTabEntry]));
+        return origPut.apply(this, args);
+      });
+
+    const tab1Entry = await appendGradeEntry({ date: "2026-05-09", grade: 4, cardType: "name", subjectKey: "7" });
+    putSpy.mockRestore();
+    expect(tab1Entry).not.toBeNull();
+
+    // Tab 1 must NOT have wiped the newer localStorage fallback written by Tab 2.
+    expect(lsStore.get(KEY)).toBeDefined();
+
+    // Both same-page read and post-reload read must include Tab 2's concurrent entry.
+    const samePage = await loadGradeLog();
+    expect(samePage.map((e) => e.subjectKey)).toEqual(["1", "25", "7", "150"]);
+
+    await __resetForTests();
+    invalidateGradeLogCache();
+    const afterReload = await loadGradeLog();
+    expect(afterReload.map((e) => e.subjectKey)).toEqual(["1", "25", "7", "150"]);
+  });
+
+  it("does not resurrect removed entries after reload when a shrinking saveGradeLog hits an IDB write failure", async () => {
+    const first: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 4,
+      cardType: "name",
+      subjectKey: "1",
+      occurredAt: 1_750_000_025_000,
+    };
+    const second: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 2,
+      cardType: "name",
+      subjectKey: "25",
+      occurredAt: 1_750_000_025_100,
+    };
+
+    await saveGradeLog([first, second]);
+
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("Simulated IDB put failure", "UnknownError");
+    });
+    await saveGradeLog([first]);
+    putSpy.mockRestore();
+
+    await __resetForTests();
+    invalidateGradeLogCache();
+    const afterReload = await loadGradeLog();
+    expect(afterReload.map((e) => e.subjectKey)).toEqual(["1"]);
   });
 
   it("falls back to localStorage on saveGradeLog when idbSet fails silently, and survives reload", async () => {

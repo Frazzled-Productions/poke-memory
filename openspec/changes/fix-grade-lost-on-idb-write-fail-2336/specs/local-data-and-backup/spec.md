@@ -21,7 +21,12 @@ trimmed oldest-first to 4.5 MB, keeping at least 100 entries.
 #### Scenario: A grade whose IndexedDB write fails
 
 - **WHEN** `appendGradeEntry`, `removeGradeEntry` or `saveGradeLog` hits a failing IndexedDB write
-- **THEN** the write falls back to localStorage preserving prior IndexedDB history so both the same page and a subsequent reload keep the grade; if localStorage also fails, `appendGradeEntry` returns `null` and no grade-log change event fires
+- **THEN** the write falls back to localStorage preserving prior IndexedDB history, deletion tombstones, and authoritative replacements so both the same page and a subsequent reload keep newer writes and never resurrect undone or replaced entries; if localStorage also fails, `appendGradeEntry` returns `null` and no grade-log change event fires
+
+#### Scenario: Concurrent second-tab fallback append during IndexedDB commit
+
+- **WHEN** a second tab appends to the localStorage fallback between another tab reading its fallback snapshot and committing its IndexedDB transaction
+- **THEN** the committing tab leaves the newer localStorage fallback intact instead of clearing it, so neither tab loses the concurrent append
 
 Looks wrong: #2236 (localStorage session writes made while IndexedDB is off are not read back after a
 reload once IndexedDB holds a value, and nothing merges them).
