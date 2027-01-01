@@ -619,7 +619,9 @@ export async function sweepOrphanedPendingQueueOnce(): Promise<boolean> {
 
     const shouldDelete = shouldDeleteOrphanedQueue(lsPendingQueueRaw);
     const putFlag = store.put(true, PENDING_QUEUE_SWEEP_FLAG_KEY);
+    putFlag.catch(() => {});
     const delQueue = shouldDelete ? store.delete(KEY_PENDING_GRADE_QUEUE) : null;
+    delQueue?.catch(() => {});
     await putFlag;
     if (delQueue !== null) await delQueue;
     await done;

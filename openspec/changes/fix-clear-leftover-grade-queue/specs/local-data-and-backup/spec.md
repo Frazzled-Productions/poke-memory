@@ -24,6 +24,10 @@ queue. Concurrent calls SHALL emit zero unhandled rejections and errors SHALL ke
 - **WHEN** multiple callers invoke `sweepOrphanedPendingQueueOnce` simultaneously
 - **THEN** at most one transaction commits the sweep, losing transactions abort cleanly, and zero unhandled rejections occur
 
+#### Scenario: Transaction write rejects and aborts sibling write
+- **WHEN** stamping `pending_queue_sweep_v1` rejects asynchronously and aborts the queued `KEY_PENDING_GRADE_QUEUE` deletion (or deletion throws synchronously after stamping is queued)
+- **THEN** both write promises are already observed so zero unhandled rejections occur, IndexedDB stays enabled, and a later healthy load still sweeps cleanly
+
 ## MODIFIED Requirements
 
 ### Requirement: A confirmed account switch archives, clears and restores (baseline)

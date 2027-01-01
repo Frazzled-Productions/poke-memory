@@ -192,6 +192,98 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
     expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBeNull();
   });
 
+  it("emits zero unhandled rejections when putFlag rejects asynchronously and aborts delQueue", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      await idbSet(KEY_PENDING_GRADE_QUEUE, '[{"user_id":"ann"}]');
+
+      // Queue both putFlag and delQueue on the real fake-indexeddb readwrite
+      // transaction, then abort the transaction asynchronously in a microtask
+      // before fake-indexeddb executes the requests so putFlag rejects
+      // asynchronously and aborts delQueue.
+      const origPut = IDBObjectStore.prototype.put;
+      let abortedPut = false;
+      const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+        this: IDBObjectStore,
+        value: unknown,
+        key?: IDBValidKey,
+      ) {
+        const req = origPut.call(this, value, key);
+        if (!abortedPut && key === PENDING_QUEUE_SWEEP_FLAG_KEY) {
+          abortedPut = true;
+          const tx = this.transaction;
+          queueMicrotask(() => {
+            tx.abort();
+          });
+        }
+        return req;
+      });
+
+      try {
+        expect(await sweepOrphanedPendingQueueOnce()).toBe(false);
+      } finally {
+        putSpy.mockRestore();
+      }
+
+      // Let any aborted request rejection microtasks/macrotasks flush so any
+      // unobserved delQueue rejection surfaces via process unhandledRejection.
+      await new Promise((r) => setTimeout(r, 20));
+      expect(abortedPut).toBe(true);
+      expect(unhandled).toEqual([]);
+      expect(isIdbAvailable()).toBe(true);
+
+      // Transaction aborted cleanly, so the flag was not stamped and a healthy
+      // retry still deletes the orphaned queue.
+      expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBe('[{"user_id":"ann"}]');
+      expect(await sweepOrphanedPendingQueueOnce()).toBe(true);
+      expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBeNull();
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("emits zero unhandled rejections when store.delete throws synchronously after putFlag is queued", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      await idbSet(KEY_PENDING_GRADE_QUEUE, '[{"user_id":"ann"}]');
+
+      const origDelete = IDBObjectStore.prototype.delete;
+      let threwDelete = false;
+      const delSpy = vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementation(function (
+        this: IDBObjectStore,
+        key: IDBValidKey | IDBKeyRange,
+      ) {
+        if (!threwDelete && key === KEY_PENDING_GRADE_QUEUE) {
+          threwDelete = true;
+          this.transaction.abort();
+          throw new DOMException("delete failed synchronously", "TransactionInactiveError");
+        }
+        return origDelete.call(this, key);
+      });
+
+      try {
+        expect(await sweepOrphanedPendingQueueOnce()).toBe(false);
+      } finally {
+        delSpy.mockRestore();
+      }
+
+      await new Promise((r) => setTimeout(r, 20));
+      expect(threwDelete).toBe(true);
+      expect(unhandled).toEqual([]);
+      expect(isIdbAvailable()).toBe(true);
+      expect(await sweepOrphanedPendingQueueOnce()).toBe(true);
+      expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBeNull();
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   it("holds one-time, preservation, and zero-unhandled-rejection invariants across 100 seeds", async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
