@@ -547,11 +547,7 @@ Source: `components/journey/MilestoneShareButton.tsx:47`, `components/journey/Mi
 
 ### Requirement: Share fallback order (baseline)
 
-Both share buttons SHALL try, in order: Web Share with the PNG when `canShare` accepts files; Web Share
-with text when file sharing is unavailable; a `poke-memory.png` download when an image exists; clipboard
-text. Dismissing the file sheet SHALL stop quietly. Another file-share error SHALL skip the text sheet
-and continue to download. Any rejection of the text sheet, dismissal included, SHALL continue to
-download or clipboard. This looks wrong (#2340). A copy result SHALL show for 2 seconds.
+Both share buttons SHALL try, in order: Web Share with PNG when `canShare` accepts files; Web Share with text when file sharing is unavailable; a `poke-memory.png` download when an image exists; clipboard text. Dismissing either share sheet (`AbortError`) SHALL stop quietly without downloading or copying. Other file-share errors SHALL skip the text sheet and continue to download or clipboard; other text-share errors SHALL continue to download or clipboard. A copy result SHALL show for 2 seconds.
 
 #### Scenario: Player dismisses the file sheet
 
@@ -561,7 +557,12 @@ download or clipboard. This looks wrong (#2340). A copy result SHALL show for 2 
 #### Scenario: Player dismisses the text sheet
 
 - **WHEN** file sharing is unavailable and the text `share` rejects with `AbortError`
-- **THEN** the PNG downloads, or with no image the text is copied (#2340)
+- **THEN** nothing else happens: no PNG downloads, nothing is copied to the clipboard, and no status message appears
+
+#### Scenario: Text share fails with a non-AbortError
+
+- **WHEN** file sharing is unavailable and the text `share` rejects with an error other than `AbortError`
+- **THEN** the PNG downloads if available, or otherwise the text is copied to the clipboard
 
 #### Scenario: Offline desktop browser with no Web Share
 
@@ -572,8 +573,6 @@ download or clipboard. This looks wrong (#2340). A copy result SHALL show for 2 
 
 - **WHEN** no image, no Web Share and no clipboard exist
 - **THEN** an error message shows for 2 seconds
-
-Source: `components/review/ShareTodayButton.tsx:46`, `components/review/ShareTodayButton.tsx:63`, `components/review/ShareTodayButton.tsx:75`, `components/review/ShareTodayButton.tsx:83`, `components/review/ShareTodayButton.tsx:90`, `components/review/ShareTodayButton.tsx:105`, `components/journey/MilestoneShareButton.tsx:152`, `components/journey/MilestoneShareButton.tsx:181`, `components/journey/MilestoneShareButton.tsx:189`, `components/journey/MilestoneShareButton.tsx:196`, `components/journey/MilestoneShareButton.tsx:211`, `components/review/ShareTodayButton.test.tsx:196`, `components/journey/MilestoneShareButton.test.tsx:226`, `components/journey/MilestoneShareButton.test.tsx:291`.
 
 ### Requirement: Daily summary text (baseline)
 
