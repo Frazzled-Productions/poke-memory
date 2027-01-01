@@ -791,13 +791,15 @@ describe("pullAndMerge: in-flight local grades during cloud pull (#2481)", () =>
     warn.mockRestore();
   });
 
-  it("fails closed on malformed JSON in IDB during an incremental pull without overwriting progress or advancing cursor", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  async function startSuspendedIncrementalPull(options?: { localStorageOnly?: boolean }) {
     const initialCards = buildSession(SEED, EVO_SEED).map((c) =>
       c.cardType === "name" && c.subjectKey === String(SEED[0].id)
         ? { ...c, state: { ...c.state, reps: 3, stability: 12, firstSeen: "2026-12-01", lastReview: "2026-12-19" } }
         : c,
     );
+    if (options?.localStorageOnly) {
+      vi.stubGlobal("indexedDB", undefined);
+    }
     await saveSession({ cards: initialCards, limits: DEFAULT_LIMITS });
     const prevCursor = "2026-12-20T10:00:00.000Z";
     saveSyncStatus({ ...loadSyncStatus(), lastPullAt: prevCursor, ownerUserId: "user-1" });
@@ -812,9 +814,14 @@ describe("pullAndMerge: in-flight local grades during cloud pull (#2481)", () =>
       }),
     ];
     const client = makeFakeClient({ cardRows: () => gate.promise });
-
     const pullPromise = pullAndMerge(client, "user-1");
     await new Promise((r) => setTimeout(r, 0));
+    return { prevCursor, gate, cloudDelta, pullPromise };
+  }
+
+  it("fails closed on malformed JSON in IDB during an incremental pull without overwriting progress or advancing cursor", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { prevCursor, gate, cloudDelta, pullPromise } = await startSuspendedIncrementalPull();
 
     // Corrupt the stored IDB session JSON while the incremental pull is in flight.
     const corruptRaw = '{"cards":[{"corrupt":';
@@ -828,6 +835,52 @@ describe("pullAndMerge: in-flight local grades during cloud pull (#2481)", () =>
     expect(loadSyncStatus().lastPullAt).toBe(prevCursor);
     expect(await db.get(STORE_KV, "poke-memory:review-session:v1")).toBe(corruptRaw);
     expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+    expect(dispatched.some((e) => e.type === SYNC_PULL_APPLIED_EVENT)).toBe(false);
+    warn.mockRestore();
+  });
+
+  it("fails closed on stored undefined in IDB during an incremental pull without overwriting storage or advancing cursor", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { prevCursor, gate, cloudDelta, pullPromise } = await startSuspendedIncrementalPull();
+
+    // Store an explicit undefined value under the session key (count === 1, get === undefined).
+    const db = await openAppDb();
+    await db.put(STORE_KV, undefined, "poke-memory:review-session:v1");
+
+    gate.resolve(cloudDelta);
+    expect(await pullPromise).toBe("error");
+
+    expect(loadSyncStatus().lastPullAt).toBe(prevCursor);
+    expect(await db.count(STORE_KV, "poke-memory:review-session:v1")).toBe(1);
+    expect(await db.get(STORE_KV, "poke-memory:review-session:v1")).toBeUndefined();
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+    expect(dispatched.some((e) => e.type === SYNC_PULL_APPLIED_EVENT)).toBe(false);
+    warn.mockRestore();
+  });
+
+  it("fails closed when localStorage.getItem throws during an incremental pull without overwriting progress or advancing cursor", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { prevCursor, gate, cloudDelta, pullPromise } = await startSuspendedIncrementalPull({
+      localStorageOnly: true,
+    });
+    const rawBefore = window.localStorage.getItem("poke-memory:review-session:v1");
+    expect(rawBefore).not.toBeNull();
+
+    // Make subsequent reads of the session key in localStorage throw.
+    const origGetItem = window.localStorage.getItem.bind(window.localStorage);
+    const getSpy = vi.spyOn(window.localStorage, "getItem").mockImplementation((key: string) => {
+      if (key === "poke-memory:review-session:v1") {
+        throw new DOMException("blocked", "SecurityError");
+      }
+      return origGetItem(key);
+    });
+
+    gate.resolve(cloudDelta);
+    expect(await pullPromise).toBe("error");
+
+    getSpy.mockRestore();
+    expect(loadSyncStatus().lastPullAt).toBe(prevCursor);
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBe(rawBefore);
     expect(dispatched.some((e) => e.type === SYNC_PULL_APPLIED_EVENT)).toBe(false);
     warn.mockRestore();
   });

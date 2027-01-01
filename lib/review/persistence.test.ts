@@ -781,11 +781,11 @@ describe("mergeSessionAtomic (#2481)", () => {
     warn.mockRestore();
   });
 
-  it("fails closed without invoking merge or overwriting storage when IDB holds malformed JSON or non-string data", async () => {
+  it("fails closed without invoking merge or overwriting storage when IDB holds malformed JSON, non-string data, or stored undefined", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const db = await idbModule.openAppDb();
 
-    for (const corruptValue of ["{not-valid-json", '{"cards":"bad"}', { corrupt: true }]) {
+    for (const corruptValue of ["{not-valid-json", '{"cards":"bad"}', { corrupt: true }, undefined]) {
       await db.put(idbModule.STORE_KV, corruptValue, "poke-memory:review-session:v1");
       const mergeFn = vi.fn(() => ({ cards: [makeNameCard()], limits: defaultLimits }));
 
@@ -794,9 +794,38 @@ describe("mergeSessionAtomic (#2481)", () => {
       expect(result).toEqual({ ok: false, reason: "unknown" });
       expect(mergeFn).not.toHaveBeenCalled();
       expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+      expect(await db.count(idbModule.STORE_KV, "poke-memory:review-session:v1")).toBe(1);
       expect(await db.get(idbModule.STORE_KV, "poke-memory:review-session:v1")).toEqual(corruptValue);
     }
 
+    warn.mockRestore();
+  });
+
+  it("fails closed when localStorage.getItem throws on the IDB-absent or fallback path", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const origGetItem = window.localStorage.getItem.bind(window.localStorage);
+    const setItemSpy = vi.spyOn(window.localStorage, "setItem");
+    vi.spyOn(window.localStorage, "getItem").mockImplementation((key: string) => {
+      if (key === "poke-memory:review-session:v1") {
+        throw new DOMException("blocked", "SecurityError");
+      }
+      return origGetItem(key);
+    });
+
+    const mergeFn = vi.fn(() => ({ cards: [makeNameCard()], limits: defaultLimits }));
+    const idbAbsentResult = await mergeSessionAtomic(mergeFn);
+
+    expect(idbAbsentResult).toEqual({ ok: false, reason: "unknown" });
+    expect(mergeFn).not.toHaveBeenCalled();
+    expect(setItemSpy).not.toHaveBeenCalled();
+
+    // Also fail closed on the no-IndexedDB fallback path.
+    vi.stubGlobal("indexedDB", undefined);
+    const fallbackResult = await mergeSessionAtomic(mergeFn);
+
+    expect(fallbackResult).toEqual({ ok: false, reason: "unknown" });
+    expect(mergeFn).not.toHaveBeenCalled();
+    expect(setItemSpy).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 

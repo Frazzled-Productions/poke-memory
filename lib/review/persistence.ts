@@ -530,19 +530,19 @@ type StrictSessionRead =
   | { ok: false };
 
 function readLocalStorageSessionStrict(): StrictSessionRead {
-  let lsRaw: string | null = null;
+  let lsRaw: string | null;
   try {
     lsRaw = window.localStorage.getItem(STORAGE_KEY);
   } catch {
-    return { ok: true, session: null };
+    return { ok: false };
   }
   if (lsRaw === null) return { ok: true, session: null };
   const parsed = parseSession(lsRaw);
   return parsed === null ? { ok: false } : { ok: true, session: parsed };
 }
 
-function parseAtomicCurrentSession(raw: unknown): StrictSessionRead {
-  if (raw === undefined) {
+function parseAtomicCurrentSession(raw: unknown, exists: boolean): StrictSessionRead {
+  if (!exists) {
     return readLocalStorageSessionStrict();
   }
   if (typeof raw !== "string") {
@@ -559,7 +559,7 @@ async function mergeSessionFallbackLS(
   if (found.kind === "unseen") return { ok: false, reason: "unseen" };
   if (pageIsStale()) return { ok: false, reason: "unknown" };
   if (!readLocalStorageSessionStrict().ok) {
-    console.warn("[poke-memory] mergeSessionAtomic: corrupt localStorage session, aborting merge");
+    console.warn("[poke-memory] mergeSessionAtomic: corrupt or unreadable localStorage session, aborting merge");
     return { ok: false, reason: "unknown" };
   }
   const before = found.session;
@@ -644,8 +644,8 @@ export async function mergeSessionAtomic(
     let mergeThrew = false;
     let mergeError: unknown;
     try {
-      const outcome = await idbTryUpdateKey<MergeSessionResult>(STORAGE_KEY, (raw) => {
-        const current = parseAtomicCurrentSession(raw);
+      const outcome = await idbTryUpdateKey<MergeSessionResult>(STORAGE_KEY, (raw, exists) => {
+        const current = parseAtomicCurrentSession(raw, exists);
         if (!current.ok) {
           console.warn("[poke-memory] mergeSessionAtomic: corrupt session record, aborting merge");
           return { action: "abort", result: { ok: false, reason: "unknown" } };

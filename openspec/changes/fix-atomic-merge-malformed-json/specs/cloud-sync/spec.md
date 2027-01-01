@@ -48,9 +48,9 @@ storage, or advancing cursors. A throwing `merge` callback SHALL propagate witho
 - **WHEN** the synchronous `merge` callback passed to `mergeSessionAtomic` throws an error
 - **THEN** the `readwrite` transaction aborts, the original error propagates without retrying `merge` on different data, IndexedDB stays enabled, `localStorage` is not written, and subsequent queued mutations continue normally
 
-#### Scenario: Malformed session JSON or non-string record in storage during incremental pull
+#### Scenario: Malformed session JSON, stored undefined, non-string IDB record, or throwing localStorage read during incremental pull
 
-- **WHEN** IndexedDB or `localStorage` contains malformed JSON, an invalid session schema, or a present non-string IDB record when `mergeSessionAtomic` runs during an incremental `pullAndMerge`
+- **WHEN** IndexedDB contains malformed JSON, an invalid session schema, or a present non-string record (including stored `undefined`), or `localStorage.getItem` returns malformed JSON or throws when `mergeSessionAtomic` runs during an incremental `pullAndMerge`
 - **THEN** `mergeSessionAtomic` aborts without invoking `merge` or overwriting storage, `pullAndMerge` returns `"error"`, and both the stored record and `lastPullAt` cursor are preserved
 
 #### Scenario: Actual IndexedDB open rejection during incremental pull

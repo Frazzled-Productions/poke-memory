@@ -125,24 +125,25 @@ function abortTxQuietly(tx: { abort: () => void }): void {
   }
 }
 
+type IdbUpdateOutcome<T> =
+  | { action: "put"; value: string; result: T }
+  | { action: "keep"; result: T }
+  | { action: "abort"; result: T };
+
+type IdbUpdateCompute<T> = (raw: unknown, exists: boolean) => IdbUpdateOutcome<T>;
+
 export async function idbUpdateKey<T>(
   db: IDBPDatabase,
   key: string,
-  compute: (raw: unknown) =>
-    | { action: "put"; value: string; result: T }
-    | { action: "keep"; result: T }
-    | { action: "abort"; result: T },
+  compute: IdbUpdateCompute<T>,
 ): Promise<T> {
   const tx = db.transaction(STORE_NAME, "readwrite");
   const done = tx.done;
   done.catch(() => {});
-  const raw: unknown = await tx.store.get(key);
-  let outcome:
-    | { action: "put"; value: string; result: T }
-    | { action: "keep"; result: T }
-    | { action: "abort"; result: T };
+  const [raw, count] = await Promise.all([tx.store.get(key), tx.store.count(key)]);
+  let outcome: IdbUpdateOutcome<T>;
   try {
-    outcome = compute(raw);
+    outcome = compute(raw, count > 0);
   } catch (err) {
     abortTxQuietly(tx);
     throw err;
@@ -166,10 +167,7 @@ export async function idbUpdateKey<T>(
  */
 export async function idbTryUpdateKey<T>(
   key: string,
-  compute: (raw: unknown) =>
-    | { action: "put"; value: string; result: T }
-    | { action: "keep"; result: T }
-    | { action: "abort"; result: T },
+  compute: IdbUpdateCompute<T>,
 ): Promise<T> {
   const wasAvailable = idbAvailable;
   let db: IDBPDatabase;
