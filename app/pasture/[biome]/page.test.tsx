@@ -5,7 +5,7 @@
  * call that was previously uninstrumented and failing the diff-coverage gate.
  */
 
-import { act } from "@testing-library/react";
+import { act, fireEvent } from "@testing-library/react";
 import { renderWithIntl, screen } from "@/components/test-utils/renderWithIntl";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
@@ -30,12 +30,23 @@ vi.mock("next/image", () => ({
 // Hoisted fixtures.
 // ---------------------------------------------------------------------------
 
-const { mockLoadSession, STABLE_SEED } = vi.hoisted(() => ({
-  mockLoadSession: vi.fn(),
+const { mockLoadSession, mockSeedRetry, mockSeedState, STABLE_SEED } = vi.hoisted(() => {
   // Stable object reference so the seed dep in useEffect doesn't trigger
   // a re-render loop when the mock is called on every render.
-  STABLE_SEED: { seedPokemon: [] as unknown[], seedEvolutionCards: [] as unknown[], seedReverseEvolutionCards: [] as unknown[] },
-}));
+  const STABLE_SEED = { seedPokemon: [] as unknown[], seedEvolutionCards: [] as unknown[], seedReverseEvolutionCards: [] as unknown[] };
+  const mockSeedRetry = vi.fn();
+  const mockSeedState: { seed: typeof STABLE_SEED | null; error: Error | null; retry: typeof mockSeedRetry } = {
+    seed: STABLE_SEED,
+    error: null,
+    retry: mockSeedRetry,
+  };
+  return {
+    mockLoadSession: vi.fn(),
+    mockSeedRetry,
+    mockSeedState,
+    STABLE_SEED,
+  };
+});
 
 vi.mock("@/lib/review/persistence", () => ({
   loadSession: mockLoadSession,
@@ -141,11 +152,7 @@ vi.mock("@/lib/pokemon/seed", () => ({
 }));
 
 vi.mock("@/lib/pokemon/SeedContext", () => ({
-  useSeed: () => ({
-    seed: STABLE_SEED,
-    error: null,
-    retry: vi.fn(),
-  }),
+  useSeed: () => mockSeedState,
 }));
 
 vi.mock("@/lib/srs/scheduler", () => ({
@@ -204,6 +211,9 @@ import { HABITAT_ZONES } from "@/lib/pasture/zones";
 beforeEach(() => {
   vi.clearAllMocks();
   mockLoadSession.mockResolvedValue(null);
+  mockSeedState.seed = STABLE_SEED;
+  mockSeedState.error = null;
+  mockSeedState.retry = mockSeedRetry;
 
   // jsdom does not implement window.matchMedia - provide a minimal stub so the
   // useIsLandscape hook inside BiomeLandscapePage does not throw.
@@ -383,5 +393,60 @@ describe("BiomeLandscapePage - the favourite's spot (#2187)", () => {
     });
 
     expect(await screen.findByRole("img", { name: "Pikachu, your favourite" })).toBeInTheDocument();
+  });
+});
+
+describe("BiomeLandscapePage - seed load failure (#2342)", () => {
+  it("shows an accessible error state with retry instead of a blank page when seed fails", async () => {
+    mockSeedState.seed = null;
+    mockSeedState.error = new Error("Failed to fetch seed");
+    const params = Promise.resolve({ biome: "grassland" });
+
+    await act(async () => {
+      renderWithIntl(<BiomeLandscapePage params={params} />);
+      await params;
+    });
+
+    expect(screen.getByRole("heading", { level: 1, name: "Grassland" })).toBeInTheDocument();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Could not load game data");
+    expect(alert).toHaveTextContent("Check your connection and try again.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(mockSeedRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("still returns notFound for an unknown biome even when seed load failed", async () => {
+    const { notFound } = await import("next/navigation");
+    mockSeedState.seed = null;
+    mockSeedState.error = new Error("Failed to fetch seed");
+    const params = Promise.resolve({ biome: "unknown-habitat-slug" });
+
+    await act(async () => {
+      renderWithIntl(<BiomeLandscapePage params={params} />);
+      await params;
+    });
+
+    expect(notFound).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["ja", "ゲームデータを読み込めませんでした", "再試行"],
+    ["zh-Hans", "无法加载游戏数据", "重试"],
+    ["zh-Hant", "無法載入遊戲資料", "再試一次"],
+  ] as const)("renders the seed error state in %s", async (locale, heading, retryLabel) => {
+    mockSeedState.seed = null;
+    mockSeedState.error = new Error("network");
+    const params = Promise.resolve({ biome: "grassland" });
+
+    await act(async () => {
+      renderWithIntl(<BiomeLandscapePage params={params} />, { locale });
+      await params;
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(heading);
+    fireEvent.click(screen.getByRole("button", { name: retryLabel }));
+    expect(mockSeedRetry).toHaveBeenCalledTimes(1);
   });
 });

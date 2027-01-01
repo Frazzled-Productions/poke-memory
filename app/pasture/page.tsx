@@ -32,6 +32,8 @@ import { getLocaleName, getTransliteration } from "@/lib/pokemon/localeNames";
 import type { PokemonNameLocale, TransliterationLocale } from "@/lib/pokemon/seed";
 import { OnboardingHint } from "@/components/onboarding/OnboardingHint";
 import { PageShell } from "@/components/ui/PageShell";
+import { SeedLoadError } from "@/components/ui/SeedLoadError";
+import { resolveSeedLoadPhase } from "@/lib/pokemon/seedLoadViewState";
 import { pageTitle } from "@/lib/utils/class-names";
 
 type Placement = {
@@ -158,7 +160,7 @@ export default function PasturePage() {
   const t = useTranslations("pasture");
   const { user, db } = useAuth();
   const { flags, anyFlagOn } = useSuperuser();
-  const { seed } = useSeed();
+  const { seed, error: seedError, retry: seedRetry } = useSeed();
   const [session, setSession] = useState<SavedSession | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [filters, setFilters] = useState<PastureFilters>(PASTURE_FILTERS_DEFAULT);
@@ -339,7 +341,24 @@ export default function PasturePage() {
     [session, db, user?.id, anyFlagOn],
   );
 
-  if (!loaded) {
+  const phase = resolveSeedLoadPhase({
+    seed,
+    error: seedError,
+    dataReady: loaded,
+  });
+
+  if (phase === "error") {
+    return (
+      <PageShell width="wide">
+        <h1 className={`mb-6 ${pageTitle}`}>
+          {t("title")}
+        </h1>
+        <SeedLoadError onRetry={seedRetry} />
+      </PageShell>
+    );
+  }
+
+  if (phase === "loading") {
     // Render nothing until the client reads localStorage - avoids a flash of
     // the empty state on first paint for users who have mastered cards.
     return null;

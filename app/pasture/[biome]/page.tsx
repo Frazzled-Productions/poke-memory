@@ -6,21 +6,22 @@ import { notFound } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { loadSession, saveSession, STORAGE_KEY as SESSION_STORAGE_KEY } from "@/lib/review/persistence";
 import { filterMastered } from "@/lib/pasture/arrivals";
-import { HABITAT_ZONES } from "@/lib/pasture/zones";
+import { HABITAT_ZONES, type AnchorSlot, type SubRegion } from "@/lib/pasture/zones";
 import { assignAnchors } from "@/lib/pasture/assign";
 import { biomeStats } from "@/lib/pasture/stats";
 import { PastureZone } from "@/components/pasture/PastureZone";
 import { useSuperuser } from "@/lib/superuser/SuperuserContext";
 import { useLocalStorageKey } from "@/lib/hooks/useLocalStorageKey";
-import { hydrateSession } from "@/lib/review/session";
-import type { NameReviewCard } from "@/lib/review/session";
-import type { AnchorSlot, SubRegion } from "@/lib/pasture/zones";
+import { hydrateSession, type NameReviewCard } from "@/lib/review/session";
 import { useSeed } from "@/lib/pokemon/SeedContext";
 import { initialReviewState } from "@/lib/srs/scheduler";
 import { loadSettings, SETTINGS_SAVED_EVENT } from "@/lib/settings/persistence";
-import { mutedTextXs } from "@/lib/utils/class-names";
+import { mutedTextXs, pageTitle } from "@/lib/utils/class-names";
 import { useLocalePokemonName } from "@/lib/i18n/useLocalePokemonName";
 import { usePokemonLocaleContext } from "@/lib/i18n/PokemonLocaleContext";
+import { resolveSeedLoadPhase } from "@/lib/pokemon/seedLoadViewState";
+import { PageShell } from "@/components/ui/PageShell";
+import { SeedLoadError } from "@/components/ui/SeedLoadError";
 
 type Placement = {
   card: NameReviewCard;
@@ -111,7 +112,7 @@ export default function BiomeLandscapePage({
   const router = useRouter();
   const t = useTranslations("pasture");
   const { flags } = useSuperuser();
-  const { seed } = useSeed();
+  const { seed, error: seedError, retry: seedRetry } = useSeed();
   const isLandscape = useIsLandscape();
   const [masteredCards, setMasteredCards] = useState<NameReviewCard[] | null>(
     null,
@@ -194,8 +195,23 @@ export default function BiomeLandscapePage({
   // Not a recognised habitat - render a 404.
   if (!zone) return notFound();
 
+  const phase = resolveSeedLoadPhase({
+    seed,
+    error: seedError,
+    dataReady: masteredCards !== null,
+  });
+
+  if (phase === "error") {
+    return (
+      <PageShell width="wide">
+        <h1 className={`mb-6 ${pageTitle}`}>{zone.label}</h1>
+        <SeedLoadError onRetry={seedRetry} />
+      </PageShell>
+    );
+  }
+
   // Still loading from localStorage - render nothing to avoid flash.
-  if (masteredCards === null) return null;
+  if (phase === "loading" || masteredCards === null) return null;
 
   // Filter to just this biome's cards.
   const biomeCards = masteredCards.filter(
