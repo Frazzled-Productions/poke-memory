@@ -36,6 +36,15 @@ vi.mock("@/lib/stats/derive", () => ({
   isMastered: (...args: unknown[]) => mockIsMastered(...args),
 }));
 
+const mockPokemonLocale = { value: "en" as "en" | "ja" | "zh-Hans" | "zh-Hant" };
+vi.mock("@/lib/i18n/PokemonLocaleContext", () => ({
+  usePokemonLocaleContext: () => ({
+    locale: mockPokemonLocale.value,
+    languagesEnabled: true,
+    learningLocales: ["en", "ja", "zh-Hans", "zh-Hant"],
+  }),
+}));
+
 // ---------------------------------------------------------------------------
 
 import { useCardClass } from "@/lib/review/useCardClass";
@@ -91,6 +100,7 @@ function makeSettings(masteryRepetitions = 3) {
 // ---------------------------------------------------------------------------
 
 beforeEach(() => {
+  mockPokemonLocale.value = "en";
   mockLoadSession.mockReset();
   mockLoadSettings.mockReset();
   mockClassifyCard.mockReset();
@@ -236,5 +246,48 @@ describe("useCardClass", () => {
       expect(result.current).toBe("locked");
     });
     expect(mockClassifyCard).not.toHaveBeenCalled();
+  });
+
+  it.each(["ja", "zh-Hans", "zh-Hant"] as const)(
+    "selects the active %s locale card instead of an unseen English row (#2290/#2344)",
+    async (locale) => {
+      mockPokemonLocale.value = locale;
+      const unseenEn = { ...makeNameCard(1), locale: "en" as const };
+      const seenLocale = {
+        ...makeNameCard(1, { firstSeen: "2026-04-14", lastReview: null, learningStep: 0 }),
+        locale,
+      };
+      mockLoadSession.mockResolvedValue({ cards: [unseenEn, seenLocale], limits: {} });
+      mockClassifyCard.mockImplementation((c: { state: { firstSeen: string | null } }) =>
+        c.state.firstSeen ? "learning" : "locked",
+      );
+
+      const { result } = renderHook(() => useCardClass(1));
+
+      await waitFor(() => {
+        expect(result.current).toBe("learning");
+      });
+      expect(mockClassifyCard).toHaveBeenCalledWith(seenLocale);
+    },
+  );
+
+  it("keeps the active English locale locked when only a Japanese card has been seen (#2290/#2344)", async () => {
+    mockPokemonLocale.value = "en";
+    const unseenEn = { ...makeNameCard(1), locale: "en" as const };
+    const seenJa = {
+      ...makeNameCard(1, { firstSeen: "2026-04-14", lastReview: null, learningStep: 0 }),
+      locale: "ja" as const,
+    };
+    mockLoadSession.mockResolvedValue({ cards: [seenJa, unseenEn], limits: {} });
+    mockClassifyCard.mockImplementation((c: { state: { firstSeen: string | null } }) =>
+      c.state.firstSeen ? "learning" : "locked",
+    );
+
+    const { result } = renderHook(() => useCardClass(1));
+
+    await waitFor(() => {
+      expect(result.current).toBe("locked");
+    });
+    expect(mockClassifyCard).toHaveBeenCalledWith(unseenEn);
   });
 });

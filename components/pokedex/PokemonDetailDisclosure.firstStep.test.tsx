@@ -13,6 +13,7 @@
 import { screen, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderWithIntl } from "@/components/test-utils/renderWithIntl";
+import type { AppLocale } from "@/i18n/locales";
 import { initialReviewState, nextReview } from "@/lib/srs/scheduler";
 import { computeStats } from "@/lib/stats/derive";
 import { computePerGameStats } from "@/lib/stats/per-game";
@@ -51,14 +52,49 @@ vi.mock("@/lib/superuser/SuperuserContext", () => ({
   useSuperuser: () => ({ flags: { pretendAllMastered: false } }),
 }));
 
+const { mockPokemonLocale, mockLoadSession, mockSaveSession } = vi.hoisted(() => ({
+  mockPokemonLocale: { value: "en" as AppLocale },
+  mockLoadSession: vi.fn(),
+  mockSaveSession: vi.fn().mockResolvedValue({ ok: true }),
+}));
+
 vi.mock("@/lib/i18n/PokemonLocaleContext", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/i18n/PokemonLocaleContext")>()),
   usePokemonLocaleContext: () => ({
-    locale: "en",
-    languagesEnabled: false,
-    learningLocales: ["en"],
+    locale: mockPokemonLocale.value,
+    languagesEnabled: true,
+    learningLocales: ["en", "ja", "zh-Hans", "zh-Hant"],
   }),
 }));
+
+vi.mock("@/lib/pokemon/localeNames", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/pokemon/localeNames")>();
+  const mockEntries = new Map([
+    [
+      1,
+      {
+        speciesId: 1,
+        nameByLocale: { ja: "フシギダネ", "zh-Hans": "妙蛙种子", "zh-Hant": "妙蛙種子" },
+        transliterationByLocale: {},
+      },
+    ],
+    [
+      4,
+      {
+        speciesId: 4,
+        nameByLocale: { ja: "ヒトカゲ", "zh-Hans": "小火龙", "zh-Hant": "小火龍" },
+        transliterationByLocale: {},
+      },
+    ],
+  ]);
+  return {
+    ...actual,
+    loadLocaleNames: () => Promise.resolve(mockEntries),
+    getLocaleName: (speciesId: number, locale: "ja" | "zh-Hans" | "zh-Hant") =>
+      mockEntries.get(speciesId)?.nameByLocale[locale],
+    getLocaleNamesSnapshot: () => mockEntries,
+  };
+});
 
 vi.mock("@/lib/pokemon/facts", () => ({
   getPokemonFacts: () => [],
@@ -68,11 +104,6 @@ vi.mock("@/lib/pokemon/facts", () => ({
 
 vi.mock("@/lib/timeline/useSpeciesMasteryDate", () => ({
   useSpeciesMasteryDate: () => null,
-}));
-
-const { mockLoadSession, mockSaveSession } = vi.hoisted(() => ({
-  mockLoadSession: vi.fn(),
-  mockSaveSession: vi.fn().mockResolvedValue({ ok: true }),
 }));
 
 vi.mock("@/lib/review/persistence", () => ({
@@ -157,6 +188,7 @@ const TODAY = "2026-04-14";
 const EXPECTED_DATE = formatDate(TODAY, "dmy", "UTC");
 
 beforeEach(() => {
+  mockPokemonLocale.value = "en";
   mockLoadSession.mockReset();
 });
 
@@ -306,5 +338,208 @@ describe("PokemonDetailDisclosure - first learning step integration (#2344)", ()
     expect(perGame).toEqual([
       { slug: "red-blue", total: 2, introduced: 1, mastered: 0 },
     ]);
+  });
+
+  const EXPECTED_BULBASAUR_NAME: Record<AppLocale, string> = {
+    en: "Bulbasaur",
+    ja: "フシギダネ",
+    "zh-Hans": "妙蛙种子",
+    "zh-Hant": "妙蛙種子",
+  };
+
+  const EXPECTED_CHROME: Record<
+    AppLocale,
+    {
+      introducedOne: string;
+      introducedZero: string;
+      learningTile: (name: string) => string;
+      lockedTile004: string;
+      lockedTile001: string;
+      legLearning: string;
+    }
+  > = {
+    en: {
+      introducedOne: "1 / 2 introduced",
+      introducedZero: "0 / 2 introduced",
+      learningTile: (name) => `${name}, learning`,
+      lockedTile004: "Pokémon #004, locked",
+      lockedTile001: "Pokémon #001, locked",
+      legLearning: "Learning",
+    },
+    ja: {
+      introducedOne: "1 / 2 表示済み",
+      introducedZero: "0 / 2 表示済み",
+      learningTile: (name) => `${name}、学習中`,
+      lockedTile004: "ポケモン #004、ロック中",
+      lockedTile001: "ポケモン #001、ロック中",
+      legLearning: "学習中",
+    },
+    "zh-Hans": {
+      introducedOne: "1 / 2 已引入",
+      introducedZero: "0 / 2 已引入",
+      learningTile: (name) => `${name}，学习中`,
+      lockedTile004: "宝可梦 #004，已锁定",
+      lockedTile001: "宝可梦 #001，已锁定",
+      legLearning: "学习中",
+    },
+    "zh-Hant": {
+      introducedOne: "1 / 2 已引入",
+      introducedZero: "0 / 2 已引入",
+      learningTile: (name) => `${name}，學習中`,
+      lockedTile004: "寶可夢 #004，已鎖定",
+      lockedTile001: "寶可夢 #001，已鎖定",
+      legLearning: "學習中",
+    },
+  };
+
+  it.each([
+    // Same-axis non-English guest sessions (exact Karasu Chromium repro for ja, zh-Hans, zh-Hant)
+    { appLocale: "ja" as AppLocale, pokemonLocale: "ja" as AppLocale },
+    { appLocale: "zh-Hans" as AppLocale, pokemonLocale: "zh-Hans" as AppLocale },
+    { appLocale: "zh-Hant" as AppLocale, pokemonLocale: "zh-Hant" as AppLocale },
+    // Cross-axis combinations covering every appLocale and every pokemonNameLocale (docs/testing.md)
+    { appLocale: "en" as AppLocale, pokemonLocale: "ja" as AppLocale },
+    { appLocale: "ja" as AppLocale, pokemonLocale: "zh-Hant" as AppLocale },
+    { appLocale: "zh-Hans" as AppLocale, pokemonLocale: "en" as AppLocale },
+    { appLocale: "zh-Hant" as AppLocale, pokemonLocale: "zh-Hans" as AppLocale },
+  ])(
+    "does not let an unseen English row overwrite the first-Good tile across grid, header, detail, and Stats (app=$appLocale, names=$pokemonLocale)",
+    async ({ appLocale, pokemonLocale }) => {
+      mockPokemonLocale.value = pokemonLocale;
+      const now = new Date(`${TODAY}T12:00:00Z`);
+      const firstGoodState = nextReview(initialReviewState(now), 4, now);
+      const unseenState = initialReviewState(now);
+
+      // Include an unseen English row BOTH before (for useCardClass.find order)
+      // and omit/include English rows to catch hydrateSession appending unseen en.
+      const sessionCards =
+        pokemonLocale === "en"
+          ? [
+              {
+                ...BULBASAUR,
+                cardType: "name" as const,
+                subjectKey: "1",
+                locale: "en" as const,
+                state: firstGoodState,
+              },
+              {
+                ...CHARMANDER,
+                cardType: "name" as const,
+                subjectKey: "4",
+                locale: "en" as const,
+                state: unseenState,
+              },
+            ]
+          : [
+              // Unseen English row precedes the seen non-English row AND no English
+              // row for Charmander so hydrateSession would append en if locale-unaware.
+              {
+                ...BULBASAUR,
+                cardType: "name" as const,
+                subjectKey: "1",
+                locale: "en" as const,
+                state: unseenState,
+              },
+              {
+                ...BULBASAUR,
+                cardType: "name" as const,
+                subjectKey: "1",
+                locale: pokemonLocale,
+                state: firstGoodState,
+              },
+              {
+                ...CHARMANDER,
+                cardType: "name" as const,
+                subjectKey: "4",
+                locale: pokemonLocale,
+                state: unseenState,
+              },
+            ];
+
+      mockLoadSession.mockResolvedValue({
+        cards: sessionCards,
+        limits: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+      });
+
+      const chrome = EXPECTED_CHROME[appLocale];
+      const expectedName = EXPECTED_BULBASAUR_NAME[pokemonLocale];
+
+      // 1. Pokédex page + real unmocked grid: header count and tile class MUST both agree.
+      const gridView = renderWithIntl(<PokedexPage />, { locale: appLocale });
+      expect(await screen.findByText(chrome.introducedOne)).toBeInTheDocument();
+      expect(
+        await screen.findByRole("link", { name: chrome.learningTile(expectedName) }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("link", { name: chrome.lockedTile001 }),
+      ).toBeNull();
+      expect(
+        screen.getByRole("link", { name: chrome.lockedTile004 }),
+      ).toBeInTheDocument();
+      gridView.unmount();
+
+      // 2. Detail disclosure: unlocked with localised name + Learning status.
+      const detailView = renderWithIntl(<PokemonDetailDisclosure pokemon={BULBASAUR} />, {
+        locale: appLocale,
+      });
+      expect(await screen.findByRole("heading", { name: expectedName })).toBeInTheDocument();
+      expect(screen.getByText(chrome.legLearning)).toBeInTheDocument();
+      detailView.unmount();
+
+      // 3. Stats & per-game tallies in pokemonLocale agree with grid & header.
+      const stats = computeStats(sessionCards, TODAY, 10, false, pokemonLocale);
+      expect(stats.introduced).toBe(1);
+      expect(stats.learning).toBe(1);
+      expect(stats.locked).toBe(1);
+      expect(computePerGameStats(sessionCards, [BULBASAUR, CHARMANDER], false, pokemonLocale)).toEqual([
+        { slug: "red-blue", total: 2, introduced: 1, mastered: 0 },
+      ]);
+    },
+  );
+
+  it("keeps grid, header, detail, and Stats aligned at 0 introduced when viewing English with only a Japanese first-Good row (#2290/#2344)", async () => {
+    mockPokemonLocale.value = "en";
+    const now = new Date(`${TODAY}T12:00:00Z`);
+    const firstGoodState = nextReview(initialReviewState(now), 4, now);
+    const unseenState = initialReviewState(now);
+
+    const sessionCards = [
+      {
+        ...BULBASAUR,
+        cardType: "name" as const,
+        subjectKey: "1",
+        locale: "ja" as const,
+        state: firstGoodState,
+      },
+      {
+        ...BULBASAUR,
+        cardType: "name" as const,
+        subjectKey: "1",
+        locale: "en" as const,
+        state: unseenState,
+      },
+      {
+        ...CHARMANDER,
+        cardType: "name" as const,
+        subjectKey: "4",
+        locale: "en" as const,
+        state: unseenState,
+      },
+    ];
+
+    mockLoadSession.mockResolvedValue({
+      cards: sessionCards,
+      limits: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+    });
+
+    const gridView = renderWithIntl(<PokedexPage />, { locale: "en" });
+    expect(await screen.findByText("0 / 2 introduced")).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Pokémon #001, locked" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Pokémon #004, locked" })).toBeInTheDocument();
+    gridView.unmount();
+
+    const stats = computeStats(sessionCards, TODAY, 10, false, "en");
+    expect(stats.introduced).toBe(0);
+    expect(stats.locked).toBe(2);
   });
 });

@@ -2,16 +2,20 @@
 
 ### Requirement: Grid class comes from the name card, and is not language-aware (baseline)
 
-The page SHALL class each tile from a name card only: `locked` while both `firstSeen` and `lastReview` are null, `mastered` at stability of at least 21 days, otherwise `learning`, and `locked` when there is no card. It hydrates with no language, so `hydrateSession` adds an `en` name card for every species without one, and the last name card for an id SHALL decide its class. This looks wrong for anyone studying in another language: #2290. It also differs from the detail page: #2296.
+The page SHALL hydrate and build sessions with the active Pokémon-name locale and class each tile
+from the active locale's name card via `derivePokedexGridProgress`: `locked` while both `firstSeen`
+and `lastReview` are null, `mastered` at stability of at least 21 days, otherwise `learning`, and
+`locked` when there is no card. An unseen row in another locale (such as `en`) SHALL NOT overwrite a
+seen row in `ja`, `zh-Hans`, or `zh-Hant` (#2290/#2344).
 
 #### Scenario: Only a Japanese card exists
 
-- **WHEN** a species has one reviewed `ja` name card and no `en` card
-- **THEN** an unseen `en` card is appended and the tile reads `locked`
+- **WHEN** a species has one first-step or reviewed `ja` name card and no `en` card while studying in `ja`
+- **THEN** hydration uses `ja`, no unseen `en` card overwrites the tile, and the tile reads `learning` (or `mastered`)
 
 #### Scenario: First learning step
 
-- **WHEN** a new card is graded Good and enters learning step 0
+- **WHEN** a new card is graded Good and enters learning step 0 in any supported locale (`en`, `ja`, `zh-Hans`, `zh-Hant`)
 - **THEN** `firstSeen` is set, `lastReview` stays null, and the tile reads `learning`
 
 #### Scenario: Healed session is saved
@@ -21,17 +25,19 @@ The page SHALL class each tile from a name card only: `locked` while both `first
 
 ### Requirement: Introduced count (baseline)
 
-The header SHALL show introduced species out of the default-form total, where introduced counts name cards whose class is not `locked` (`firstSeen` or `lastReview` set), across every language and including alternate forms.
+The header SHALL show introduced default-form species out of the default-form total for the active
+Pokémon-name locale, derived from the same `derivePokedexGridProgress` tile list so header tallies
+and unlocked grid tiles always agree (#2290/#2344).
 
 #### Scenario: Same species in two languages
 
 - **WHEN** a species has reviewed `en` and `ja` name cards
-- **THEN** it adds two to the introduced count (#2290)
+- **THEN** it counts once in the active locale's introduced tally, matching the single unlocked tile
 
 #### Scenario: Species in first learning step
 
-- **WHEN** a species has a name card with `firstSeen` set and `lastReview` null
-- **THEN** it counts as introduced in the header and matches the tile class
+- **WHEN** a species has a name card in the active locale with `firstSeen` set and `lastReview` null
+- **THEN** it counts as introduced in the header and matches the tile class, detail disclosure, and Stats tallies
 
 ### Requirement: Journey line and leg status (baseline)
 

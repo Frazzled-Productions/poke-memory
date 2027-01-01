@@ -11,11 +11,8 @@ import { loadSession, saveSession, STORAGE_KEY as SESSION_STORAGE_KEY } from "@/
 import { useSeed } from "@/lib/pokemon/SeedContext";
 import { resolveSeedLoadPhase } from "@/lib/pokemon/seedLoadViewState";
 import { SeedLoadError } from "@/components/ui/SeedLoadError";
-import { classifyCard } from "@/lib/stats/derive";
-import type { CardClass } from "@/lib/stats/derive";
-import type { MasteryProgress } from "@/lib/pokedex/sort";
-import { loadSettings } from "@/lib/settings/persistence";
-import type { PokemonCellData } from "@/lib/pokemon/filter";
+import { usePokemonLocaleContext } from "@/lib/i18n/PokemonLocaleContext";
+import { derivePokedexGridProgress } from "@/lib/pokedex/speciesProgress";
 import { useLocalStorageKey } from "@/lib/hooks/useLocalStorageKey";
 import { LoadingSkeleton } from "@/components/pokedex/PokedexGrid";
 import PokedexFiltered from "@/components/pokedex/PokedexFiltered";
@@ -23,6 +20,7 @@ import PokedexFiltered from "@/components/pokedex/PokedexFiltered";
 export default function PokedexPage() {
   const t = useTranslations("pokedex");
   const format = useFormatter();
+  const { locale } = usePokemonLocaleContext();
   const { seed, error: seedError, retry: seedRetry } = useSeed();
   const [cards, setCards] = useState<ReviewableCard[] | null>(null);
   const storageVersion = useLocalStorageKey(SESSION_STORAGE_KEY);
@@ -35,22 +33,33 @@ export default function PokedexPage() {
   useEffect(() => {
     if (seed === null) return;
     const currentSeed = seed; // capture non-null reference for async closure
+    let cancelled = false;
     async function load() {
       const saved = await loadSession();
+      if (cancelled) return;
       if (saved !== null) {
-        const { cards: hydrated, anyHealed } = hydrateSession(saved.cards, currentSeed.seedPokemon, []);
+        const { cards: hydrated, anyHealed } = hydrateSession(
+          saved.cards,
+          currentSeed.seedPokemon,
+          [],
+          new Date(),
+          { locale },
+        );
         // Persist healed cards so the fixed point is durable across all entry
         // points, not only Practice (#1506).
         if (anyHealed) {
           await saveSession({ cards: hydrated, limits: saved.limits });
         }
-        setCards(hydrated);
+        if (!cancelled) setCards(hydrated);
       } else {
-        setCards(buildSession(currentSeed.seedPokemon, []));
+        setCards(buildSession(currentSeed.seedPokemon, [], undefined, { locale }));
       }
     }
     void load();
-  }, [storageVersion, seed]);
+    return () => {
+      cancelled = true;
+    };
+  }, [storageVersion, seed, locale]);
 
   // Default forms only - one tile per species. Memoised so unrelated re-renders
   // do not rebuild all 1,025 PokemonCellData objects and defeat downstream memoisation.
@@ -62,37 +71,10 @@ export default function PokedexPage() {
     [seed],
   );
 
-  const { introduced, enrichedPokemon } = useMemo(() => {
-    const cardClassById = new Map<number, CardClass>();
-    const masteryProgressById = new Map<number, MasteryProgress>();
-    let introducedCount = 0;
-
-    if (cards !== null) {
-      for (const card of cards) {
-        if (card.cardType !== "name") continue;
-        const cardClass = classifyCard(card);
-        cardClassById.set(card.id, cardClass);
-        if (cardClass !== "locked") {
-          introducedCount += 1;
-          masteryProgressById.set(card.id, {
-            reps: card.state.reps,
-            scheduledDays: card.state.scheduledDays,
-          });
-        }
-      }
-    }
-
-    const enriched: PokemonCellData[] = defaultFormPokemon.map((p) => {
-      const progress = masteryProgressById.get(p.id);
-      return {
-        ...p,
-        cardClass: cardClassById.get(p.id) ?? "locked",
-        ...(progress !== undefined ? { masteryProgress: progress } : {}),
-      };
-    });
-
-    return { introduced: introducedCount, enrichedPokemon: enriched };
-  }, [cards, defaultFormPokemon]);
+  const { introduced, enrichedPokemon } = useMemo(
+    () => derivePokedexGridProgress(cards, defaultFormPokemon, locale),
+    [cards, defaultFormPokemon, locale],
+  );
 
   return (
     <PageShell width="wide">
