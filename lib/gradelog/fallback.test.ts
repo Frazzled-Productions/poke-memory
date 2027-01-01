@@ -177,6 +177,25 @@ describe("grade-log fallback reconciliation (#2336)", () => {
       tombstones: [],
       authoritative: true,
     });
+
+    // Brand-new authoritative replacement while Tab A removed e1: e1 stays deleted.
+    const newerReplWithUndo = reconcileConcurrentAuthoritativeFallback({
+      committedIdbLog: [],
+      appliedBefore: null,
+      concurrentLs: {
+        entries: [e1, e4TabB],
+        tombstones: [],
+        authoritative: true,
+        replacementId: "r2",
+      },
+      committedMeta: { removedOccurredAt: e1.occurredAt },
+    });
+    expect(newerReplWithUndo).toEqual({
+      entries: [e4TabB],
+      tombstones: [e1.occurredAt],
+      authoritative: true,
+      replacementId: "r2",
+    });
   });
 
   it("selects the right fallback base across idbSnapshot, lsRecord, cachedLog, and empty states", () => {

@@ -404,20 +404,21 @@ async function atomicUpdateGradeLog(
         // A concurrent tab updated the localStorage fallback while our IDB
         // commit was in flight. If that fallback is authoritative, leaving it
         // untouched would cause reload to replace IDB with the fallback and
-        // lose our committed append (#2336). Reconcile both writes into IDB
-        // (or downgrade into localStorage if the follow-up IDB commit fails).
+        // lose our committed append or resurrect an undo (#2336). Retry
+        // reconciling into IDB, and on exhaustion or follow-up IDB failure
+        // re-read localStorage fresh to persist a reconciled fallback (or
+        // return null if that save also fails).
         let prevFallback = lsFallback;
+        let reconciled = false;
+
         for (let attempt = 0; attempt < 3; attempt++) {
           const lsRawNow = readRawFallbackLS();
           const lsNow = lsRawNow !== null ? parseFallbackRecord(lsRawNow) : null;
-          if (lsNow === null || !lsNow.authoritative) break;
+          if (lsNow === null || !lsNow.authoritative) {
+            reconciled = true;
+            break;
+          }
 
-          const reconciledFallback = reconcileConcurrentAuthoritativeFallback({
-            committedIdbLog: latestFinalLog,
-            appliedBefore: prevFallback,
-            concurrentLs: lsNow,
-            committedMeta: meta,
-          });
           try {
             await idbUpdateKey(db, STORAGE_KEY, (rawNow) => {
               const idbNow = typeof rawNow === "string" ? parseGradeLog(rawNow) : latestFinalLog;
@@ -436,17 +437,35 @@ async function atomicUpdateGradeLog(
             });
             concurrentLsChange = finalizeFallbackAfterIdbCommit(lsRawNow);
             prevFallback = lsNow;
-            if (!concurrentLsChange) break;
+            if (!concurrentLsChange) {
+              reconciled = true;
+              break;
+            }
           } catch (reconcileErr) {
             console.warn(
               "[poke-memory] concurrent authoritative fallback reconcile failed, updating localStorage:",
               reconcileErr,
             );
             idbTurnOff(STORAGE_KEY);
-            saveGradeLogLS(reconciledFallback);
-            latestFinalLog = reconciledFallback.entries;
-            concurrentLsChange = true;
             break;
+          }
+        }
+
+        if (!reconciled) {
+          const freshLs = readFallbackRecordLS();
+          if (freshLs !== null && freshLs.authoritative) {
+            const freshReconciled = reconcileConcurrentAuthoritativeFallback({
+              committedIdbLog: latestFinalLog,
+              appliedBefore: prevFallback,
+              concurrentLs: freshLs,
+              committedMeta: meta,
+            });
+            if (!saveGradeLogLS(freshReconciled)) {
+              cachedGradeLog = null;
+              return null;
+            }
+            latestFinalLog = freshReconciled.entries;
+            concurrentLsChange = true;
           }
         }
       }

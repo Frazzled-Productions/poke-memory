@@ -191,21 +191,21 @@ export function reconcileConcurrentAuthoritativeFallback(input: {
 }): GradeLogFallbackRecord {
   const { committedIdbLog, appliedBefore, concurrentLs, committedMeta } = input;
   const removed = committedMeta?.removedOccurredAt;
+  const tombstoneSet = new Set<number>(concurrentLs.tombstones);
+  if (removed !== undefined) {
+    tombstoneSet.add(removed);
+  }
+  const tombstones = Array.from(tombstoneSet).sort((a, b) => a - b);
+  const filteredEntries =
+    removed !== undefined
+      ? concurrentLs.entries.filter((e) => e.occurredAt !== removed)
+      : concurrentLs.entries;
   const sameReplacement =
     appliedBefore !== null &&
     appliedBefore.authoritative &&
     appliedBefore.replacementId === concurrentLs.replacementId;
 
   if (sameReplacement) {
-    const tombstoneSet = new Set<number>(concurrentLs.tombstones);
-    if (removed !== undefined) {
-      tombstoneSet.add(removed);
-    }
-    const tombstones = Array.from(tombstoneSet).sort((a, b) => a - b);
-    const filteredEntries =
-      removed !== undefined
-        ? concurrentLs.entries.filter((e) => e.occurredAt !== removed)
-        : concurrentLs.entries;
     const merged = reconcileGradeLogStores(committedIdbLog, {
       entries: filteredEntries,
       tombstones,
@@ -220,20 +220,20 @@ export function reconcileConcurrentAuthoritativeFallback(input: {
 
   const added = committedMeta?.addedOccurredAt;
   const addedEntries =
-    added !== undefined && !concurrentLs.tombstones.includes(added)
+    added !== undefined && !tombstoneSet.has(added)
       ? committedIdbLog.filter((e) => e.occurredAt === added)
       : [];
   const merged =
     addedEntries.length > 0
       ? reconcileGradeLogStores(addedEntries, {
-          entries: concurrentLs.entries,
-          tombstones: concurrentLs.tombstones,
+          entries: filteredEntries,
+          tombstones,
           authoritative: false,
         })
-      : concurrentLs.entries;
+      : filteredEntries;
   return {
     entries: merged,
-    tombstones: concurrentLs.tombstones,
+    tombstones,
     authoritative: true,
     ...(concurrentLs.replacementId !== undefined
       ? { replacementId: concurrentLs.replacementId }
