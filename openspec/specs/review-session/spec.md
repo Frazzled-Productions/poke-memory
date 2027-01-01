@@ -145,9 +145,9 @@ clear on grade and on unmount, and undo SHALL set it again.
 ### Requirement: Saved sessions live in IndexedDB with a localStorage fallback (baseline)
 
 Which store is read and written is owned by `local-data-and-backup`. A `localStorage` write failure SHALL return
-`quota` or `unknown` rather than throw, and a save on the server SHALL do nothing. Any failed result SHALL set the
-dismissible storage banner, including `unknown`, and the next successful save SHALL clear it. Only card screens render
-the banner; the countdown and end screens have no slot for it, which looks like a bug (#2346).
+`quota` or `unknown` rather than throw, and a save on the server SHALL do nothing. Any failed result SHALL show the
+dismissible storage banner until the next successful save clears it. Active cards render it in the top floating
+overlay; countdown and end screens reserve in-flow space so it never obscures the timer, summary, or game prompt.
 
 #### Scenario: Private browsing with no IndexedDB
 - **WHEN** IndexedDB is unavailable
@@ -163,9 +163,7 @@ the banner; the countdown and end screens have no slot for it, which looks like 
 
 #### Scenario: Last card's save fails
 - **WHEN** the save of the last card in play fails
-- **THEN** the end screen shows with no banner (#2346)
-
-<!-- source: lib/review/persistence.ts:292-324; lib/review/persistence.ts:338-358; lib/review/persistence.ts:436-465; lib/review/useStorageQuota.ts:12-28; RS:3142; RS:3274; RS:3389; RS:2162-2181; RS:2333-2405; lib/review/persistence.test.ts:243; lib/review/persistence.test.ts:318; lib/review/persistence.test.ts:376; lib/review/persistence.test.ts:421; lib/review/persistence.test.ts:498 -->
+- **THEN** the countdown or end screen (summary or Higher or Lower) renders the dismissible storage banner in reserved in-flow space above the timer, summary, or game prompt without overlapping them
 
 ### Requirement: Saved data is checked whole and migrated on read (baseline)
 
