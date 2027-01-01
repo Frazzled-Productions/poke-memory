@@ -128,11 +128,11 @@ Evidence: `components/IdbMigration.tsx:11-14`; `lib/idb/db.ts:135`, `:148-193`;
 
 ### Requirement: The session and grade log are read from IndexedDB first (baseline)
 
-`loadSession` and `loadGradeLog` SHALL read IndexedDB while it is available and SHALL read localStorage
-only when it is off or holds nothing for that key. `saveSession` SHALL write to IndexedDB, or to
-localStorage when it is off or the write fails. Grade-log writes go to localStorage only when IndexedDB was
-already off before the write, so a write that fails is not retried there. The localStorage grade log SHALL
-be trimmed oldest-first to 4.5 MB, keeping at least 100 entries.
+`loadSession` and `loadGradeLog` SHALL read IndexedDB while available; `loadSession` SHALL read
+localStorage only when IndexedDB is off or empty, while `loadGradeLog` SHALL reconcile any localStorage
+fallback copy with IndexedDB. `saveSession` and grade-log writes SHALL fall back to localStorage when
+IndexedDB is off or a write fails, preserving prior history. The localStorage grade log SHALL be
+trimmed oldest-first to 4.5 MB, keeping at least 100 entries.
 
 #### Scenario: Offline guest, normal load
 
@@ -146,14 +146,19 @@ be trimmed oldest-first to 4.5 MB, keeping at least 100 entries.
 
 #### Scenario: A grade whose IndexedDB write fails
 
-- **WHEN** `appendGradeEntry` is called and the IndexedDB write fails
-- **THEN** it returns the entry as saved, neither store holds it, and the log reads empty on that page (run against fake-indexeddb, recorded in #2336)
+- **WHEN** `appendGradeEntry`, `removeGradeEntry` or `saveGradeLog` hits a failing IndexedDB write
+- **THEN** the write falls back to localStorage preserving prior IndexedDB history, deletion tombstones, and authoritative replacements so both the same page and a subsequent reload keep newer writes and never resurrect undone or replaced entries; if localStorage also fails, `appendGradeEntry` returns `null` and no grade-log change event fires
 
-Looks wrong: #2236 (localStorage writes made while IndexedDB is off are not read back after a reload
-once IndexedDB holds a value, and nothing merges them), #2336 (a grade whose write fails is lost).
+#### Scenario: Concurrent second-tab fallback append during IndexedDB commit
 
-Evidence: `lib/review/persistence.ts:297-324`, `:436-465`; `lib/gradelog/persistence.ts:93-99`,
-`:175-192`, `:200-236`, `:293-299`, `:333-337`, `:387-391`.
+- **WHEN** a second tab appends to a localStorage fallback (either an ordinary non-authoritative fallback or an authoritative fallback from an earlier failed replacement) between another tab reading its fallback snapshot and committing its IndexedDB append or undo
+- **THEN** both the committing tab's append or deletion and the second tab's concurrent fallback append are reconciled and preserved across reload without resurrecting undone or replaced entries
+
+Looks wrong: #2236 (localStorage session writes made while IndexedDB is off are not read back after a
+reload once IndexedDB holds a value, and nothing merges them).
+
+Evidence: `lib/review/persistence.ts:297-324`, `:436-465`; `lib/gradelog/fallback.ts`,
+`lib/gradelog/persistence.ts`, `lib/gradelog/persistence.test.ts`, `lib/gradelog/fallback.test.ts`.
 
 ### Requirement: A failed session save shows the storage banner (baseline)
 
