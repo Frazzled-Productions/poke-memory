@@ -3,7 +3,7 @@ import type { Grade } from "@/lib/srs/scheduler";
 import type { GradeLog, GradeLogEntry } from "./persistence";
 import {
   buildNextFallbackRecord,
-  reconcileConcurrentAuthoritativeFallback,
+  reconcileConcurrentFallback,
   reconcileGradeLogStores,
   resolveFallbackBase,
   type GradeLogFallbackRecord,
@@ -67,10 +67,12 @@ describe("grade-log fallback reconciliation (#2336)", () => {
     const e2 = makeEntry(200, { subjectKey: "25" });
     const e3 = makeEntry(300, { subjectKey: "7" });
 
-    // Tombstone suppresses stale IDB entry even when fallback entries omit it or are empty.
+    // Tombstone suppresses stale IDB entry even when fallback entries omit it or are empty,
+    // and also suppresses any tombstoned entry still present in fallback entries.
     expect(reconcileGradeLogStores([e1, e2], record([e1], [200]))).toEqual([e1]);
     expect(reconcileGradeLogStores([e2], record([], [200]))).toEqual([]);
     expect(reconcileGradeLogStores([e1, e2], record([e1, e3], [200]))).toEqual([e1, e3]);
+    expect(reconcileGradeLogStores([], record([e1, e3], [100]))).toEqual([e3]);
 
     // Authoritative fallback (failed saveGradeLog replacement) supersedes stale IDB.
     expect(reconcileGradeLogStores([e1, e2], record([e1], [], true))).toEqual([e1]);
@@ -103,15 +105,29 @@ describe("grade-log fallback reconciliation (#2336)", () => {
     });
   });
 
-  it("reconciles concurrent authoritative fallback writes without losing committed appends or deletions", () => {
+  it("reconciles concurrent authoritative and ordinary fallback writes without losing committed appends or deletions", () => {
     const e1 = makeEntry(100, { subjectKey: "1" });
     const e2Stale = makeEntry(200, { subjectKey: "25" });
     const e3TabA = makeEntry(300, { subjectKey: "7" });
     const e4TabB = makeEntry(350, { subjectKey: "150" });
 
+    // Ordinary (non-authoritative) fallback when Tab A undid e1 while Tab B appended e4TabB
+    // onto [e1]: preserves both existing IDB entry e2Stale and Tab B's e4TabB without e1.
+    const ordinaryUndo = reconcileConcurrentFallback({
+      committedIdbLog: [e2Stale],
+      appliedBefore: { entries: [e1], tombstones: [], authoritative: false },
+      concurrentLs: { entries: [e1, e4TabB], tombstones: [], authoritative: false },
+      committedMeta: { removedOccurredAt: e1.occurredAt },
+    });
+    expect(ordinaryUndo).toEqual({
+      entries: [e2Stale, e4TabB],
+      tombstones: [e1.occurredAt],
+      authoritative: false,
+    });
+
     // Same authoritative replacement: Tab A committed [e1, e3TabA] while Tab B
     // appended e4TabB onto the same replacementId -> downgraded join preserves both.
-    const sameRepl = reconcileConcurrentAuthoritativeFallback({
+    const sameRepl = reconcileConcurrentFallback({
       committedIdbLog: [e1, e3TabA],
       appliedBefore: { entries: [e1], tombstones: [], authoritative: true, replacementId: "r1" },
       concurrentLs: {
@@ -129,7 +145,7 @@ describe("grade-log fallback reconciliation (#2336)", () => {
     });
 
     // Same authoritative replacement when Tab A removed e1 while Tab B appended e4TabB.
-    const sameReplUndo = reconcileConcurrentAuthoritativeFallback({
+    const sameReplUndo = reconcileConcurrentFallback({
       committedIdbLog: [],
       appliedBefore: { entries: [e1], tombstones: [], authoritative: true, replacementId: "r1" },
       concurrentLs: {
@@ -148,7 +164,7 @@ describe("grade-log fallback reconciliation (#2336)", () => {
 
     // Brand-new authoritative replacement arrived while Tab A appended e3TabA:
     // stale e2Stale is dropped while both e3TabA and e4TabB survive.
-    const newerReplWithAppend = reconcileConcurrentAuthoritativeFallback({
+    const newerReplWithAppend = reconcileConcurrentFallback({
       committedIdbLog: [e1, e2Stale, e3TabA],
       appliedBefore: null,
       concurrentLs: {
@@ -167,7 +183,7 @@ describe("grade-log fallback reconciliation (#2336)", () => {
     });
 
     // Brand-new authoritative replacement with no newly appended entry in Tab A.
-    const newerReplNoAppend = reconcileConcurrentAuthoritativeFallback({
+    const newerReplNoAppend = reconcileConcurrentFallback({
       committedIdbLog: [e1, e2Stale],
       appliedBefore: null,
       concurrentLs: { entries: [e1], tombstones: [], authoritative: true },
@@ -179,7 +195,7 @@ describe("grade-log fallback reconciliation (#2336)", () => {
     });
 
     // Brand-new authoritative replacement while Tab A removed e1: e1 stays deleted.
-    const newerReplWithUndo = reconcileConcurrentAuthoritativeFallback({
+    const newerReplWithUndo = reconcileConcurrentFallback({
       committedIdbLog: [],
       appliedBefore: null,
       concurrentLs: {

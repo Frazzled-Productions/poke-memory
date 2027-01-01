@@ -25,8 +25,8 @@ trimmed oldest-first to 4.5 MB, keeping at least 100 entries.
 
 #### Scenario: Concurrent second-tab fallback append during IndexedDB commit
 
-- **WHEN** a second tab appends to a localStorage fallback (including an authoritative fallback from an earlier failed replacement) between another tab reading its fallback snapshot and committing its IndexedDB transaction
-- **THEN** both the committing tab's append and the second tab's concurrent fallback append are reconciled and preserved across reload without resurrecting stale replaced entries
+- **WHEN** a second tab appends to a localStorage fallback (either an ordinary non-authoritative fallback or an authoritative fallback from an earlier failed replacement) between another tab reading its fallback snapshot and committing its IndexedDB append or undo
+- **THEN** both the committing tab's append or deletion and the second tab's concurrent fallback append are reconciled and preserved across reload without resurrecting undone or replaced entries
 
 Looks wrong: #2236 (localStorage session writes made while IndexedDB is off are not read back after a
 reload once IndexedDB holds a value, and nothing merges them).

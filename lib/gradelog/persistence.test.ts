@@ -1180,6 +1180,86 @@ describe("IndexedDB write failure fallback and reload recovery (#2336)", () => {
     expect(afterUndoReload.map((e) => e.subjectKey)).toEqual(["150", "151", "152", "153"]);
   });
 
+  it("preserves Tab A undo when Tab B appends to an ordinary non-authoritative fallback during put (#2336)", async () => {
+    const e1: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 4,
+      cardType: "name",
+      subjectKey: "1",
+      occurredAt: 1_750_000_023_700,
+    };
+    const e150: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 5,
+      cardType: "name",
+      subjectKey: "150",
+      occurredAt: 1_750_000_023_800,
+    };
+
+    // Seed IDB with [1] and an ordinary (plain JSON array, non-authoritative)
+    // localStorage fallback [1].
+    await saveGradeLog([e1]);
+    lsStore.set(KEY, JSON.stringify([e1]));
+    invalidateGradeLogCache();
+
+    const origPut = IDBObjectStore.prototype.put;
+    const putSpy = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementationOnce(function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["put"]>) {
+        // Tab B appends 150 onto the ordinary fallback [1] while Tab A's undo put is in flight.
+        lsStore.set(KEY, JSON.stringify([e1, e150]));
+        return origPut.apply(this, args);
+      });
+
+    await removeGradeEntry(e1.occurredAt);
+    putSpy.mockRestore();
+
+    // Reload MUST preserve Tab A's deletion of 1 and Tab B's append of 150 -> [150].
+    await __resetForTests();
+    invalidateGradeLogCache();
+    const afterReload = await loadGradeLog();
+    expect(afterReload.map((e) => e.subjectKey)).toEqual(["150"]);
+
+    // Also verify retry exhaustion on ordinary fallback: Tab B keeps appending
+    // onto [1] across all 4 puts so the post-loop fallback save must record the
+    // tombstone and strip 1.
+    await resetIdb();
+    invalidateGradeLogCache();
+    lsStore.clear();
+    await saveGradeLog([e1]);
+    lsStore.set(KEY, JSON.stringify([e1]));
+    invalidateGradeLogCache();
+
+    const extraSubjects = ["150", "151", "152", "153"];
+    let idx = 0;
+    const ordinaryEntries: GradeLogEntry[] = [e1];
+    const exhaustSpy = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementation(function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["put"]>) {
+        if (idx < extraSubjects.length) {
+          ordinaryEntries.push({
+            date: "2026-05-09",
+            grade: 5,
+            cardType: "name",
+            subjectKey: extraSubjects[idx]!,
+            occurredAt: 1_750_000_023_900 + idx * 10,
+          });
+          idx += 1;
+          lsStore.set(KEY, JSON.stringify([...ordinaryEntries]));
+        }
+        return origPut.apply(this, args);
+      });
+
+    await removeGradeEntry(e1.occurredAt);
+    exhaustSpy.mockRestore();
+    expect(idx).toBe(4);
+
+    await __resetForTests();
+    invalidateGradeLogCache();
+    const afterExhaustReload = await loadGradeLog();
+    expect(afterExhaustReload.map((e) => e.subjectKey)).toEqual(["150", "151", "152", "153"]);
+  });
+
   it("preserves mid-failure appends and tombstones and returns explicit failure when fallback save fails (#2336)", async () => {
     let clock = 1_750_000_024_000;
     vi.spyOn(Date, "now").mockImplementation(() => {

@@ -89,9 +89,12 @@ export function reconcileGradeLogStores(
   const liveIdb = tombstones
     ? idbLog.filter((entry) => !tombstones.has(entry.occurredAt))
     : idbLog;
+  const liveLs = tombstones
+    ? record.entries.filter((entry) => !tombstones.has(entry.occurredAt))
+    : record.entries;
 
-  if (record.entries.length === 0) return liveIdb;
-  if (liveIdb.length === 0) return record.entries;
+  if (liveLs.length === 0) return liveIdb;
+  if (liveIdb.length === 0) return liveLs;
 
   const idbCounts = new Map<string, number>();
   for (const entry of liveIdb) {
@@ -102,7 +105,7 @@ export function reconcileGradeLogStores(
   const merged = liveIdb.slice();
   const seenInLs = new Map<string, number>();
   let added = false;
-  for (const entry of record.entries) {
+  for (const entry of liveLs) {
     const key = entryIdentityKey(entry);
     const seen = (seenInLs.get(key) ?? 0) + 1;
     seenInLs.set(key, seen);
@@ -169,21 +172,23 @@ export function buildNextFallbackRecord(
 
 /**
  * Reconciles a committed IDB log (`committedIdbLog`) against a concurrent
- * authoritative localStorage fallback (`concurrentLs`) written while the IDB
- * commit was in flight (#2336).
+ * localStorage fallback (`concurrentLs`) written while the IDB commit was in
+ * flight (#2336).
  *
- * - If `appliedBefore` already applied the same authoritative replacement to
- *   IDB (`appliedBefore.authoritative && appliedBefore.replacementId === concurrentLs.replacementId`),
- *   stale pre-replacement IDB rows are already gone. Downgrade `concurrentLs`
- *   to non-authoritative and compute a tombstone-aware multiset join (applying
- *   any `committedMeta.removedOccurredAt` deletion too) so both tabs' writes
- *   survive.
+ * - If `concurrentLs` is non-authoritative (ordinary fallback) OR `appliedBefore`
+ *   already applied the same authoritative replacement to IDB
+ *   (`appliedBefore.authoritative && appliedBefore.replacementId === concurrentLs.replacementId`),
+ *   compute a tombstone-aware multiset join (applying any
+ *   `committedMeta.removedOccurredAt` deletion to both tombstones and entries)
+ *   so both tabs' writes and deletions survive without resurrecting undone
+ *   entries on reload.
  * - Otherwise `concurrentLs` represents a newer authoritative replacement that
  *   arrived while this commit was in flight: keep its authority over stale IDB
  *   rows, while preserving any entry newly appended by this commit
- *   (`committedMeta.addedOccurredAt`, if not tombstoned by `concurrentLs`).
+ *   (`committedMeta.addedOccurredAt`, if not tombstoned by `concurrentLs`) and
+ *   honouring any `committedMeta.removedOccurredAt` deletion.
  */
-export function reconcileConcurrentAuthoritativeFallback(input: {
+export function reconcileConcurrentFallback(input: {
   readonly committedIdbLog: GradeLog;
   readonly appliedBefore: GradeLogFallbackRecord | null;
   readonly concurrentLs: GradeLogFallbackRecord;
@@ -205,7 +210,7 @@ export function reconcileConcurrentAuthoritativeFallback(input: {
     appliedBefore.authoritative &&
     appliedBefore.replacementId === concurrentLs.replacementId;
 
-  if (sameReplacement) {
+  if (!concurrentLs.authoritative || sameReplacement) {
     const merged = reconcileGradeLogStores(committedIdbLog, {
       entries: filteredEntries,
       tombstones,

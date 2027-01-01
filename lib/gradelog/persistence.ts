@@ -13,7 +13,7 @@ import { readLocalStorage } from "@/lib/storage/readLocalStorage";
 import { pageIsStale } from "@/lib/sync/deviceOwner";
 import {
   buildNextFallbackRecord,
-  reconcileConcurrentAuthoritativeFallback,
+  reconcileConcurrentFallback,
   reconcileGradeLogStores,
   resolveFallbackBase,
   type FallbackUpdateMeta,
@@ -402,19 +402,25 @@ async function atomicUpdateGradeLog(
 
       if (concurrentLsChange && needsWrite) {
         // A concurrent tab updated the localStorage fallback while our IDB
-        // commit was in flight. If that fallback is authoritative, leaving it
-        // untouched would cause reload to replace IDB with the fallback and
-        // lose our committed append or resurrect an undo (#2336). Retry
-        // reconciling into IDB, and on exhaustion or follow-up IDB failure
-        // re-read localStorage fresh to persist a reconciled fallback (or
-        // return null if that save also fails).
+        // commit was in flight. Reconcile whenever that fallback is
+        // authoritative (leaving it would supersede IDB on reload) OR whenever
+        // this commit deleted an entry (`meta.removedOccurredAt`, which an
+        // ordinary concurrent fallback may still hold and resurrect on reload)
+        // (#2336). Retry reconciling into IDB, and on exhaustion or follow-up
+        // IDB failure re-read localStorage fresh to persist a reconciled
+        // fallback (or return null if that save also fails).
+        const requiresReconcile = (
+          record: GradeLogFallbackRecord | null,
+        ): record is GradeLogFallbackRecord =>
+          record !== null && (record.authoritative || meta?.removedOccurredAt !== undefined);
+
         let prevFallback = lsFallback;
         let reconciled = false;
 
         for (let attempt = 0; attempt < 3; attempt++) {
           const lsRawNow = readRawFallbackLS();
           const lsNow = lsRawNow !== null ? parseFallbackRecord(lsRawNow) : null;
-          if (lsNow === null || !lsNow.authoritative) {
+          if (!requiresReconcile(lsNow)) {
             reconciled = true;
             break;
           }
@@ -422,7 +428,7 @@ async function atomicUpdateGradeLog(
           try {
             await idbUpdateKey(db, STORAGE_KEY, (rawNow) => {
               const idbNow = typeof rawNow === "string" ? parseGradeLog(rawNow) : latestFinalLog;
-              const nextRecord = reconcileConcurrentAuthoritativeFallback({
+              const nextRecord = reconcileConcurrentFallback({
                 committedIdbLog: idbNow,
                 appliedBefore: prevFallback,
                 concurrentLs: lsNow,
@@ -443,7 +449,7 @@ async function atomicUpdateGradeLog(
             }
           } catch (reconcileErr) {
             console.warn(
-              "[poke-memory] concurrent authoritative fallback reconcile failed, updating localStorage:",
+              "[poke-memory] concurrent fallback reconcile failed, updating localStorage:",
               reconcileErr,
             );
             idbTurnOff(STORAGE_KEY);
@@ -453,8 +459,8 @@ async function atomicUpdateGradeLog(
 
         if (!reconciled) {
           const freshLs = readFallbackRecordLS();
-          if (freshLs !== null && freshLs.authoritative) {
-            const freshReconciled = reconcileConcurrentAuthoritativeFallback({
+          if (requiresReconcile(freshLs)) {
+            const freshReconciled = reconcileConcurrentFallback({
               committedIdbLog: latestFinalLog,
               appliedBefore: prevFallback,
               concurrentLs: freshLs,
