@@ -41,7 +41,7 @@ and Settings SHALL show `settings.backup.exportFailed` as an inline `role="alert
 #### Scenario: Earlier IndexedDB failure on the page or after reload
 
 - **WHEN** both IndexedDB and localStorage hold sessions (whether IndexedDB is currently disabled or enabled after a reload) and the user clicks Export
-- **THEN** if localStorage is empty or only holds an unreviewed stand-in session, the IndexedDB cards are exported; if localStorage covers every reviewed card in IndexedDB (for example when IndexedDB holds `[]` or an older session), the newer localStorage copy is exported; if both stores hold independent reviewed progress that neither covers, nothing downloads and Settings shows `settings.backup.exportFailed`
+- **THEN** if one store strictly covers every reviewed card of the other, that store is exported; if both stores mutually cover each other's reviewed cards (for example enabled IndexedDB with custom daily limits and empty cards alongside a legacy `[]` record in localStorage), the active store (`stored` when IndexedDB is enabled, `fallback` when IndexedDB was disabled on the open page) is exported so authoritative daily limits are preserved; if both stores hold independent reviewed progress that neither covers, nothing downloads and Settings shows `settings.backup.exportFailed`
 
 #### Scenario: Asynchronous IndexedDB open rejection
 
@@ -60,7 +60,7 @@ and Settings SHALL show `settings.backup.exportFailed` as an inline `role="alert
 
 #### Scenario: Seeded read-state combinations
 
-- **WHEN** 250 deterministic seeded combinations vary IndexedDB status (including `corrupt`), IndexedDB presence, and localStorage state in `resolveSessionForExport`
-- **THEN** every outcome matches the independent oracle and no reviewed card from either readable store is ever silently dropped
+- **WHEN** 400 deterministic seeded combinations vary IndexedDB status (including `corrupt`), IndexedDB presence, active-store availability, daily limits, and localStorage state in `resolveSessionForExport`
+- **THEN** every outcome matches the independent oracle, no reviewed card from either readable store is ever silently dropped, and mutual card coverage preserves the active store's authoritative limits
 
 Source: `lib/idb/db.ts` (`idbReadKey`, `idbTryGet`), `lib/review/persistence.ts` (`resolveSessionForExport`, `readSessionForExport`), `lib/backup/io.ts` (`exportProgress`), `app/settings/page.tsx` (`handleExport`), `messages/{en,ja,zh-Hans,zh-Hant,xx-pseudo}.json`, `lib/idb/db.test.ts`, `lib/backup/export.invariant.test.ts`, `app/settings/page.test.tsx`, `app/settings/export.test.tsx`.

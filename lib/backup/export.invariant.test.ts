@@ -318,6 +318,89 @@ describe("exportProgress - failed read safety (#2474, real fake-indexeddb)", () 
     expect(capturedBlob).toBeUndefined();
   });
 
+  it("preserves authoritative IndexedDB limits (maxNewPerDay: 17) when enabled IDB has empty cards and legacy localStorage holds [] (#2474)", async () => {
+    const customLimits = {
+      ...DEFAULT_LIMITS,
+      name: { ...DEFAULT_LIMITS.name, maxNewPerDay: 17 },
+    };
+    const db = await openAppDb();
+    await db.put(
+      STORE_KV,
+      JSON.stringify({ cards: [], limits: customLimits }),
+      KEY_REVIEW_SESSION,
+    );
+    await __resetForTests();
+    expect(isIdbAvailable(KEY_REVIEW_SESSION)).toBe(true);
+
+    // Baseline without localStorage: exports 17.
+    const withoutLs = await exportProgress();
+    expect(withoutLs).toEqual({ ok: true });
+    const parsedWithoutLs = JSON.parse(await capturedBlob!.text()) as BackupFile;
+    expect(parsedWithoutLs.limits.name.maxNewPerDay).toBe(17);
+
+    // With legacy localStorage "[]" alongside enabled IDB: must STILL export 17, not 10.
+    capturedBlob = undefined;
+    anchorClick.mockClear();
+    lsStore.set(KEY_REVIEW_SESSION, "[]");
+
+    const withLegacyLs = await exportProgress();
+    expect(withLegacyLs).toEqual({ ok: true });
+    expect(anchorClick).toHaveBeenCalledOnce();
+    const parsedWithLegacyLs = JSON.parse(await capturedBlob!.text()) as BackupFile;
+    expect(parsedWithLegacyLs.cards).toEqual([]);
+    expect(parsedWithLegacyLs.limits.name.maxNewPerDay).toBe(17);
+  });
+
+  it("favours authoritative IndexedDB limits on mutual reviewed-card coverage when IDB is enabled, and localStorage limits when IDB is disabled on the page (#2474)", async () => {
+    const customLimits = {
+      ...DEFAULT_LIMITS,
+      name: { ...DEFAULT_LIMITS.name, maxNewPerDay: 17 },
+    };
+
+    // 1. Enabled IDB + matching reviewed cards in LS with stale DEFAULT_LIMITS (10): IDB limits (17) win.
+    const db = await openAppDb();
+    await db.put(
+      STORE_KV,
+      JSON.stringify({ cards: [makeReviewedCard(1, 3, "2026-05-10")], limits: customLimits }),
+      KEY_REVIEW_SESSION,
+    );
+    lsStore.set(
+      KEY_REVIEW_SESSION,
+      JSON.stringify({ cards: [makeReviewedCard(1, 3, "2026-05-10")], limits: DEFAULT_LIMITS }),
+    );
+    await __resetForTests();
+    expect(isIdbAvailable(KEY_REVIEW_SESSION)).toBe(true);
+
+    const enabledRes = await exportProgress();
+    expect(enabledRes).toEqual({ ok: true });
+    const enabledParsed = JSON.parse(await capturedBlob!.text()) as BackupFile;
+    expect(enabledParsed.cards[0].state.reps).toBe(3);
+    expect(enabledParsed.limits.name.maxNewPerDay).toBe(17);
+
+    // 2. Disabled IDB (fallback mode on open page): limit change saved to LS (23) wins on mutual coverage.
+    capturedBlob = undefined;
+    anchorClick.mockClear();
+    const spy = failReads(KEY_REVIEW_SESSION, 1);
+    await loadSession();
+    spy.mockRestore();
+    expect(isIdbAvailable(KEY_REVIEW_SESSION)).toBe(false);
+
+    const fallbackLimits = {
+      ...DEFAULT_LIMITS,
+      name: { ...DEFAULT_LIMITS.name, maxNewPerDay: 23 },
+    };
+    await saveSession({
+      cards: [makeReviewedCard(1, 3, "2026-05-10")],
+      limits: fallbackLimits,
+    });
+
+    const disabledRes = await exportProgress();
+    expect(disabledRes).toEqual({ ok: true });
+    const disabledParsed = JSON.parse(await capturedBlob!.text()) as BackupFile;
+    expect(disabledParsed.cards[0].state.reps).toBe(3);
+    expect(disabledParsed.limits.name.maxNewPerDay).toBe(23);
+  });
+
   it("downloads nothing when IndexedDB holds a corrupt unparseable record", async () => {
     const db = await openAppDb();
     await db.put(STORE_KV, "{not-json", KEY_REVIEW_SESSION);
@@ -535,19 +618,29 @@ describe("resolveSessionForExport - deterministic seeded invariants (400 seeds)"
       const date = DATES[Math.floor(rng() * DATES.length)];
       cards.push(makeReviewedCard(i, reps, reviewed ? date : null, lapses));
     }
-    return { cards, limits: DEFAULT_LIMITS };
+    const maxNewPerDay = 5 + Math.floor(rng() * 25);
+    return {
+      cards,
+      limits: {
+        ...DEFAULT_LIMITS,
+        name: { ...DEFAULT_LIMITS.name, maxNewPerDay },
+      },
+    };
   }
 
-  it("matches the independent oracle and never silently drops reviewed cards across 400 seeds", () => {
+  it("matches the independent oracle and never silently drops reviewed cards or authoritative limits across 400 seeds", () => {
     const SEEDS = 400;
     let okCount = 0;
     let failCount = 0;
+    let mutualEnabledCount = 0;
+    let mutualDisabledCount = 0;
 
     for (let seed = 1; seed <= SEEDS; seed++) {
       const rng = mulberry32(seed * 7919);
 
       const idbMode = Math.floor(rng() * 6); // 0=ok(null), 1=ok(valid), 2=ok(corrupt json), 3=failed, 4=unavailable, 5=corrupt non-string
       const hasIndexedDB = rng() < 0.7;
+      const idbWasAvailable = rng() < 0.5;
       const lsMode = Math.floor(rng() * 4); // 0=null, 1=valid, 2=corrupt, 3=throws
 
       const idbSession = idbMode === 1 ? randomSession(rng) : null;
@@ -564,7 +657,18 @@ describe("resolveSessionForExport - deterministic seeded invariants (400 seeds)"
                   ? { status: "unavailable" }
                   : { status: "corrupt" };
 
-      const lsSession = lsMode === 1 ? randomSession(rng) : null;
+      const lsSession =
+        lsMode === 1
+          ? idbSession !== null && rng() < 0.4
+            ? {
+                cards: idbSession.cards,
+                limits: {
+                  ...DEFAULT_LIMITS,
+                  name: { ...DEFAULT_LIMITS.name, maxNewPerDay: 5 + Math.floor(rng() * 25) },
+                },
+              }
+            : randomSession(rng)
+          : null;
       const ls: ExportSessionReadInput["ls"] =
         lsMode === 0
           ? { ok: true, raw: null }
@@ -574,7 +678,7 @@ describe("resolveSessionForExport - deterministic seeded invariants (400 seeds)"
               ? { ok: true, raw: "{bad-ls" }
               : { ok: false };
 
-      const result = resolveSessionForExport({ idb, hasIndexedDB, ls });
+      const result = resolveSessionForExport({ idb, hasIndexedDB, idbWasAvailable, ls });
 
       if (result.ok) {
         okCount++;
@@ -601,9 +705,29 @@ describe("resolveSessionForExport - deterministic seeded invariants (400 seeds)"
             expect(oracleCovers(result.session, lsSession)).toBe(true);
           }
         }
+        // Invariant 5: when both stores hold valid sessions, mutual card coverage
+        // preserves the active store's authoritative limits (IDB when enabled,
+        // localStorage when IDB was disabled on the page).
+        if (idbSession !== null && lsSession !== null) {
+          const idbCoversLs = oracleCovers(idbSession, lsSession);
+          const lsCoversIdb = oracleCovers(lsSession, idbSession);
+          if (idbCoversLs && lsCoversIdb) {
+            if (idbWasAvailable) {
+              mutualEnabledCount++;
+              expect(result.session!.limits).toEqual(idbSession.limits);
+            } else {
+              mutualDisabledCount++;
+              expect(result.session!.limits).toEqual(lsSession.limits);
+            }
+          } else if (idbCoversLs) {
+            expect(result.session!.limits).toEqual(idbSession.limits);
+          } else {
+            expect(result.session!.limits).toEqual(lsSession.limits);
+          }
+        }
       } else {
         failCount++;
-        // Invariant 5: failure reason must match the exact oracle cause.
+        // Invariant 6: failure reason must match the exact oracle cause.
         if (idbMode === 3) {
           expect(result.reason).toBe("idb-failed");
         } else if (idbMode === 5) {
@@ -624,8 +748,10 @@ describe("resolveSessionForExport - deterministic seeded invariants (400 seeds)"
       }
     }
 
-    // Ensure both success and failure regions were thoroughly exercised.
+    // Ensure success, failure, and mutual-coverage regions were thoroughly exercised.
     expect(okCount).toBeGreaterThan(50);
     expect(failCount).toBeGreaterThan(50);
+    expect(mutualEnabledCount).toBeGreaterThan(0);
+    expect(mutualDisabledCount).toBeGreaterThan(0);
   });
 });

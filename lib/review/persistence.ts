@@ -356,6 +356,7 @@ function covers(held: SavedSession | null, stored: SavedSession): boolean {
 export type ExportSessionReadInput = {
   idb: IdbTryGetResult;
   hasIndexedDB: boolean;
+  idbWasAvailable: boolean;
   ls: { ok: true; raw: string | null } | { ok: false };
 };
 
@@ -391,7 +392,9 @@ function parseLsForExport(
  *   - Whenever IndexedDB returns `ok` (even when IndexedDB is currently
  *     enabled after a reload), compares both IndexedDB and localStorage so a
  *     fallback copy written during an earlier failure (#2236) is never dropped:
- *     exports whichever side covers every reviewed card of the other, or fails
+ *     exports whichever side covers every reviewed card of the other, favouring
+ *     the active store (`stored` when `idbWasAvailable`, `fallback` otherwise)
+ *     on mutual card coverage so authoritative limits are preserved, or fails
  *     closed if they diverged.
  */
 export function resolveSessionForExport(
@@ -433,11 +436,12 @@ export function resolveSessionForExport(
   if (fallback === null) {
     return { ok: true, session: stored };
   }
-  if (covers(fallback, stored)) {
-    return { ok: true, session: fallback };
-  }
-  if (covers(stored, fallback)) {
-    return { ok: true, session: stored };
+  if (input.idbWasAvailable) {
+    if (covers(stored, fallback)) return { ok: true, session: stored };
+    if (covers(fallback, stored)) return { ok: true, session: fallback };
+  } else {
+    if (covers(fallback, stored)) return { ok: true, session: fallback };
+    if (covers(stored, fallback)) return { ok: true, session: stored };
   }
   return { ok: false, reason: "diverged" };
 }
@@ -459,6 +463,7 @@ function readSessionLSRaw(): { ok: true; raw: string | null } | { ok: false } {
 export async function readSessionForExport(): Promise<ExportSessionReadResult> {
   if (typeof window === "undefined") return { ok: true, session: null };
   if (window.__seedIdbReady) await window.__seedIdbReady;
+  const idbWasAvailable = isIdbAvailable(STORAGE_KEY);
   const idb = await idbTryGet(STORAGE_KEY);
   const needsLs =
     (idb.status === "unavailable" && typeof indexedDB === "undefined") ||
@@ -467,6 +472,7 @@ export async function readSessionForExport(): Promise<ExportSessionReadResult> {
   return resolveSessionForExport({
     idb,
     hasIndexedDB: typeof indexedDB !== "undefined",
+    idbWasAvailable,
     ls,
   });
 }
