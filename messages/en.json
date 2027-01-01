@@ -354,6 +354,7 @@
       "exportLabel": "Export progress",
       "exportDescription": "Downloads a JSON backup of all your card progress and settings.",
       "exportButton": "Export",
+      "exportFailed": "Couldn't read your saved progress, so nothing was downloaded. Reload the page and try again.",
       "downloadReviewHistory": "Download review history",
       "downloadReviewHistoryDescription": "Downloads your full review history as a CSV file (date, Pokémon, card type, grade). Useful for personal analysis and satisfies GDPR data portability.",
       "downloadCsv": "Download CSV",

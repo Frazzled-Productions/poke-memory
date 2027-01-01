@@ -98,13 +98,22 @@ export function isIdbAvailable(key?: string): boolean {
  * (#2498), and returning before `tx.done` settles would hide a late abort
  * (#2500).
  */
-async function idbReadKey(db: IDBPDatabase, key: string): Promise<unknown> {
+async function idbReadKey(
+  db: IDBPDatabase,
+  key: string,
+  checkPresence = false,
+): Promise<{ present: boolean; value: unknown }> {
   const tx = db.transaction(STORE_NAME, "readonly");
   const done = tx.done;
   done.catch(() => {});
-  const value = await tx.store.get(key);
+  const valueReq = tx.store.get(key);
+  const keyReq =
+    checkPresence && typeof tx.store.getKey === "function"
+      ? tx.store.getKey(key)
+      : Promise.resolve(undefined);
+  const [value, foundKey] = await Promise.all([valueReq, keyReq]);
   await done;
-  return value;
+  return { present: value !== undefined || foundKey !== undefined, value };
 }
 
 /**
@@ -163,8 +172,8 @@ export async function idbGet(key: string): Promise<string | null> {
   if (typeof window === "undefined" || !isIdbAvailable(key)) return null;
   try {
     const db = await openAppDb();
-    const val: unknown = await idbReadKey(db, key);
-    return typeof val === "string" ? val : null;
+    const { value } = await idbReadKey(db, key);
+    return typeof value === "string" ? value : null;
   } catch (err) {
     console.warn("[poke-memory] idbGet failed:", err);
     offKeys.add(key);
@@ -172,17 +181,22 @@ export async function idbGet(key: string): Promise<string | null> {
   }
 }
 
+export type IdbTryGetResult =
+  | { status: "ok"; value: string | null }
+  | { status: "corrupt" | "failed" | "unavailable" };
+
 /**
  * Gets a value from the kv store and says how it went, for a caller that must not
- * mistake a failed read for a missing value. Unlike `idbGet`, it tries even when
- * an earlier failure turned IndexedDB off, tries twice, and turns nothing off.
+ * mistake a failed or corrupt read for a missing value. Unlike `idbGet`, it tries
+ * even when an earlier failure turned IndexedDB off, tries twice, and turns
+ * nothing off.
  *
  * "unavailable" means the database could not be opened twice running, which is
  * how a browser with no IndexedDB answers.
+ * "corrupt" means a record is present for `key` whose stored value is not a string
+ * (distinct from `{ status: "ok", value: null }`, which means no record exists).
  */
-export async function idbTryGet(
-  key: string,
-): Promise<{ status: "ok"; value: string | null } | { status: "failed" | "unavailable" }> {
+export async function idbTryGet(key: string): Promise<IdbTryGetResult> {
   let db: IDBPDatabase;
   const wasAvailable = idbAvailable;
   const open = async () => openAppDb();
@@ -190,12 +204,15 @@ export async function idbTryGet(
     db = await open().catch(open);
   } catch {
     return { status: "unavailable" };
+  } finally {
+    idbAvailable = wasAvailable;
   }
-  idbAvailable = wasAvailable;
-  const read = async (): Promise<unknown> => idbReadKey(db, key);
+  const read = async () => idbReadKey(db, key, true);
   try {
-    const value = await read().catch(read);
-    return { status: "ok", value: typeof value === "string" ? value : null };
+    const entry = await read().catch(read);
+    if (!entry.present) return { status: "ok", value: null };
+    if (typeof entry.value !== "string") return { status: "corrupt" };
+    return { status: "ok", value: entry.value };
   } catch (err) {
     console.warn("[poke-memory] idbTryGet failed:", err);
     return { status: "failed" };
@@ -375,7 +392,7 @@ export async function migrateFromLocalStorage(): Promise<void> {
     const db = await openAppDb();
 
     // Check the flag first with a separate read so we can bail cheaply.
-    const alreadyDone: unknown = await idbReadKey(db, MIGRATION_FLAG_KEY);
+    const { value: alreadyDone } = await idbReadKey(db, MIGRATION_FLAG_KEY);
     if (alreadyDone === true) return;
 
     // Read both values from localStorage before opening the transaction.

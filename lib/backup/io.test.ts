@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { isBackupFile, BACKUP_VERSION } from "./schema";
-import { exportProgress, validateBackup, applyBackup } from "./io";
+import { buildBackupPayload, exportProgress, validateBackup, applyBackup } from "./io";
 import { SEED_POKEMON, SEED_EVOLUTION_CARDS } from "@/lib/pokemon/seed";
 import type { BackupFile } from "./schema";
 import { buildSession, type DailyLimits } from "@/lib/review/session";
@@ -10,6 +10,7 @@ import { DEFAULT_LABS_FLAGS } from "@/lib/labs/flags";
 vi.mock("@/lib/review/persistence", async (original) => ({
   ...(await original<typeof import("@/lib/review/persistence")>()),
   loadSession: vi.fn(),
+  readSessionForExport: vi.fn(),
   replaceSession: vi.fn(),
 }));
 vi.mock("@/lib/settings/persistence", async (original) => ({
@@ -32,7 +33,7 @@ vi.mock("@/lib/settings/persistence", async (original) => ({
   },
 }));
 
-import { loadSession, replaceSession } from "@/lib/review/persistence";
+import { loadSession, readSessionForExport, replaceSession } from "@/lib/review/persistence";
 import { loadSettings, saveSettings } from "@/lib/settings/persistence";
 
 // ---------------------------------------------------------------------------
@@ -318,9 +319,12 @@ describe("exportProgress", () => {
     mockAnchor.download = "";
     mockAnchor.click.mockReset();
 
-    vi.mocked(loadSession).mockResolvedValue({
-      cards: [makeMinimalCard(SEED_POKEMON[0].id) as BackupFile["cards"][number]],
-      limits: VALID_LIMITS,
+    vi.mocked(readSessionForExport).mockResolvedValue({
+      ok: true,
+      session: {
+        cards: [makeMinimalCard(SEED_POKEMON[0].id) as BackupFile["cards"][number]],
+        limits: VALID_LIMITS,
+      },
     });
     vi.mocked(loadSettings).mockReturnValue(VALID_SETTINGS);
 
@@ -343,24 +347,40 @@ describe("exportProgress", () => {
 
   it("is a no-op when window is undefined (SSR guard)", async () => {
     vi.stubGlobal("window", undefined);
-    await expect(exportProgress()).resolves.toBeUndefined();
+    await expect(exportProgress()).resolves.toEqual({ ok: true });
     expect(capturedBlob).toBeUndefined();
   });
 
   it("produces a Blob that deserialises to a valid BackupFile", async () => {
-    await exportProgress();
+    await expect(exportProgress()).resolves.toEqual({ ok: true });
     expect(capturedBlob).toBeDefined();
     const text = await capturedBlob!.text();
     const parsed = JSON.parse(text);
     expect(isBackupFile(parsed)).toBe(true);
   });
 
-  it("uses an empty card array when loadSession returns null", async () => {
-    vi.mocked(loadSession).mockResolvedValue(null);
-    await exportProgress();
+  it("uses an empty card array when readSessionForExport confirms no stored session", async () => {
+    vi.mocked(readSessionForExport).mockResolvedValue({ ok: true, session: null });
+    await expect(exportProgress()).resolves.toEqual({ ok: true });
     const text = await capturedBlob!.text();
     const parsed = JSON.parse(text) as BackupFile;
     expect(parsed.cards).toEqual([]);
+  });
+
+  it("returns read-failed and downloads nothing when readSessionForExport fails (#2474)", async () => {
+    vi.mocked(readSessionForExport).mockResolvedValue({ ok: false, reason: "idb-failed" });
+    await expect(exportProgress()).resolves.toEqual({ ok: false, reason: "read-failed" });
+    expect(capturedBlob).toBeUndefined();
+    expect(mockAnchor.click).not.toHaveBeenCalled();
+  });
+
+  it("buildBackupPayload builds a valid BackupFile and ISO-dated filename", () => {
+    const fixed = new Date("2026-05-11T12:00:00.000Z");
+    const { backup, filename } = buildBackupPayload(null, VALID_SETTINGS, fixed);
+    expect(isBackupFile(backup)).toBe(true);
+    expect(backup.cards).toEqual([]);
+    expect(backup.exportedAt).toBe("2026-05-11T12:00:00.000Z");
+    expect(filename).toBe("poke-memory-backup-2026-05-11.json");
   });
 
   it("filename contains today's ISO date", async () => {

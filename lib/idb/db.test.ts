@@ -594,6 +594,22 @@ describe("idbTryGet and idbTryDelete", () => {
     expect(isIdbAvailable()).toBe(true);
   });
 
+  it("distinguishes present non-string records (corrupt) from genuinely missing keys", async () => {
+    const { openAppDb, STORE_KV, idbTryGet, isIdbAvailable } = await import("./db");
+    const db = await openAppDb();
+    await db.put(STORE_KV, { cards: [{ id: 1 }] }, "obj-key");
+    await db.put(STORE_KV, null, "null-key");
+    await db.put(STORE_KV, 42, "num-key");
+    await db.put(STORE_KV, undefined, "undef-key");
+
+    expect(await idbTryGet("obj-key")).toEqual({ status: "corrupt" });
+    expect(await idbTryGet("null-key")).toEqual({ status: "corrupt" });
+    expect(await idbTryGet("num-key")).toEqual({ status: "corrupt" });
+    expect(await idbTryGet("undef-key")).toEqual({ status: "corrupt" });
+    expect(await idbTryGet("genuinely-missing")).toEqual({ status: "ok", value: null });
+    expect(isIdbAvailable()).toBe(true);
+  });
+
   it("deletes with IndexedDB off and past one failure, all keys or none", async () => {
     const { idbSet, idbGet, idbTryDelete, idbTryGet, isIdbAvailable } = await import("./db");
     await idbSet("a", "1");
@@ -628,6 +644,21 @@ describe("idbTryGet and idbTryDelete", () => {
     expect(await idbTryDelete(["k"])).toBe(false);
     open.mockImplementationOnce(fail);
     expect((await idbTryGet("k")).status).toBe("ok");
+  });
+
+  it("preserves isIdbAvailable() when two asynchronous VersionError open rejections occur (#2474)", async () => {
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open("poke-memory", 3);
+      req.onsuccess = () => {
+        req.result.close();
+        resolve();
+      };
+      req.onerror = () => reject(req.error);
+    });
+    const { idbTryGet, isIdbAvailable } = await import("./db");
+    expect(isIdbAvailable()).toBe(true);
+    expect(await idbTryGet("k")).toEqual({ status: "unavailable" });
+    expect(isIdbAvailable()).toBe(true);
   });
 });
 

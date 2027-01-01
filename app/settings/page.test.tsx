@@ -180,7 +180,7 @@ vi.mock("@/lib/sync/restoreBackup", () => ({
 }));
 
 vi.mock("@/lib/backup/io", () => ({
-  exportProgress: vi.fn(),
+  exportProgress: vi.fn().mockResolvedValue({ ok: true }),
   validateBackup: vi.fn(),
   applyBackup: vi.fn(),
 }));
@@ -285,8 +285,8 @@ vi.mock("@/lib/pwa/useServiceWorkerVersion", () => ({
 
 // Stub next-intl - t() resolves keys against the active locale catalogue
 // (defaulting to en.json; tests can switch to ja/zh-Hans/zh-Hant via
-// setMockMessages to assert zero raw English leaks in translated dialogs).
-const { mockT, setMockLocaleMessages, allLocaleMessages } = vi.hoisted(() => {
+// setMockLocaleMessages / setMockLocale to assert zero raw English leaks).
+const { mockT, setMockLocaleMessages, setMockLocale, allLocaleMessages } = vi.hoisted(() => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const enMessages = require("../../messages/en.json") as Record<string, unknown>;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -296,7 +296,7 @@ const { mockT, setMockLocaleMessages, allLocaleMessages } = vi.hoisted(() => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const zhHantMessages = require("../../messages/zh-Hant.json") as Record<string, unknown>;
 
-  const catalogues: Record<string, Record<string, unknown>> = {
+  const catalogues: Record<AppLocale, Record<string, unknown>> = {
     en: enMessages,
     ja: jaMessages,
     "zh-Hans": zhHansMessages,
@@ -345,11 +345,14 @@ const { mockT, setMockLocaleMessages, allLocaleMessages } = vi.hoisted(() => {
     return parts.length === 1 ? parts[0] : parts;
   };
 
+  const setLocale = (locale: AppLocale) => {
+    activeMessages = catalogues[locale] ?? enMessages;
+  };
+
   return {
     mockT: t,
-    setMockLocaleMessages: (locale: "en" | "ja" | "zh-Hans" | "zh-Hant") => {
-      activeMessages = catalogues[locale] ?? enMessages;
-    },
+    setMockLocaleMessages: setLocale,
+    setMockLocale: setLocale,
     allLocaleMessages: catalogues,
   };
 });
@@ -480,7 +483,7 @@ function defaultSettings() {
 // ---------------------------------------------------------------------------
 
 import SettingsPage from "@/app/settings/page";
-import { applyBackup, validateBackup } from "@/lib/backup/io";
+import { applyBackup, exportProgress, validateBackup } from "@/lib/backup/io";
 import { restoreBackupSignedIn } from "@/lib/sync/restoreBackup";
 
 // ---------------------------------------------------------------------------
@@ -489,6 +492,8 @@ import { restoreBackupSignedIn } from "@/lib/sync/restoreBackup";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setMockLocale("en");
+  vi.mocked(exportProgress).mockResolvedValue({ ok: true });
   mockLoadSettings.mockReturnValue(defaultSettings());
   mockLoadSession.mockResolvedValue(null);
   mockSaveSession.mockResolvedValue({ ok: true });
@@ -2386,5 +2391,57 @@ describe("SettingsPage - backup restore (#2218)", () => {
     await waitFor(() => expect(window.confirm).toHaveBeenCalled());
     expect(restoreBackupSignedIn).not.toHaveBeenCalled();
     expect(applyBackup).not.toHaveBeenCalled();
+  });
+});
+
+describe("SettingsPage - backup export (#2474)", () => {
+  it.each([
+    ["en", /^export$/i, "Couldn't read your saved progress, so nothing was downloaded. Reload the page and try again."],
+    ["ja", /^エクスポート$/, "保存された進捗を読み込めなかったため、何もダウンロードされませんでした。ページを再読み込みしてもう一度お試しください。"],
+    ["zh-Hans", /^导出$/, "无法读取你保存的进度，因此未下载任何内容。请重新加载页面后重试。"],
+    ["zh-Hant", /^匯出$/, "無法讀取你儲存的進度，因此未下載任何內容。請重新載入頁面後再試一次。"],
+  ] as const)(
+    "shows a translated error alert in %s when exportProgress fails",
+    async (locale, buttonLabel, expectedMessage) => {
+      setMockLocale(locale);
+      vi.mocked(exportProgress).mockResolvedValue({ ok: false, reason: "read-failed" });
+      const user = userEvent.setup();
+      render(<SettingsPage />);
+
+      const exportBtn = await screen.findByRole("button", { name: buttonLabel });
+      await user.click(exportBtn);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(expectedMessage);
+    },
+  );
+
+  it("clears the export error alert when a retry succeeds", async () => {
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      vi.mocked(exportProgress)
+        .mockResolvedValueOnce({ ok: false, reason: "read-failed" })
+        .mockResolvedValueOnce({ ok: true });
+      const user = userEvent.setup();
+      render(<SettingsPage />);
+
+      const exportBtn = await screen.findByRole("button", { name: /^export$/i });
+      await user.click(exportBtn);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(/nothing was downloaded/i);
+      // WCAG AA contrast (>= 4.5:1 on light #fef6f7 and dark mascot surfaces)
+      // and bottom-chrome scroll clearance (#2474).
+      expect(alert.className).toContain("text-red-700");
+      expect(alert.className).toContain("dark:text-red-300");
+      expect(alert.className).not.toContain("text-red-600");
+      expect(alert.className).toContain("scroll-mb-[calc(var(--bottom-nav-height)+1rem)]");
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+
+      await user.click(exportBtn);
+      await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 });

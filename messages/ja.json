@@ -354,6 +354,7 @@
       "exportLabel": "進捗をエクスポート",
       "exportDescription": "すべてのカードの進捗と設定を JSON バックアップとしてダウンロードします。",
       "exportButton": "エクスポート",
+      "exportFailed": "保存された進捗を読み込めなかったため、何もダウンロードされませんでした。ページを再読み込みしてもう一度お試しください。",
       "downloadReviewHistory": "レビュー履歴をダウンロード",
       "downloadReviewHistoryDescription": "全レビュー履歴を CSV ファイルとしてダウンロードします（日付、Pokémon、カードタイプ、採点）。個人分析や GDPR データポータビリティに役立ちます。",
       "downloadCsv": "CSV をダウンロード",

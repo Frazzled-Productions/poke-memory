@@ -1,7 +1,18 @@
 import type { ReviewableCard, DailyLimits, PerTypeLimits } from "@/lib/review/session";
 import { DEFAULT_LIMITS } from "@/lib/review/session";
 import { Subject } from "@/lib/cards/subjectKey";
-import { idbGet, idbReconnect, idbSet, idbTryGet, idbTrySet, idbTurnOff, idbUpdateKey, isIdbAvailable, openAppDb } from "@/lib/idb/db";
+import {
+  idbGet,
+  idbReconnect,
+  idbSet,
+  idbTryGet,
+  idbTrySet,
+  idbTurnOff,
+  idbUpdateKey,
+  isIdbAvailable,
+  openAppDb,
+  type IdbTryGetResult,
+} from "@/lib/idb/db";
 import { KEY_REVIEW_SESSION } from "@/lib/storage/keys";
 import { pageIsStale } from "@/lib/sync/deviceOwner";
 import { isBaseCardShaped, isNonNullObject } from "@/lib/review/card-shape";
@@ -326,13 +337,143 @@ export async function loadSession(): Promise<SavedSession | null> {
 
 /** True when `held` has every reviewed card of `stored`, at least as far on. */
 function covers(held: SavedSession | null, stored: SavedSession): boolean {
-  const key = (c: ReviewableCard) => `${c.cardType}:${c.subjectKey}:${c.locale ?? "en"}`;
+  const key = (c: ReviewableCard) => `${c.cardType}:${c.subjectKey ?? c.id}:${c.locale ?? "en"}`;
   const heldByKey = new Map(held?.cards.map((c) => [key(c), c.state]));
   return stored.cards.every((card) => {
-    const { firstSeen, lastReview, reps } = card.state;
-    if (firstSeen === null && lastReview === null) return true;
+    const { firstSeen, lastReview, reps, lapses } = card.state;
+    if (firstSeen === null && lastReview === null && reps === 0 && lapses === 0) return true;
     const mine = heldByKey.get(key(card));
-    return mine !== undefined && (mine.lastReview ?? "") >= (lastReview ?? "") && mine.reps >= reps;
+    return (
+      mine !== undefined &&
+      (firstSeen === null || mine.firstSeen !== null) &&
+      (mine.lastReview ?? "") >= (lastReview ?? "") &&
+      mine.reps >= reps &&
+      mine.lapses >= lapses
+    );
+  });
+}
+
+export type ExportSessionReadInput = {
+  idb: IdbTryGetResult;
+  hasIndexedDB: boolean;
+  idbWasAvailable: boolean;
+  ls: { ok: true; raw: string | null } | { ok: false };
+};
+
+export type ExportSessionReadResult =
+  | { ok: true; session: SavedSession | null }
+  | {
+      ok: false;
+      reason: "idb-failed" | "idb-unavailable" | "ls-failed" | "corrupt" | "diverged";
+    };
+
+function parseLsForExport(
+  ls: { ok: true; raw: string | null } | { ok: false },
+): ExportSessionReadResult {
+  if (!ls.ok) return { ok: false, reason: "ls-failed" };
+  if (ls.raw === null) return { ok: true, session: null };
+  const parsed = parseSession(ls.raw);
+  if (parsed === null) return { ok: false, reason: "corrupt" };
+  return { ok: true, session: parsed };
+}
+
+/**
+ * Pure decision core for backup export session reads (#2474).
+ *
+ * Guarantees that a failed, unavailable, corrupt, or split-brain store read
+ * never silently collapses to an empty or partial backup:
+ *   - Persistent IndexedDB read failure (`failed`) fails closed.
+ *   - Present non-string IndexedDB record (`corrupt`) fails closed instead of
+ *     being mistaken for a missing record.
+ *   - IndexedDB open failure (`unavailable`) fails closed whenever the browser
+ *     supports IndexedDB (matching `archiveUserData`), and falls back to
+ *     localStorage only when IndexedDB does not exist at all.
+ *   - A non-null stored record that fails `parseSession` fails closed.
+ *   - Whenever IndexedDB returns `ok` (even when IndexedDB is currently
+ *     enabled after a reload), compares both IndexedDB and localStorage so a
+ *     fallback copy written during an earlier failure (#2236) is never dropped:
+ *     exports whichever side covers every reviewed card of the other, favouring
+ *     the active store (`stored` when `idbWasAvailable`, `fallback` otherwise)
+ *     on mutual card coverage so authoritative limits are preserved, or fails
+ *     closed if they diverged.
+ */
+export function resolveSessionForExport(
+  input: ExportSessionReadInput,
+): ExportSessionReadResult {
+  const { idb } = input;
+  if (idb.status === "failed") {
+    return { ok: false, reason: "idb-failed" };
+  }
+
+  if (idb.status === "corrupt") {
+    return { ok: false, reason: "corrupt" };
+  }
+
+  if (idb.status !== "ok") {
+    if (input.hasIndexedDB) {
+      return { ok: false, reason: "idb-unavailable" };
+    }
+    return parseLsForExport(input.ls);
+  }
+
+  let stored: SavedSession | null = null;
+  if (idb.value !== null) {
+    stored = parseSession(idb.value);
+    if (stored === null) {
+      return { ok: false, reason: "corrupt" };
+    }
+  }
+
+  const lsParsed = parseLsForExport(input.ls);
+  if (!lsParsed.ok) {
+    return lsParsed;
+  }
+  const fallback = lsParsed.session;
+
+  if (stored === null) {
+    return { ok: true, session: fallback };
+  }
+  if (fallback === null) {
+    return { ok: true, session: stored };
+  }
+  if (input.idbWasAvailable) {
+    if (covers(stored, fallback)) return { ok: true, session: stored };
+    if (covers(fallback, stored)) return { ok: true, session: fallback };
+  } else {
+    if (covers(fallback, stored)) return { ok: true, session: fallback };
+    if (covers(stored, fallback)) return { ok: true, session: stored };
+  }
+  return { ok: false, reason: "diverged" };
+}
+
+function readSessionLSRaw(): { ok: true; raw: string | null } | { ok: false } {
+  try {
+    return { ok: true, raw: window.localStorage.getItem(STORAGE_KEY) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Strict, read-only session loader for backup export (#2474).
+ * Retries once via `idbTryGet`, never disables or reconnects IndexedDB on the
+ * open page, compares both IndexedDB and localStorage whenever IndexedDB
+ * succeeds, and fails closed instead of returning an empty session on error.
+ */
+export async function readSessionForExport(): Promise<ExportSessionReadResult> {
+  if (typeof window === "undefined") return { ok: true, session: null };
+  if (window.__seedIdbReady) await window.__seedIdbReady;
+  const idbWasAvailable = isIdbAvailable(STORAGE_KEY);
+  const idb = await idbTryGet(STORAGE_KEY);
+  const needsLs =
+    (idb.status === "unavailable" && typeof indexedDB === "undefined") ||
+    idb.status === "ok";
+  const ls = needsLs ? readSessionLSRaw() : { ok: true as const, raw: null };
+  return resolveSessionForExport({
+    idb,
+    hasIndexedDB: typeof indexedDB !== "undefined",
+    idbWasAvailable,
+    ls,
   });
 }
 
