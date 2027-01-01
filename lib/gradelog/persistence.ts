@@ -3,9 +3,9 @@ import {
   idbGet,
   idbSet,
   idbTurnOff,
+  idbUpdateKey,
   isIdbAvailable,
   openAppDb,
-  STORE_KV,
 } from "@/lib/idb/db";
 import { KEY_GRADE_LOG } from "@/lib/storage/keys";
 import type { AppLocale } from "@/i18n/locales";
@@ -280,17 +280,14 @@ async function atomicUpdateGradeLog(
   if (isIdbAvailable(STORAGE_KEY)) {
     try {
       const db = await openAppDb();
-      const tx = db.transaction(STORE_KV, "readwrite");
-      const done = tx.done;
-      done.catch(() => {});
-      const raw: unknown = await tx.store.get(STORAGE_KEY);
-      const current = typeof raw === "string" ? parseGradeLog(raw) : loadGradeLogLS();
-      const { next, write } = mutate(current);
-      if (write) {
-        await tx.store.put(JSON.stringify(next), STORAGE_KEY);
-      }
-      await done;
-      const finalLog = write ? next : current;
+      const { current, finalLog, write } = await idbUpdateKey(db, STORAGE_KEY, (raw) => {
+        const current = typeof raw === "string" ? parseGradeLog(raw) : loadGradeLogLS();
+        const { next, write } = mutate(current);
+        const result = { current, finalLog: write ? next : current, write };
+        return write
+          ? { action: "put", value: JSON.stringify(next), result }
+          : { action: "keep", result };
+      });
       ensureCacheWindow();
       cachedGradeLog = finalLog.slice();
       if (write) {
