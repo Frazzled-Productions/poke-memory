@@ -14,6 +14,10 @@
 import { renderWithIntl, renderJa, renderZhHans, renderZhHant, screen, act } from "@/components/test-utils/renderWithIntl";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, afterEach } from "vitest";
+import enMessages from "@/messages/en.json";
+import jaMessages from "@/messages/ja.json";
+import zhHansMessages from "@/messages/zh-Hans.json";
+import zhHantMessages from "@/messages/zh-Hant.json";
 
 // ---------------------------------------------------------------------------
 // Mock next/link - no App Router context available in jsdom.
@@ -368,33 +372,63 @@ describe("Error page - Reset local practice data button (guest user)", () => {
     });
   });
 
-  it("does not reload when clearLocalProgress rejects", async () => {
+  it("surfaces a localised failure alert and does not reload when clearLocalProgress rejects across all locales (#2337)", async () => {
     mockUseAuth.mockReturnValue({ user: null, loading: false, db: null });
     const { clearLocalProgress } = await import("@/lib/storage/reset");
     const mockClear = vi.mocked(clearLocalProgress);
-    mockClear.mockRejectedValueOnce(new Error("idb delete failed"));
 
-    const reloadMock = vi.fn();
+    const localeCases = [
+      { locale: "en", renderFn: renderWithIntl, messages: enMessages },
+      { locale: "ja", renderFn: renderJa, messages: jaMessages },
+      { locale: "zh-Hans", renderFn: renderZhHans, messages: zhHansMessages },
+      { locale: "zh-Hant", renderFn: renderZhHant, messages: zhHantMessages },
+    ] as const;
+
     const originalLocation = window.location;
+    const reloadMock = vi.fn();
     Object.defineProperty(window, "location", {
       configurable: true,
       value: { ...originalLocation, reload: reloadMock },
     });
     window.confirm = vi.fn().mockReturnValue(true);
-
     setOnline(true);
-    renderWithIntl(<ErrorPage error={fakeError} reset={noop} />);
 
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: /reset local practice data/i }));
+    try {
+      for (const { locale, renderFn, messages } of localeCases) {
+        mockClear.mockClear();
+        reloadMock.mockClear();
+        // Simulate both IDB delete attempts failing inside clearLocalProgress.
+        mockClear.mockRejectedValueOnce(new Error(enMessages.error.resetLocalDataFailed));
+        // Second click succeeds after user closes other tabs / retries.
+        mockClear.mockResolvedValueOnce(undefined);
 
-    expect(mockClear).toHaveBeenCalledOnce();
-    expect(reloadMock).not.toHaveBeenCalled();
+        const { unmount } = renderFn(<ErrorPage error={fakeError} reset={noop} />);
+        const user = userEvent.setup();
+        const resetBtn = screen.getByRole("button", { name: messages.error.resetLocalData });
 
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      value: originalLocation,
-    });
+        await user.click(resetBtn);
+
+        const alert = await screen.findByRole("alert");
+        expect(alert, `locale=${locale}`).toHaveTextContent(messages.error.resetLocalDataFailed);
+        if (locale !== "en") {
+          expect(alert.textContent, `locale=${locale} no English leak`).not.toContain(
+            "Could not clear local browser data",
+          );
+        }
+        expect(reloadMock).not.toHaveBeenCalled();
+
+        // Retrying cleanly clears the alert and reloads.
+        await user.click(resetBtn);
+        expect(mockClear).toHaveBeenCalledTimes(2);
+        expect(reloadMock).toHaveBeenCalledOnce();
+        unmount();
+      }
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
   });
 
   it("does NOT call clearLocalProgress when user cancels the confirm dialog", async () => {

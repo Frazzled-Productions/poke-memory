@@ -27,6 +27,7 @@ export default function Error({
   const authSettled = !authLoading;
   const isSignedIn = authSettled && user !== null;
   const [offline, setOffline] = useState<boolean>(isOffline);
+  const [resetFailed, setResetFailed] = useState(false);
 
   // Report the error to Sentry so client error-boundary errors reach the
   // issue stream. The useEffect wrapper ensures this runs only in the browser,
@@ -58,9 +59,11 @@ export default function Error({
   // should use Settings > Reset to avoid leaving cloud data out of sync.
   const handleResetLocalData = useCallback(async () => {
     if (!window.confirm(t("resetLocalDataConfirm"))) return;
+    setResetFailed(false);
     try {
       await clearLocalProgress();
     } catch {
+      setResetFailed(true);
       return;
     }
     window.location.reload();
@@ -144,6 +147,11 @@ export default function Error({
             )
           )}
         </div>
+        {resetFailed && (
+          <p className="mt-4 text-sm text-red-700 dark:text-red-300" role="alert">
+            {t("resetLocalDataFailed")}
+          </p>
+        )}
       </div>
     </div>
   );

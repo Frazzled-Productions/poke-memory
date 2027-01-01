@@ -29,8 +29,8 @@ same-tab `storage` events; localStorage errors SHALL NOT block those events.
 - **THEN** all four IndexedDB progress keys are deleted and remain absent after reload
 
 #### Scenario: Both IndexedDB deletion attempts fail
-- **WHEN** both `idbTryDelete` attempts fail during a reset or account deletion and the page reloads
-- **THEN** `clearLocalProgress` rejects, callers surface the failure instead of reporting success, and device ownership and localStorage remain intact alongside any surviving IndexedDB data
+- **WHEN** both `idbTryDelete` attempts fail during a reset or account deletion (from Settings or the error boundary) and the page reloads
+- **THEN** `clearLocalProgress` rejects, callers surface a localised failure message instead of reporting success or leaking English, and device ownership and localStorage remain intact alongside any surviving IndexedDB data
 
 #### Scenario: Open pages update
 - **WHEN** a reset finishes with Stats or Pasture subscribed
