@@ -4150,6 +4150,215 @@ describe("Keyboard shortcuts (#1060)", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Keyboard shortcut guards (#2349)
+// ---------------------------------------------------------------------------
+
+describe("Keyboard shortcut guards (#2349)", () => {
+  function dispatchKey(target: EventTarget, key: string, extras?: Partial<KeyboardEventInit>) {
+    const event = new KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+      cancelable: true,
+      ...extras,
+    });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  it.each([
+    ["Cmd+1", "1", { metaKey: true }],
+    ["Ctrl+2", "2", { ctrlKey: true }],
+    ["Alt+3", "3", { altKey: true }],
+    ["Cmd+4", "4", { metaKey: true }],
+    ["Ctrl+5", "5", { ctrlKey: true }],
+  ])("%s does not grade a revealed card or call preventDefault", async (_label, key, modifiers) => {
+    renderWithIntl(<ReviewSession />);
+    await screen.findByRole("button", { name: /reveal/i });
+
+    act(() => {
+      dispatchKey(document, " ");
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("group", { name: /grade your answer/i })).toBeInTheDocument();
+    });
+
+    let ev!: KeyboardEvent;
+    act(() => {
+      ev = dispatchKey(document, key, modifiers);
+    });
+
+    expect(ev.defaultPrevented).toBe(false);
+    // Card remains revealed with grade buttons still visible (not graded).
+    expect(screen.getByRole("group", { name: /grade your answer/i })).toBeInTheDocument();
+  });
+
+  it("Shift+digit on a digit-producing layout (e.g. AZERTY) does not grade a revealed card, while Shift+? still opens help", async () => {
+    renderWithIntl(<ReviewSession />);
+    await screen.findByRole("button", { name: /reveal/i });
+
+    act(() => {
+      dispatchKey(document, " ");
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("group", { name: /grade your answer/i })).toBeInTheDocument();
+    });
+
+    for (const digit of ["1", "2", "3", "4", "5"]) {
+      let ev!: KeyboardEvent;
+      act(() => {
+        ev = dispatchKey(document, digit, { shiftKey: true });
+      });
+      expect(ev.defaultPrevented).toBe(false);
+      expect(screen.getByRole("group", { name: /grade your answer/i })).toBeInTheDocument();
+    }
+
+    let helpEv!: KeyboardEvent;
+    act(() => {
+      helpEv = dispatchKey(document, "?", { shiftKey: true });
+    });
+    expect(helpEv.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: /keyboard shortcuts/i })).toBeInTheDocument();
+    });
+  });
+
+  it.each([
+    ["<input>", () => document.createElement("input")],
+    ["<textarea>", () => document.createElement("textarea")],
+    ["contentEditable element", () => {
+      const div = document.createElement("div");
+      div.setAttribute("contenteditable", "true");
+      div.tabIndex = 0;
+      return div;
+    }],
+  ])("Cmd+Z and Ctrl+Z inside a focused %s leave text editing alone and do not undo the grade", async (_label, makeEl) => {
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: [FIXTURE_CARD, GRADUATED_REVERSE_CARD],
+      limits: DEFAULT_LIMITS,
+    });
+    renderWithIntl(<ReviewSession />);
+    await screen.findByRole("button", { name: /reveal/i });
+
+    // Reveal and grade Easy so Undo is armed and the end screen is shown.
+    act(() => {
+      dispatchKey(document, " ");
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("group", { name: /grade your answer/i })).toBeInTheDocument();
+    });
+    act(() => {
+      dispatchKey(document, "5");
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/all caught up/i)).toBeInTheDocument();
+    });
+
+    const field = makeEl();
+    document.body.appendChild(field);
+    try {
+      field.focus();
+      expect(document.activeElement).toBe(field);
+
+      let cmdZ!: KeyboardEvent;
+      let ctrlZ!: KeyboardEvent;
+      act(() => {
+        cmdZ = dispatchKey(field, "z", { metaKey: true });
+        ctrlZ = dispatchKey(field, "z", { ctrlKey: true });
+      });
+
+      expect(cmdZ.defaultPrevented).toBe(false);
+      expect(ctrlZ.defaultPrevented).toBe(false);
+      // Session stays on All caught up (grade was NOT undone).
+      expect(screen.getByText(/all caught up/i)).toBeInTheDocument();
+    } finally {
+      field.remove();
+    }
+  });
+
+  it("? opens the keyboard shortcuts overlay on a reverse card and Escape closes it", async () => {
+    mockSeedPokemon.mockReturnValue(FIXTURE_CARDS_4);
+    const dueReverseCard = {
+      ...GRADUATED_REVERSE_CARD,
+      state: { ...GRADUATED_REVERSE_CARD.state, dueDate: "2020-01-01" },
+    };
+    const futureNameCard = {
+      ...FIXTURE_CARD,
+      state: {
+        ...FIXTURE_CARD.state,
+        lastReview: "2026-01-01",
+        firstSeen: "2026-01-01",
+        dueDate: "2099-01-01",
+        reps: 2,
+        fsrsState: "review" as const,
+      },
+    };
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: [futureNameCard, dueReverseCard],
+      limits: DEFAULT_LIMITS,
+    });
+    renderWithIntl(<ReviewSession />);
+
+    await screen.findByRole("group", { name: /which pok/i });
+
+    let ev!: KeyboardEvent;
+    act(() => {
+      ev = dispatchKey(document, "?");
+    });
+
+    expect(ev.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: /keyboard shortcuts/i })).toBeInTheDocument();
+    });
+
+    act(() => {
+      dispatchKey(document, "Escape");
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /keyboard shortcuts/i })).not.toBeInTheDocument();
+    });
+  });
+
+  it("? on an end screen opens nothing and does not phantom-open the overlay after Ctrl+Z undo", async () => {
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: [FIXTURE_CARD, GRADUATED_REVERSE_CARD],
+      limits: DEFAULT_LIMITS,
+    });
+    renderWithIntl(<ReviewSession />);
+    await screen.findByRole("button", { name: /reveal/i });
+
+    act(() => {
+      dispatchKey(document, " ");
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("group", { name: /grade your answer/i })).toBeInTheDocument();
+    });
+    act(() => {
+      dispatchKey(document, "5");
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/all caught up/i)).toBeInTheDocument();
+    });
+
+    // Press ? on the end screen: no dialog opens and no stale state is latched.
+    let qEv!: KeyboardEvent;
+    act(() => {
+      qEv = dispatchKey(document, "?");
+    });
+    expect(qEv.defaultPrevented).toBe(false);
+    expect(screen.queryByRole("dialog", { name: /keyboard shortcuts/i })).not.toBeInTheDocument();
+
+    // Undo back to the revealed flip card: the overlay MUST NOT phantom-open.
+    act(() => {
+      dispatchKey(document, "z", { ctrlKey: true });
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("group", { name: /grade your answer/i })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("dialog", { name: /keyboard shortcuts/i })).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // ReviewCardLayout extraction regression (#1106)
 //
 // Verifies that the shared chrome (QueueCounterRow, undo button) is present
