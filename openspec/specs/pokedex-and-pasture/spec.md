@@ -14,7 +14,8 @@ share a surface. Mastery rules, sync and stats have their own capabilities.
 ### Requirement: Grid lists one tile per species (baseline)
 
 The Pokédex page SHALL show one tile per default form, wait for the seed before reading the session,
-and reload when the session storage key changes. Without a saved session it SHALL build a fresh one.
+reload when the session storage key changes, and surface an accessible error panel with a retry button
+when the seed load fails. Without a saved session it SHALL build a fresh one.
 
 #### Scenario: Alternate forms are not tiles
 
@@ -29,9 +30,7 @@ and reload when the session storage key changes. Without a saved session it SHAL
 #### Scenario: Seed fails to load
 
 - **WHEN** the seed load rejects
-- **THEN** the skeleton stays, with no message or retry, since the page reads only `seed` (#2342)
-
-Source: `app/pokedex/page.tsx:23`, `app/pokedex/page.tsx:27`, `app/pokedex/page.tsx:40`, `app/pokedex/page.tsx:66`, `app/pokedex/page.tsx:90`, `app/pokedex/page.tsx:100`, `components/pokedex/PokedexGrid.tsx:230`, `app/pokedex/page.test.tsx:1`.
+- **THEN** the page hides the skeleton and shows an accessible error message with a retry button in the active locale
 
 ### Requirement: Grid class comes from the name card, and is not language-aware (baseline)
 
@@ -493,10 +492,10 @@ Source: `lib/pasture/arrivals.ts:63`, `lib/pasture/arrivals.ts:72`, `lib/pasture
 
 ### Requirement: Pasture page load and empty state (baseline)
 
-The page SHALL render nothing until loaded. It SHALL hydrate saved cards with every card type disabled,
-so nothing is added, and SHALL save only if a card was healed. With nothing mastered it SHALL show the
-title, an explanation, the press-and-hold hint and Next arrivals, with no search bar. With mastery the
-title SHALL show the count of Pasture entries, alternate forms included.
+The page SHALL render nothing while loading normally, and SHALL show the title with an accessible error
+panel and retry button when the seed load fails. It SHALL hydrate saved cards with every card type
+disabled, saving only if healed. With nothing mastered it SHALL show the title, explanation, hint and
+Next arrivals, with no search bar. With mastery the title SHALL show the count, alternate forms included.
 
 #### Scenario: First visit with no mastery
 
@@ -511,9 +510,7 @@ title SHALL show the count of Pasture entries, alternate forms included.
 #### Scenario: Seed fails to load
 
 - **WHEN** the seed load rejects
-- **THEN** the page stays blank (#2342)
-
-Source: `app/pasture/page.tsx:161`, `app/pasture/page.tsx:168`, `app/pasture/page.tsx:182`, `app/pasture/page.tsx:197`, `app/pasture/page.tsx:211`, `app/pasture/page.tsx:301`, `app/pasture/page.tsx:338`, `app/pasture/page.tsx:373`.
+- **THEN** the page shows the Pasture heading and an accessible error message with a retry button instead of staying blank
 
 ### Requirement: Pasture link visibility (baseline)
 
@@ -659,9 +656,10 @@ Source: `lib/pasture/nextArrivals.ts:53`, `lib/pasture/nextArrivals.ts:60`, `lib
 ### Requirement: Biome view (baseline)
 
 `/pasture/<habitat>` SHALL show one zone with stats and a back button, return not found for an unknown
-habitat, and render nothing while loading or after a failed seed load (#2342). In portrait it SHALL rotate 90 degrees, and in landscape
-not at all, following rotation live. Back SHALL go to `/pasture` when there is no history. Tapping an
-arrival here SHALL not clear its sparkle. The heading uses the English zone label: #2298.
+habitat, render nothing while loading normally, and show the biome heading with an accessible error
+panel and retry button when the seed load fails. In portrait it SHALL rotate 90 degrees, and in
+landscape not at all. Back SHALL go to `/pasture` when there is no history. Tapping an arrival here
+SHALL not clear its sparkle. The heading uses the English zone label: #2298.
 
 #### Scenario: Direct link
 
@@ -683,7 +681,10 @@ arrival here SHALL not clear its sparkle. The heading uses the English zone labe
 - **WHEN** `pretendAllMastered` is on
 - **THEN** cards come from the seed and do not sparkle
 
-Source: `app/pasture/[biome]/page.tsx:36`, `app/pasture/[biome]/page.tsx:125`, `app/pasture/[biome]/page.tsx:139`, `app/pasture/[biome]/page.tsx:189`, `app/pasture/[biome]/page.tsx:238`, `app/pasture/[biome]/page.tsx:266`, `app/pasture/[biome]/page.tsx:292`, `app/pasture/[biome]/page.tsx:329`, `app/pasture/[biome]/page.tsx:337`.
+#### Scenario: Seed fails to load
+
+- **WHEN** the seed load rejects for a valid habitat
+- **THEN** the page shows the biome heading and an accessible error message with a retry button instead of staying blank
 
 ### Requirement: Superuser pretendAllMastered on the Pasture (baseline)
 
@@ -739,9 +740,9 @@ Source: `components/pasture/Pasture.module.css:49`, `components/pasture/Pasture.
 
 Seed data SHALL be fetched at runtime by one shared pair of requests, cached on success. A fetch or
 parse failure SHALL reject with a description, clear the in-flight state so a retry can run, and
-surface through `SeedProvider` as `error` with `retry()`, which only the review session reads: #2342.
-A `buildSeed` throw does not clear that state: #2350. Sidecars for names and flavour SHALL fail softly
-to empty, cached until a reload: #2350.
+surface through `SeedProvider` as `error` with `retry()`, consumed by Practice, Pokédex, Pasture, and
+the Pasture biome view via `<SeedLoadError>`. A `buildSeed` throw does not clear that state: #2350.
+Sidecars for names and flavour SHALL fail softly to empty, cached until a reload: #2350.
 
 #### Scenario: Offline first load
 
@@ -757,8 +758,6 @@ to empty, cached until a reload: #2350.
 
 - **WHEN** the files load but `buildSeed` throws
 - **THEN** `loadSeed` rejects, and the next call rejects the same way with no new fetch (#2350)
-
-Source: `lib/pokemon/seed-async.ts:38`, `lib/pokemon/seed-async.ts:50`, `lib/pokemon/seed-async.ts:85`, `lib/pokemon/SeedContext.tsx:69`, `lib/pokemon/SeedContext.tsx:91`, `lib/pokemon/localeNames.ts:42`, `lib/pokemon/facts.ts:45`, `components/review/ReviewSession.tsx:792`, `lib/pokemon/seed-async.test.ts:1`, `components/pokemon/SeedContext.test.tsx:1`.
 
 ### Requirement: Seed building and card ids (baseline)
 
