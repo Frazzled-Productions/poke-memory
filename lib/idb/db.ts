@@ -338,7 +338,10 @@ export async function idbTryUpdate<T>(
   key: string,
   compute: (
     current: string | null,
-  ) => { action: "put"; value: string; result: T } | { action: "abort"; result: T },
+  ) =>
+    | { action: "put"; value: string; result: T }
+    | { action: "keep"; result: T }
+    | { action: "abort"; result: T },
 ): Promise<IdbTryUpdateResult<T>> {
   const wasAvailable = idbAvailable;
   let db: IDBPDatabase;
@@ -368,7 +371,9 @@ export async function idbTryUpdate<T>(
       }
       return { status: "aborted", result: outcome.result };
     }
-    await tx.store.put(outcome.value, key);
+    if (outcome.action === "put") {
+      await tx.store.put(outcome.value, key);
+    }
     await done;
     return { status: "ok", result: outcome.result };
   };

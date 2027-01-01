@@ -1422,10 +1422,8 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     ) {
       if (key === KEY_PENDING_GRADE_QUEUE) {
         queuePuts += 1;
-        // Let the initial blob.idb put succeed, then fail both attempts of the merged IDB mirror put.
-        if (queuePuts >= 2) {
-          throw new DOMException("Simulated IDB mirror failure", "UnknownError");
-        }
+        // Fail both attempts of the atomic IDB pending-queue reconciliation write.
+        throw new DOMException("Simulated IDB mirror failure", "UnknownError");
       }
       return origPut.call(this, value, key);
     });
@@ -1438,5 +1436,112 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     expect(queuePuts).toBeGreaterThanOrEqual(2);
     expect(await idbGet(userArchiveKey(USER_A))).not.toBeNull();
     expect(loadSyncStatus().archiveRestorePending).toBe(true);
+  });
+
+  it("retryPendingArchiveRestore reconciles live IDB-only row 10 with ahead archived card 7 into BOTH localStorage and IDB before dropping archive so next savePendingQueue never overwrites 10 (#2479)", async () => {
+    const ls = getLs();
+    const liveIdbCard10 = makeCard(10, 5, "2026-05-10", { scheduledDays: 15 });
+    const archivedCard7 = makeCard(7, 6, "2026-05-11", { scheduledDays: 20 });
+    const newCard11 = makeCard(11, 2, "2026-05-11", { scheduledDays: 3 });
+
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
+    await saveSession({ cards: [makeCard(7, 2, "2026-05-08")], limits: DEFAULT_LIMITS });
+    // Live device has row 10 ONLY in IndexedDB (localStorage pending queue is empty).
+    ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+    await idbTryPut(
+      KEY_PENDING_GRADE_QUEUE,
+      JSON.stringify([{ ...toCloudRows([liveIdbCard10])[0], user_id: USER_A }]),
+    );
+
+    // Archive holds ahead session card 7 (no archived pending queue in ls or idb).
+    const archive: ArchiveBlob = {
+      v: 1,
+      ls: {},
+      idb: {
+        [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [archivedCard7], limits: DEFAULT_LIMITS }),
+      },
+    };
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(archive));
+
+    expect(await retryPendingArchiveRestore(USER_A)).toBe(true);
+    expect(await idbGet(userArchiveKey(USER_A))).toBeNull();
+
+    // BOTH localStorage AND IndexedDB must hold both 10 and 7 before the archive dropped.
+    expect(loadPendingQueue().map((c) => c.subjectKey).sort()).toEqual(["10", "7"]);
+    const idbRawBefore = await idbGet(KEY_PENDING_GRADE_QUEUE);
+    expect((JSON.parse(idbRawBefore!) as Array<{ subject_key: string }>).map((r) => r.subject_key).sort()).toEqual([
+      "10",
+      "7",
+    ]);
+
+    // Next persistence.ts:266 savePendingQueue must preserve row 10 alongside 7 and 11!
+    savePendingQueue([...loadPendingQueue(), newCard11]);
+    await new Promise((r) => setTimeout(r, 20));
+    const idbRawAfter = await idbGet(KEY_PENDING_GRADE_QUEUE);
+    expect((JSON.parse(idbRawAfter!) as Array<{ subject_key: string }>).map((r) => r.subject_key).sort()).toEqual([
+      "10",
+      "11",
+      "7",
+    ]);
+  });
+
+  it("restoreUserData reconciles LS-only archived row 12 into IndexedDB (and keeps archive if IDB write fails) (#2479)", async () => {
+    const ls = getLs();
+    const card12 = makeCard(12, 4, "2026-05-11", { scheduledDays: 9 });
+    const lsOnlyArchive: ArchiveBlob = {
+      v: 1,
+      ls: {
+        [KEY_SYNC_STATUS]: JSON.stringify({ ...loadSyncStatus(), ownerUserId: USER_A }),
+        [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([card12]),
+      },
+      idb: {
+        [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [card12], limits: DEFAULT_LIMITS }),
+      },
+    };
+
+    // Case 1: IDB writable -> row 12 must land in BOTH localStorage AND IndexedDB before archive drop.
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B });
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(lsOnlyArchive));
+
+    expect(await guardAccountSwitch(USER_A)).toBe(true);
+    expect(loadPendingQueue().map((c) => c.subjectKey)).toEqual(["12"]);
+    const idbRaw = await idbGet(KEY_PENDING_GRADE_QUEUE);
+    expect(idbRaw, "IDB must not be left empty when localStorage restored row 12").not.toBeNull();
+    expect((JSON.parse(idbRaw!) as Array<{ subject_key: string; user_id?: string }>)).toMatchObject([
+      { subject_key: "12", user_id: USER_A },
+    ]);
+    expect(await idbGet(userArchiveKey(USER_A))).toBeNull();
+
+    // Case 2: IDB rejects KEY_PENDING_GRADE_QUEUE write -> restoreUserData returns false and archive stays.
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B });
+    ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+    ls.removeItem(userArchiveKey(USER_A));
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(lsOnlyArchive));
+
+    const origPut = IDBObjectStore.prototype.put;
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (key === KEY_PENDING_GRADE_QUEUE) {
+        throw new DOMException("Simulated IDB failure", "UnknownError");
+      }
+      return origPut.call(this, value, key);
+    });
+
+    try {
+      expect(await guardAccountSwitch(USER_A)).toBe(true);
+    } finally {
+      putSpy.mockRestore();
+    }
+    expect(await idbGet(userArchiveKey(USER_A))).not.toBeNull();
+    expect(loadSyncStatus().archiveRestorePending).toBe(true);
+
+    // Next retry succeeds and reconciles row 12 into IDB before dropping archive.
+    expect(await guardAccountSwitch(USER_A)).toBe(true);
+    expect(await idbGet(userArchiveKey(USER_A))).toBeNull();
+    const idbRawAfterRetry = await idbGet(KEY_PENDING_GRADE_QUEUE);
+    expect((JSON.parse(idbRawAfterRetry!) as Array<{ subject_key: string }>).map((r) => r.subject_key)).toEqual(["12"]);
   });
 });

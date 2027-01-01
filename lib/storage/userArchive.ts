@@ -286,6 +286,110 @@ export async function archiveUserData(userId: string): Promise<boolean> {
  * KEY_GRADE_LOG so same-tab subscribers (Stats / Pasture / NavLinks) react to
  * the restored data without a full reload.
  */
+type ReconcilePendingQueueResult = {
+  lsFailedRaw: string | null;
+  idbFailedRaw: string | null;
+  ownerLost: boolean;
+  anyWritten: boolean;
+};
+
+/**
+ * Atomically reconciles all owner pending-grade queue entries across live
+ * IndexedDB, live localStorage, any archived IndexedDB queue blob, and any
+ * extra ahead cards into BOTH IndexedDB and localStorage before an archive is
+ * dropped (#2479).
+ */
+async function reconcilePendingQueueAcrossStores(
+  userId: string,
+  ls: Storage,
+  extraCards: ReturnType<typeof extractAheadArchivedCards>,
+  archivedIdbQueueRaw: string | null,
+  checkOwner: boolean,
+): Promise<ReconcilePendingQueueResult> {
+  const archivedIdbCards =
+    archivedIdbQueueRaw === null
+      ? []
+      : extractQueueCardsFromCloudRows(archivedIdbQueueRaw, userId);
+  let ownerLost = false;
+
+  const idbUpdate = await idbTryUpdate<ReturnType<typeof extractAheadArchivedCards>>(
+    KEY_PENDING_GRADE_QUEUE,
+    (currentIdb) => {
+      if (checkOwner && !isStillOwner(userId)) {
+        ownerLost = true;
+        return { action: "abort", result: [] };
+      }
+      const liveIdbCards =
+        currentIdb === null ? [] : extractQueueCardsFromCloudRows(currentIdb, userId);
+      const allCards = mergePendingQueueCards(
+        extraCards,
+        mergePendingQueueCards(archivedIdbCards, mergePendingQueueCards(liveIdbCards, loadPendingQueue())),
+      );
+      if (allCards.length === 0 && archivedIdbQueueRaw === null) {
+        return { action: "keep", result: [] };
+      }
+      const baseIdb =
+        archivedIdbQueueRaw !== null
+          ? mergeArchiveValue(KEY_PENDING_GRADE_QUEUE, "idb", archivedIdbQueueRaw, currentIdb)
+          : currentIdb;
+      const nextIdb =
+        allCards.length > 0
+          ? mergeArchiveValue(
+              KEY_PENDING_GRADE_QUEUE,
+              "idb",
+              JSON.stringify(toCloudRows(allCards).map((row) => ({ ...row, user_id: userId }))),
+              baseIdb,
+            )
+          : baseIdb!;
+      return { action: "put", value: nextIdb, result: allCards };
+    },
+  );
+
+  if (ownerLost || idbUpdate.status === "aborted" || (checkOwner && !isStillOwner(userId))) {
+    return { lsFailedRaw: null, idbFailedRaw: null, ownerLost: true, anyWritten: false };
+  }
+
+  let anyWritten = idbUpdate.status === "ok" && (idbUpdate.result.length > 0 || archivedIdbQueueRaw !== null);
+  const cardsForLs =
+    idbUpdate.status === "ok"
+      ? mergePendingQueueCards(idbUpdate.result, loadPendingQueue())
+      : mergePendingQueueCards(extraCards, mergePendingQueueCards(archivedIdbCards, loadPendingQueue()));
+
+  let lsFailedRaw: string | null = null;
+  if (cardsForLs.length > 0) {
+    const mergedJson = JSON.stringify(cardsForLs);
+    try {
+      ls.setItem(KEY_PENDING_GRADE_QUEUE, mergedJson);
+      anyWritten = true;
+    } catch {
+      lsFailedRaw = mergedJson;
+    }
+  }
+
+  let idbFailedRaw: string | null = null;
+  const idbUnavailableWhenRequired =
+    idbUpdate.status === "unavailable" &&
+    (typeof indexedDB !== "undefined" || archivedIdbQueueRaw !== null);
+  if (idbUpdate.status === "failed" || idbUnavailableWhenRequired) {
+    const rowsJson =
+      cardsForLs.length > 0
+        ? JSON.stringify(toCloudRows(cardsForLs).map((row) => ({ ...row, user_id: userId })))
+        : null;
+    if (rowsJson !== null && archivedIdbQueueRaw !== null) {
+      idbFailedRaw = mergeArchiveValue(
+        KEY_PENDING_GRADE_QUEUE,
+        "idb",
+        rowsJson,
+        archivedIdbQueueRaw,
+      );
+    } else {
+      idbFailedRaw = rowsJson ?? archivedIdbQueueRaw;
+    }
+  }
+
+  return { lsFailedRaw, idbFailedRaw, ownerLost: false, anyWritten };
+}
+
 export async function restoreUserData(userId: string): Promise<boolean> {
   if (typeof window === "undefined") return false;
 
@@ -312,41 +416,24 @@ export async function restoreUserData(userId: string): Promise<boolean> {
 
     await Promise.all(
       Object.entries(blob.idb).map(async ([key, val]) => {
+        // Pending queue is reconciled atomically across both stores below.
+        if (key === KEY_PENDING_GRADE_QUEUE) return;
         if (await idbTryPut(key, val)) return;
-        // The queue's IndexedDB copy is in CloudRow[] format for the service
-        // worker: do not write it into localStorage, but mark incomplete so the
-        // archive is kept and retried (#2479).
-        if (key === KEY_PENDING_GRADE_QUEUE) {
-          complete = false;
-          return;
-        }
         toLocalStorage(key, val);
       }),
     );
 
-    // Reconcile IDB-archived pending-queue rows with any localStorage-restored
-    // queue copy on the initial switch restore: otherwise dropping the archive
-    // leaves IDB-only row A missing from localStorage (where loadPendingQueue
-    // or a later savePendingQueue([B]) only sees B) and LS-only row B missing
-    // from IDB. If writing either store fails, mark `complete = false` so the
-    // initial switch archive is preserved and retried (#2479).
-    const idbQueueRaw = blob.idb[KEY_PENDING_GRADE_QUEUE];
-    if (idbQueueRaw !== undefined) {
-      const idbQueueCards = extractQueueCardsFromCloudRows(idbQueueRaw, userId);
-      if (idbQueueCards.length > 0) {
-        const mergedQueue = mergePendingQueueCards(idbQueueCards, loadPendingQueue());
-        toLocalStorage(KEY_PENDING_GRADE_QUEUE, JSON.stringify(mergedQueue));
-        if (blob.ls[KEY_PENDING_GRADE_QUEUE] !== undefined) {
-          const mergedIdbRaw = mergeArchiveValue(
-            KEY_PENDING_GRADE_QUEUE,
-            "idb",
-            JSON.stringify(toCloudRows(mergedQueue).map((row) => ({ ...row, user_id: userId }))),
-            idbQueueRaw,
-          );
-          if (!(await idbTryPut(KEY_PENDING_GRADE_QUEUE, mergedIdbRaw))) {
-            complete = false;
-          }
-        }
+    const archivedIdbQueueRaw = blob.idb[KEY_PENDING_GRADE_QUEUE] ?? null;
+    if (archivedIdbQueueRaw !== null || loadPendingQueue().length > 0) {
+      const reconciled = await reconcilePendingQueueAcrossStores(
+        userId,
+        ls,
+        [],
+        archivedIdbQueueRaw,
+        false,
+      );
+      if (reconciled.lsFailedRaw !== null || reconciled.idbFailedRaw !== null) {
+        complete = false;
       }
     }
 
@@ -418,6 +505,8 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
 
     await Promise.all(
       Object.entries(blob.idb).map(async ([key, archivedVal]) => {
+        // Pending queue is reconciled atomically across both stores below.
+        if (key === KEY_PENDING_GRADE_QUEUE) return;
         if (!isStillOwner(userId)) {
           ownerLost = true;
           return;
@@ -440,9 +529,6 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
 
         if (updated.status === "ok") {
           aheadCards.push(...localAhead);
-          if (key === KEY_PENDING_GRADE_QUEUE) {
-            aheadCards.push(...extractQueueCardsFromCloudRows(archivedVal, userId));
-          }
           anyWritten = true;
           return;
         }
@@ -453,10 +539,6 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
         // Fail closed when IDB is supported but unreadable/unwritable so newer
         // grades are never overwritten by a stale archive or LS fallback (#2479).
         if (updated.status === "failed" || typeof indexedDB !== "undefined") {
-          failedIdb[key] = archivedVal;
-          return;
-        }
-        if (key === KEY_PENDING_GRADE_QUEUE) {
           failedIdb[key] = archivedVal;
           return;
         }
@@ -480,51 +562,39 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
 
     if (ownerLost || !isStillOwner(userId)) return false;
 
-    if (aheadCards.length > 0) {
-      const mergedQueue = mergePendingQueueCards(aheadCards, loadPendingQueue());
-      const mergedJson = JSON.stringify(mergedQueue);
-      try {
-        ls.setItem(KEY_PENDING_GRADE_QUEUE, mergedJson);
-        anyWritten = true;
-      } catch {
-        failedLs[KEY_PENDING_GRADE_QUEUE] = mergeArchiveValue(
-          KEY_PENDING_GRADE_QUEUE,
-          "ls",
-          mergedJson,
-          failedLs[KEY_PENDING_GRADE_QUEUE] ?? null,
-        );
-      }
-
-      // Atomically reconcile the IndexedDB pending-queue mirror BEFORE dropping
-      // the archive (never fire-and-forget savePendingQueue, which would
-      // overwrite IDB-only rows with an incomplete localStorage snapshot, #2479).
-      const mirroredRowsJson = JSON.stringify(
-        toCloudRows(mergedQueue).map((row) => ({ ...row, user_id: userId })),
+    const archivedIdbQueueRaw = blob.idb[KEY_PENDING_GRADE_QUEUE] ?? null;
+    if (
+      aheadCards.length > 0 ||
+      archivedIdbQueueRaw !== null ||
+      blob.ls[KEY_PENDING_GRADE_QUEUE] !== undefined
+    ) {
+      const reconciled = await reconcilePendingQueueAcrossStores(
+        userId,
+        ls,
+        aheadCards,
+        archivedIdbQueueRaw,
+        true,
       );
-      const idbMirror = await idbTryUpdate<void>(KEY_PENDING_GRADE_QUEUE, (currentIdb) => {
-        if (!isStillOwner(userId)) {
-          ownerLost = true;
-          return { action: "abort", result: undefined };
-        }
-        const mergedIdbQueue = mergeArchiveValue(
-          KEY_PENDING_GRADE_QUEUE,
-          "idb",
-          mirroredRowsJson,
-          currentIdb,
-        );
-        return { action: "put", value: mergedIdbQueue, result: undefined };
-      });
-      if (idbMirror.status === "aborted") {
+      if (reconciled.ownerLost) {
         ownerLost = true;
-      } else if (idbMirror.status === "ok") {
-        anyWritten = true;
-      } else if (idbMirror.status === "failed" || typeof indexedDB !== "undefined") {
-        failedIdb[KEY_PENDING_GRADE_QUEUE] = mergeArchiveValue(
-          KEY_PENDING_GRADE_QUEUE,
-          "idb",
-          mirroredRowsJson,
-          failedIdb[KEY_PENDING_GRADE_QUEUE] ?? null,
-        );
+      } else {
+        if (reconciled.anyWritten) anyWritten = true;
+        if (reconciled.lsFailedRaw !== null) {
+          failedLs[KEY_PENDING_GRADE_QUEUE] = mergeArchiveValue(
+            KEY_PENDING_GRADE_QUEUE,
+            "ls",
+            reconciled.lsFailedRaw,
+            failedLs[KEY_PENDING_GRADE_QUEUE] ?? null,
+          );
+        }
+        if (reconciled.idbFailedRaw !== null) {
+          failedIdb[KEY_PENDING_GRADE_QUEUE] = mergeArchiveValue(
+            KEY_PENDING_GRADE_QUEUE,
+            "idb",
+            reconciled.idbFailedRaw,
+            failedIdb[KEY_PENDING_GRADE_QUEUE] ?? null,
+          );
+        }
       }
     }
 

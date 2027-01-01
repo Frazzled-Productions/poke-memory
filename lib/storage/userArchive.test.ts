@@ -23,12 +23,18 @@ vi.mock("@/lib/idb/db", () => ({
   idbTryDelete: (keys: readonly string[]) => mockIdbDelete(keys),
   idbTryUpdate: async <T>(
     key: string,
-    compute: (cur: string | null) => { action: "put"; value: string; result: T } | { action: "abort"; result: T },
+    compute: (
+      cur: string | null,
+    ) =>
+      | { action: "put"; value: string; result: T }
+      | { action: "keep"; result: T }
+      | { action: "abort"; result: T },
   ) => {
     const status = mockIdbStatus();
     if (status) return status;
     const outcome = compute(await mockIdbGet(key));
     if (outcome.action === "abort") return { status: "aborted", result: outcome.result };
+    if (outcome.action === "keep") return { status: "ok", result: outcome.result };
     const ok = await mockIdbSet(key, outcome.value);
     return ok ? { status: "ok", result: outcome.result } : { status: "failed" };
   },
