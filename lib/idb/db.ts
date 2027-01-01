@@ -531,14 +531,31 @@ export async function migrateFromLocalStorage(): Promise<void> {
 export const PENDING_QUEUE_SWEEP_FLAG_KEY = "pending_queue_sweep_v1";
 
 function isLivePendingQueueEntry(item: unknown): boolean {
-  if (typeof item !== "object" || item === null) return false;
+  if (typeof item !== "object" || item === null || Array.isArray(item)) return false;
   const rec = item as Record<string, unknown>;
+  if (
+    (typeof rec.id !== "number" && typeof rec.id !== "string") ||
+    typeof rec.cardType !== "string" ||
+    typeof rec.subjectKey !== "string" ||
+    rec.subjectKey.length === 0 ||
+    typeof rec.state !== "object" ||
+    rec.state === null ||
+    Array.isArray(rec.state)
+  ) {
+    return false;
+  }
+  const state = rec.state as Record<string, unknown>;
   return (
-    "id" in rec &&
-    typeof rec.cardType === "string" &&
-    typeof rec.subjectKey === "string" &&
-    typeof rec.state === "object" &&
-    rec.state !== null
+    typeof state.dueDate === "string" &&
+    state.dueDate.length > 0 &&
+    typeof state.reps === "number" &&
+    Number.isFinite(state.reps) &&
+    state.reps >= 0 &&
+    typeof state.lapses === "number" &&
+    Number.isFinite(state.lapses) &&
+    state.lapses >= 0 &&
+    (state.lastReview === null || typeof state.lastReview === "string") &&
+    (state.firstSeen === null || typeof state.firstSeen === "string")
   );
 }
 
@@ -620,8 +637,14 @@ export async function sweepOrphanedPendingQueueOnce(): Promise<boolean> {
     const shouldDelete = shouldDeleteOrphanedQueue(lsPendingQueueRaw);
     const putFlag = store.put(true, PENDING_QUEUE_SWEEP_FLAG_KEY);
     putFlag.catch(() => {});
-    const delQueue = shouldDelete ? store.delete(KEY_PENDING_GRADE_QUEUE) : null;
-    delQueue?.catch(() => {});
+    let delQueue: Promise<void> | null;
+    try {
+      delQueue = shouldDelete ? store.delete(KEY_PENDING_GRADE_QUEUE) : null;
+      delQueue?.catch(() => {});
+    } catch (err) {
+      abortTxQuietly(tx);
+      throw err;
+    }
     await putFlag;
     if (delQueue !== null) await delQueue;
     await done;

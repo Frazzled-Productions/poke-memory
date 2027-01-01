@@ -18,9 +18,22 @@ import {
   KEY_SYNC_STATUS,
 } from "@/lib/storage/keys";
 
-const LIVE_QUEUE_JSON = JSON.stringify([
-  { id: 1, cardType: "name", subjectKey: "1", state: { reps: 1 } },
-]);
+function makeLiveQueueEntry(id: number) {
+  return {
+    id,
+    cardType: "name",
+    subjectKey: String(id),
+    state: {
+      reps: 1,
+      lapses: 0,
+      dueDate: "2026-06-01",
+      lastReview: "2026-05-10",
+      firstSeen: "2026-05-01",
+    },
+  };
+}
+
+const LIVE_QUEUE_JSON = JSON.stringify([makeLiveQueueEntry(1)]);
 
 /** Deterministic Mulberry32 PRNG for reproducible property tests. */
 function mulberry32(seed: number): () => number {
@@ -74,18 +87,51 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shouldDeleteOrphanedQueue treats absent, empty, and malformed mirrors as orphaned and valid queues as live", () => {
+  it("shouldDeleteOrphanedQueue treats absent, empty, malformed, empty-state, and array-state mirrors as orphaned and valid queues as live", () => {
     expect(shouldDeleteOrphanedQueue(null)).toBe(true);
     expect(shouldDeleteOrphanedQueue("")).toBe(true);
     expect(shouldDeleteOrphanedQueue("{not-json")).toBe(true);
     expect(shouldDeleteOrphanedQueue("{}")).toBe(true);
     expect(shouldDeleteOrphanedQueue("[]")).toBe(true);
     expect(shouldDeleteOrphanedQueue("[null, {}]")).toBe(true);
+    expect(
+      shouldDeleteOrphanedQueue(
+        JSON.stringify([{ id: 1, cardType: "name", subjectKey: "1", state: {} }]),
+      ),
+    ).toBe(true);
+    expect(
+      shouldDeleteOrphanedQueue(
+        JSON.stringify([{ id: 1, cardType: "name", subjectKey: "1", state: [] }]),
+      ),
+    ).toBe(true);
+    expect(
+      shouldDeleteOrphanedQueue(
+        JSON.stringify([{ id: 1, cardType: "name", subjectKey: "1", state: { reps: 1 } }]),
+      ),
+    ).toBe(true);
+    expect(
+      shouldDeleteOrphanedQueue(
+        JSON.stringify([
+          {
+            id: 1,
+            cardType: "name",
+            subjectKey: "1",
+            state: { reps: -1, lapses: 0, dueDate: "2026-06-01", lastReview: null, firstSeen: null },
+          },
+        ]),
+      ),
+    ).toBe(true);
     expect(shouldDeleteOrphanedQueue(LIVE_QUEUE_JSON)).toBe(false);
   });
 
-  it("clears orphaned IDB queues when localStorage holds an empty array [] or malformed JSON", async () => {
-    for (const mirror of ["[]", "{malformed", "{}", "[null]"]) {
+  it("clears orphaned IDB queues when localStorage holds an empty array [], malformed JSON, or empty/array state", async () => {
+    const emptyStateMirror = JSON.stringify([
+      { id: 1, cardType: "name", subjectKey: "1", state: {} },
+    ]);
+    const arrayStateMirror = JSON.stringify([
+      { id: 1, cardType: "name", subjectKey: "1", state: [] },
+    ]);
+    for (const mirror of ["[]", "{malformed", "{}", "[null]", emptyStateMirror, arrayStateMirror]) {
       await __resetForTests();
       stubStorage.clear();
       await clearAllKv();
@@ -245,7 +291,7 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
     }
   });
 
-  it("emits zero unhandled rejections when store.delete throws synchronously after putFlag is queued", async () => {
+  it("aborts the transaction itself and emits zero unhandled rejections when store.delete throws synchronously after putFlag is queued", async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
     process.on("unhandledRejection", onUnhandled);
@@ -261,8 +307,9 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
       ) {
         if (!threwDelete && key === KEY_PENDING_GRADE_QUEUE) {
           threwDelete = true;
-          this.transaction.abort();
-          throw new DOMException("delete failed synchronously", "TransactionInactiveError");
+          // Deliberately do NOT abort this.transaction in the test: production
+          // must abort tx itself so putFlag cannot commit alone.
+          throw new DOMException("delete failed synchronously", "DataError");
         }
         return origDelete.call(this, key);
       });
@@ -277,6 +324,13 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
       expect(threwDelete).toBe(true);
       expect(unhandled).toEqual([]);
       expect(isIdbAvailable()).toBe(true);
+
+      // Flag must NOT have been committed alone, and orphaned queue stays until retried.
+      const db = await openAppDb();
+      expect(await db.get(STORE_KV, PENDING_QUEUE_SWEEP_FLAG_KEY)).toBeUndefined();
+      expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBe('[{"user_id":"ann"}]');
+
+      // Subsequent healthy retry must now sweep and delete the orphaned queue.
       expect(await sweepOrphanedPendingQueueOnce()).toBe(true);
       expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBeNull();
     } finally {
@@ -303,7 +357,7 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
         if (hadLsQueue) {
           stubStorage.setItem(
             KEY_PENDING_GRADE_QUEUE,
-            JSON.stringify([{ id: seed, cardType: "name", subjectKey: String(seed), state: {} }]),
+            JSON.stringify([makeLiveQueueEntry(seed)]),
           );
         }
 
