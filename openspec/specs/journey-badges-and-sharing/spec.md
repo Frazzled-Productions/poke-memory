@@ -442,22 +442,20 @@ Source: `lib/timeline/reconstruct.ts:365`, `lib/timeline/reconstruct.ts:395`, `l
 
 ### Requirement: Timeline under pretend-all-mastered (baseline)
 
-With `pretendAllMastered` on, every name-card species SHALL be synthesised as introduced and mastered 90
-days and 1 ms before now, and each card SHALL project with a stability of 9,999 days. Both directions
-read flat at full, except the first past snapshot: it is the UTC midnight of that day, before the
-synthetic time unless now is exactly midnight, so it reads 0. This looks wrong (#2341).
+With `pretendAllMastered` on, every name-card species SHALL be synthesised as introduced and mastered at
+the UTC-midnight start of the 90-day daily window (`dailyWindowStartMs(nowMs)`), and each card SHALL
+project with a stability of 9,999 days. Both past and future directions SHALL read flat at full across
+every checkpoint, including the first past snapshot at the far left of the slider at any time of day.
 
 #### Scenario: Flag on with an empty log
 
 - **WHEN** the flag is on and there are no grades
-- **THEN** every past snapshot after the first shows every species mastered
+- **THEN** every past snapshot, from the first through now, shows every species introduced and mastered
 
 #### Scenario: Far left of the slider
 
-- **WHEN** the flag is on, it is not exactly UTC midnight, and the slider is at 0
-- **THEN** the counts read 0 (#2341)
-
-Source: `lib/timeline/reconstruct.ts:303`, `lib/timeline/reconstruct.ts:401`, `lib/timeline/reconstruct.ts:541`, `lib/timeline/reconstruct.ts:549`, `lib/timeline/reconstruct.test.ts:471`.
+- **WHEN** the flag is on, at any time of day (midnight or non-midnight UTC), and the slider is at 0
+- **THEN** the counts read full for every species in the active locale
 
 ### Requirement: Timeline scrubber (baseline)
 
