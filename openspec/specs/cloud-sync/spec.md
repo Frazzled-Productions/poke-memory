@@ -435,11 +435,11 @@ Source: `lib/sync/pullAndMerge.ts:576`, `lib/sync/gradeLogRepush.ts:20`, `lib/sy
 
 ### Requirement: Per-grade push queue (baseline)
 
-`enqueueGrade` SHALL coalesce by card id and locale, push on a 200 ms debounce and persist on a 500 ms
-debounce, skipping in-step cards. With no client or user it SHALL clear the persisted queue. A drain
-SHALL batch multiple cards into chunks of at most 200 rows per upsert (falling back to per-row
-`pushSingleCard` on `23514`), keep failed or newer cards, and stamp `lastPushAt` on any success. On mount
-the hook SHALL seed from the persisted queue and drain.
+`enqueueGrade` SHALL coalesce by card id and locale, stamp a monotonic revision, push on a 200 ms
+debounce and persist on a 500 ms debounce, skipping in-step cards. With no client or user it SHALL
+clear the persisted queue. A drain SHALL batch up to 200 rows per upsert (falling back to
+`pushSingleCard` on `23514`), keep failed cards and entries whose revision changed mid-flight, and
+stamp `lastPushAt` on any success. On mount the hook SHALL seed from the persisted queue and drain.
 
 #### Scenario: Multiple cards queued in one drain
 
@@ -468,8 +468,8 @@ the hook SHALL seed from the persisted queue and drain.
 
 #### Scenario: Same card re-graded during a drain
 
-- **WHEN** a card is re-graded while its push is in flight, and that push succeeds before the next drain
-- **THEN** the newer state leaves the queue unsent, under the same key, and the cloud keeps the older state until the card is graded again. This looks like a bug (#2333)
+- **WHEN** a card is re-graded while its push is in flight, and that stale push resolves `"ok"` or `"rejected"` before the next drain
+- **THEN** the newer revision stays in the queue and persisted storage until the next drain pushes it, and stale rejections do not increment the consecutive failure count
 
 #### Scenario: One drain fails
 
@@ -481,7 +481,7 @@ the hook SHALL seed from the persisted queue and drain.
 - **WHEN** the tab was killed with a persisted queue and `lastPushFailed` false
 - **THEN** the next mount seeds the queue and drains it
 
-Source: `lib/sync/usePerGradeSync.ts`, `lib/sync/cloud.ts`, `components/sync/usePerGradeSync.test.tsx`.
+Source: `lib/sync/usePerGradeSync.ts`, `lib/sync/pendingQueueReconcile.ts`, `lib/sync/cloud.ts`, `components/sync/usePerGradeSync.test.tsx`, `lib/sync/pendingQueueReconcile.test.ts`.
 
 ### Requirement: Queue persistence and its IndexedDB mirror (baseline)
 
