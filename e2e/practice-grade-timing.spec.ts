@@ -1,40 +1,37 @@
 /**
- * E2E timing assertion for grade→next-card visible swap (#1191).
+ * E2E timing assertion for grade->next-card visible swap (#1191, #2364).
  *
  * PRs #1194 and #1195 moved the visible card swap (setCards, setRevealed) to
  * fire *before* persistence awaits, capped the decode-ahead at 150 ms, and
  * introduced the `waitForAudioOnGrade` setting. The unit-test suite asserts
- * the ordering is correct, but no test measures the actual wall-clock swap
- * time. This spec locks in the behaviour at the e2e level.
+ * the ordering is correct, and this spec locks in both the non-blocking
+ * swap-before-persistence order and wall-clock steady-state responsiveness at
+ * the e2e level.
  *
  * Design choices:
  *   - chromium only: mobile-safari has too much CI variance for sub-second
  *     wall-clock assertions. One engine is sufficient to catch a regression
  *     where the reorder is undone.
- *   - 250 ms median / 600 ms max bars on the STEADY-STATE samples only
- *     (see warm-up discard below). Empirically tuned from observed CI samples
- *     (steady-state median ~24–124 ms on shared GitHub-hosted chromium
- *     runners). ~2x headroom over the CI median catches a 2x regression
- *     (e.g. a partial undo of the reorder that re-adds 100-200 ms to the
- *     critical path) while absorbing runner-to-runner variance. The issue's
- *     <100 ms target is the aspirational product goal; the CI bars are the
- *     regression guard.
- *   - 7 samples collected, first 2 discarded as warm-up (#1299). CI
- *     repeatedly showed the first 1-2 grades taking 300-380 ms (JIT warm-up
- *     + GitHub Actions CPU pre-emption) while later grades fell well below
- *     the 250 ms bar. Discarding the first 2 and computing the median over
- *     the remaining 5 steady-state samples makes the threshold meaningful
- *     without artificially loosening it. DO NOT re-tighten to 5 total
- *     samples or remove the warm-up discard without checking CI variance
- *     first - recent CI samples were [335,323,185,249,317] ms and
- *     [382,127,251,264,145] ms, where first samples were consistently
- *     slowest. (If the swap genuinely regresses by 200 ms on the steady
- *     path, the steady-state median will cross 250 ms and the test will
- *     fail correctly.)
- *   - Max guard on steady-state samples: catches a single pathological
- *     outlier without tightening the median bar.
- *   - Timing inside page.evaluate: avoids IPC overhead (50-200 ms per round
- *     trip) that would otherwise inflate every measurement.
+ *   - `serviceWorkers: "block"` + `waitForLoadState("networkidle")` before
+ *     measuring (#2364): in a fresh Playwright context against `next start`
+ *     (HTTP/1.1, 6 concurrent connections per origin), the Service Worker's
+ *     first-visit install immediately downloads ~75 precache assets (~3.7 MB)
+ *     and the initial `SpritePreloader` burst occupies image decoding for
+ *     ~1.3 s. Grading immediately on first `Reveal` starved `decodeSpriteUrls`
+ *     into hitting its 150 ms `DECODE_GRADE_TIMEOUT_MS` ceiling on every
+ *     single sample (turning a ~20 ms swap into ~180 ms locally and 329 ms on
+ *     4-worker CI runners). Blocking SW install and waiting for initial boot
+ *     network activity to settle isolates steady-state grade->swap latency.
+ *   - `MutationObserver` + inter-grade persistence settle (#2364): resolves
+ *     on the exact microtask React commits the next card's enabled `Reveal`
+ *     button (no 16 ms `setTimeout` polling jitter), and waits for the
+ *     background `poke-memory:grade-log-appended` event *after* recording
+ *     `swapMs` so card `i`'s persistence cascade never contaminates card
+ *     `i + 1`. Also asserts `swapMs < gradeLogPersistedMs` on every
+ *     steady-state sample, directly proving persistence does not block the
+ *     visible swap regardless of runner speed.
+ *   - 7 samples collected, first 2 discarded as warm-up (#1299), keeping the
+ *     250 ms median and 600 ms max guards on the 5 steady-state samples.
  */
 import { test, expect } from "@playwright/test";
 import {
@@ -49,7 +46,7 @@ import {
 
 // ---------------------------------------------------------------------------
 // Session fixture: all known cards future-due so hydrateSession adds nothing,
-// then override eight name cards (ids 1–8) to be past-due review cards. Seven
+// then override eight name cards (ids 1-8) to be past-due review cards. Seven
 // are graded in the measurement loop (first two are warm-up, discarded before
 // computing the median); the eighth stays on the queue so the seventh grade
 // reveals the next card rather than ending the session.
@@ -80,7 +77,7 @@ const baseSession = buildCompletedSession({
 });
 
 /** Session with eight past-due name cards; seven are graded in the loop (first two are warm-up), the eighth prevents session-end on the last grade. */
-const SESSION_WITH_SIX_DUE_NAME_CARDS = {
+const SESSION_WITH_EIGHT_DUE_NAME_CARDS = {
   ...baseSession,
   cards: (baseSession.cards as Array<{ id: number; [key: string]: unknown }>).map(
     (c) =>
@@ -143,14 +140,24 @@ function median(values: number[]): number {
     : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+type GradeSample = {
+  swapMs: number;
+  gradeLogPersistedMs: number;
+};
+
 // ---------------------------------------------------------------------------
 // Spec
 // ---------------------------------------------------------------------------
 
-test.describe("Grade→next-card swap timing (#1191)", () => {
+test.describe("Grade->next-card swap timing (#1191)", () => {
   // Chromium only - mobile-safari CI variance is too high for sub-second
   // assertions. This mirrors the pattern in keyboard-review.spec.ts.
   test.skip(({ browserName }) => browserName !== "chromium", "chromium only");
+
+  // Block first-visit Service Worker precache downloads (~75 assets over
+  // HTTP/1.1 to `next start`) so background SW installation does not starve
+  // next-card sprite decodes into the 150 ms timeout (#2364).
+  test.use({ serviceWorkers: "block" });
 
   test.beforeEach(async ({ page }) => {
     // Register settings before the session seed so the onboarding flag
@@ -164,10 +171,10 @@ test.describe("Grade→next-card swap timing (#1191)", () => {
 
     // Seed the session AFTER settings so IdbMigration.tsx skips the
     // localStorage read and never overwrites our IDB payload.
-    await seedSessionIdb(page, SESSION_WITH_SIX_DUE_NAME_CARDS);
+    await seedSessionIdb(page, SESSION_WITH_EIGHT_DUE_NAME_CARDS);
   });
 
-  test("median grade→next-card swap time is under 250 ms across five steady-state review cards", async ({
+  test("median grade->next-card swap time is under 250 ms across five steady-state review cards", async ({
     page,
   }) => {
     await page.goto("/");
@@ -178,14 +185,19 @@ test.describe("Grade→next-card swap timing (#1191)", () => {
     const reveal = page.getByRole("button", { name: "Reveal" });
     await expect(reveal).toBeVisible({ timeout: 15_000 });
 
+    // Wait for initial boot chunks and SpritePreloader's cold-start burst to
+    // finish so steady-state grades are not measured inside first-load network
+    // congestion (#2364).
+    await page.waitForLoadState("networkidle");
+
     const gradeGroup = page.getByRole("group", { name: "Grade your answer" });
-    // Collect 7 samples: the first 2 are warm-up (JIT + CPU pre-emption on CI
-    // runners; typically 300-380 ms vs. ~24 ms steady-state) and are discarded
-    // before computing the median. The remaining 5 steady-state samples are
-    // used for the median and max assertions. (#1299)
+    // Collect 7 samples: the first 2 are warm-up (JIT + initial decode cache)
+    // and are discarded before computing the median. The remaining 5
+    // steady-state samples are checked for both swap-before-persistence order
+    // and wall-clock bounds (#1299, #2364).
     const TOTAL_SAMPLES = 7;
     const WARMUP_COUNT = 2;
-    const allSamples: number[] = [];
+    const allSamples: GradeSample[] = [];
 
     for (let i = 0; i < TOTAL_SAMPLES; i++) {
       // Reveal the current card.
@@ -193,12 +205,12 @@ test.describe("Grade→next-card swap timing (#1191)", () => {
       await reveal.click();
       await expect(gradeGroup).toBeVisible({ timeout: 5_000 });
 
-      // Measure the time from clicking "Good" to the Reveal button
-      // reappearing. Both the click and the polling loop run inside the
-      // page context so there is no IPC round-trip inflating the numbers.
-      const swapMs = await page.evaluate(async () => {
-        // Find the "Good" button inside the grade group. Because the
-        // evaluation runs in the page context we query the DOM directly.
+      // Measure inside the page context so there is no IPC round-trip
+      // inflating the numbers. MutationObserver resolves in the exact
+      // microtask React commits the next card's Reveal button, and we wait for
+      // background persistence (`poke-memory:grade-log-appended`) afterwards
+      // so the next iteration starts on an idle persistence chain.
+      const sample = await page.evaluate(async (): Promise<GradeSample> => {
         const gradeGroupEl = document.querySelector(
           '[role="group"][aria-label="Grade your answer"]',
         );
@@ -209,87 +221,115 @@ test.describe("Grade→next-card swap timing (#1191)", () => {
         ).find((b) => b.textContent?.trim().startsWith("Good"));
         if (!goodBtn) throw new Error('"Good" button not found in grade group');
 
-        const t0 = performance.now();
-        (goodBtn as HTMLButtonElement).click();
-
-        // Poll every ~16 ms (one animation frame) for the Reveal button to
-        // reappear. The Reveal button is the authoritative signal that the
-        // visible card swap has committed and the new card is on screen.
-        await new Promise<void>((resolve, reject) => {
-          const deadline = performance.now() + 5_000; // 5 s safety net
-          function check() {
-            // The Reveal button renders as a plain <button> with text "Reveal"
-            // (no accessible group above it at this point). Detect it by text
-            // content inside the main document.
-            const revealBtn = Array.from(document.querySelectorAll("button")).find(
-              (b) =>
-                b.textContent?.trim() === "Reveal" &&
-                !(b as HTMLButtonElement).disabled,
-            );
-            if (revealBtn) {
-              resolve();
-              return;
-            }
-            if (performance.now() > deadline) {
-              reject(new Error("Timed out waiting for Reveal button after grade"));
-              return;
-            }
-            // ~16 ms polling - one animation frame without the overhead of
-            // requestAnimationFrame, which is throttled in background tabs.
-            setTimeout(check, 16);
-          }
-          check(); // immediate pre-check before the first polling interval
+        let gradeLogPersistedMs: number | null = null;
+        let resolvePersisted!: () => void;
+        const persistedPromise = new Promise<void>((resolve) => {
+          resolvePersisted = resolve;
         });
 
-        return performance.now() - t0;
+        const t0 = performance.now();
+        const onGradeLogAppended = () => {
+          if (gradeLogPersistedMs === null) {
+            gradeLogPersistedMs = performance.now() - t0;
+            resolvePersisted();
+          }
+        };
+        window.addEventListener("poke-memory:grade-log-appended", onGradeLogAppended);
+
+        try {
+          const swapMs = await new Promise<number>((resolve, reject) => {
+            const timeoutId = setTimeout(() => {
+              observer.disconnect();
+              reject(new Error("Timed out waiting for Reveal button after grade"));
+            }, 5_000);
+
+            const check = () => {
+              const revealBtn = Array.from(document.querySelectorAll("button")).find(
+                (b) =>
+                  b.textContent?.trim() === "Reveal" &&
+                  !(b as HTMLButtonElement).disabled,
+              );
+              if (revealBtn) {
+                clearTimeout(timeoutId);
+                observer.disconnect();
+                resolve(performance.now() - t0);
+              }
+            };
+
+            const observer = new MutationObserver(check);
+            observer.observe(document.body, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ["disabled"],
+            });
+
+            (goodBtn as HTMLButtonElement).click();
+            check();
+          });
+
+          // Wait for background persistence to finish before returning so the
+          // next grade does not compete with this grade's saveSession / IDB write.
+          await Promise.race([
+            persistedPromise,
+            new Promise<void>((_, reject) =>
+              setTimeout(
+                () => reject(new Error("Timed out waiting for background grade persistence")),
+                5_000,
+              ),
+            ),
+          ]);
+
+          return {
+            swapMs,
+            gradeLogPersistedMs: gradeLogPersistedMs ?? performance.now() - t0,
+          };
+        } finally {
+          window.removeEventListener("poke-memory:grade-log-appended", onGradeLogAppended);
+        }
       });
 
-      allSamples.push(swapMs);
+      allSamples.push(sample);
     }
 
-    // Discard the first WARMUP_COUNT samples and compute assertions on the
-    // steady-state tail. This matches the variance shape observed in CI: the
-    // first 1-2 grades are consistently slower due to JIT warm-up and CPU
-    // pre-emption on shared GitHub Actions runners. (#1299)
     const steadySamples = allSamples.slice(WARMUP_COUNT);
-    const med = median(steadySamples);
-    const max = Math.max(...steadySamples);
+    const steadySwapMs = steadySamples.map((s) => s.swapMs);
+    const med = median(steadySwapMs);
+    const max = Math.max(...steadySwapMs);
 
-    // Log all samples (including warm-up) so CI output is useful for
-    // debugging - label which were discarded.
     console.log(
-      `[grade-timing] all samples: [${allSamples.map((s) => s.toFixed(1)).join(", ")}] ms` +
-        ` | warm-up (discarded): [${allSamples.slice(0, WARMUP_COUNT).map((s) => s.toFixed(1)).join(", ")}] ms` +
-        ` | steady-state: [${steadySamples.map((s) => s.toFixed(1)).join(", ")}] ms` +
+      `[grade-timing] all swapMs: [${allSamples.map((s) => s.swapMs.toFixed(1)).join(", ")}] ms` +
+        ` | persistedMs: [${allSamples.map((s) => s.gradeLogPersistedMs.toFixed(1)).join(", ")}] ms` +
+        ` | steady-state: [${steadySwapMs.map((s) => s.toFixed(1)).join(", ")}] ms` +
         ` | median: ${med.toFixed(1)} ms` +
         ` | max: ${max.toFixed(1)} ms`,
     );
 
-    // Median guard: catches a regression where the reorder is undone and the
-    // swap reverts to the slow persistence-first path (typically 300-800 ms
-    // extra per grade on a shared CI runner). 250 ms is ~2x the observed
-    // steady-state CI median (~24-124 ms) - tight enough to catch a 2x
-    // regression on the steady path, loose enough to absorb runner variance.
-    // The warm-up samples are intentionally excluded so normal JIT ramp-up
-    // does not trigger a false failure.
-    //
-    // DO NOT re-tighten to fewer than 7 total samples or remove the warm-up
-    // discard without checking recent CI variance first. See #1299 for the
-    // failure analysis and the CI sample data that motivated this design.
+    // Deterministic #1191 ordering guard: on every steady-state grade, the
+    // visible card swap must commit BEFORE background persistence completes.
+    for (const [idx, s] of steadySamples.entries()) {
+      expect(
+        s.swapMs,
+        `Steady-state sample ${idx} swapped at ${s.swapMs.toFixed(1)} ms after persistence ` +
+          `(${s.gradeLogPersistedMs.toFixed(1)} ms) - visible swap must precede persistence`,
+      ).toBeLessThan(s.gradeLogPersistedMs);
+    }
+
+    // Median guard: catches a regression that re-adds blocking latency to the
+    // grade critical path. With SW precache blocked and initial networkidle
+    // settled, steady-state swaps run in ~20-40 ms locally, giving wide
+    // headroom under shared CI runners while keeping the 250 ms bar intact.
     expect(
       med,
       `Median steady-state swap time (${med.toFixed(0)} ms) exceeded 250 ms threshold. ` +
-        `All samples (warm-up first): [${allSamples.map((s) => s.toFixed(0)).join(", ")}] ms`,
+        `All samples (warm-up first): [${allSamples.map((s) => s.swapMs.toFixed(0)).join(", ")}] ms`,
     ).toBeLessThan(250);
 
-    // Max guard: catches a single pathological outlier on the steady-state
-    // path (e.g. the reorder regressed only for a specific card type or grade
-    // path). 600 ms is ~2x the observed CI max (280 ms) - enough headroom for
-    // cold-cache decode. Applied to steady-state samples only.
+    // Max guard: catches a single pathological outlier on the steady-state path.
     expect(
       max,
       `Max steady-state swap time (${max.toFixed(0)} ms) exceeded 600 ms threshold. ` +
-        `All samples (warm-up first): [${allSamples.map((s) => s.toFixed(0)).join(", ")}] ms`,
+        `All samples (warm-up first): [${allSamples.map((s) => s.swapMs.toFixed(0)).join(", ")}] ms`,
     ).toBeLessThan(600);
   });
 });
