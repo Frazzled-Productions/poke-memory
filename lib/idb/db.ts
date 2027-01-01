@@ -9,6 +9,11 @@ let idbAvailable = true;
 // back to localStorage: a broken grade log must not hide the review session.
 const offKeys = new Set<string>();
 let dbPromise: Promise<IDBPDatabase> | null = null;
+// Monotonic connection generation incremented when the DB connection is closed
+// on a version-change `blocking` event or `__resetForTests()`. Prevents a late
+// error from a stale closing connection from poisoning `offKeys` or
+// `idbAvailable` for the freshly opened generation (#2507).
+let dbGeneration = 0;
 
 export const DB_NAME = "poke-memory";
 /**
@@ -37,6 +42,7 @@ export function openAppDb(): Promise<IDBPDatabase> {
     return new Promise(() => {});
   }
   if (!dbPromise) {
+    const gen = dbGeneration;
     dbPromise = openDB(DB_NAME, DB_VERSION, {
       upgrade(db, oldVersion, _newVersion, transaction) {
         // Observe the upgrade transaction's done promise before anything can
@@ -63,6 +69,7 @@ export function openAppDb(): Promise<IDBPDatabase> {
         // Close immediately so the upgrade can proceed.
         // event.target is the IDBDatabase that is blocking (per the IDB spec's
         // versionchange event: it fires on the open connection, not the request).
+        dbGeneration += 1;
         const db = event.target as IDBDatabase | null;
         if (db) db.close();
         dbPromise = null;
@@ -74,8 +81,10 @@ export function openAppDb(): Promise<IDBPDatabase> {
       },
     }).catch((err) => {
       console.warn("[poke-memory] IndexedDB unavailable, falling back to localStorage:", err);
-      idbAvailable = false;
-      dbPromise = null;
+      if (gen === dbGeneration) {
+        idbAvailable = false;
+        dbPromise = null;
+      }
       return Promise.reject(err);
     });
   }
@@ -110,13 +119,14 @@ async function idbReadKey(db: IDBPDatabase, key: string): Promise<unknown> {
 /** Gets a value from the kv store. Returns null when unavailable or missing. */
 export async function idbGet(key: string): Promise<string | null> {
   if (typeof window === "undefined" || !isIdbAvailable(key)) return null;
+  const gen = dbGeneration;
   try {
     const db = await openAppDb();
     const val: unknown = await idbReadKey(db, key);
     return typeof val === "string" ? val : null;
   } catch (err) {
     console.warn("[poke-memory] idbGet failed:", err);
-    offKeys.add(key);
+    if (gen === dbGeneration) offKeys.add(key);
     return null;
   }
 }
@@ -166,18 +176,33 @@ export function idbTurnOff(key: string): void {
   offKeys.add(key);
 }
 
+type IdbSetOutcome = "ok" | "stale" | "failed" | "skipped";
+
 /**
- * Puts a string value into the kv store. No-ops on failure, and in a page whose
- * device has passed to another account (deviceOwner.ts).
+ * Puts a string value into the kv store and returns the per-write outcome:
+ *   - `"ok"`: durably written to IndexedDB;
+ *   - `"stale"`: rejected after the connection generation advanced on a
+ *     `blocking` version-change close or reset (key availability left intact so
+ *     the caller can retry safely on the new generation or fail explicitly);
+ *   - `"failed"`: rejected on the current generation (`offKeys` updated);
+ *   - `"skipped"`: SSR, key already off, or page belongs to another account.
  */
-export async function idbSet(key: string, value: string): Promise<void> {
-  if (typeof window === "undefined" || !isIdbAvailable(key) || pageIsStale()) return;
+export async function idbSet(key: string, value: string): Promise<IdbSetOutcome> {
+  if (typeof window === "undefined" || !isIdbAvailable(key) || pageIsStale()) {
+    return "skipped";
+  }
+  const gen = dbGeneration;
   try {
     const db = await openAppDb();
     await db.put(STORE_NAME, value, key);
+    return "ok";
   } catch (err) {
     console.warn("[poke-memory] idbSet failed:", err);
-    offKeys.add(key);
+    if (gen === dbGeneration) {
+      offKeys.add(key);
+      return "failed";
+    }
+    return "stale";
   }
 }
 
@@ -233,12 +258,13 @@ export async function idbTryPut(key: string, value: string): Promise<boolean> {
 /** Deletes a key from the kv store. No-ops on failure, and in a stale page as `idbSet`. */
 export async function idbDelete(key: string): Promise<void> {
   if (typeof window === "undefined" || !isIdbAvailable(key) || pageIsStale()) return;
+  const gen = dbGeneration;
   try {
     const db = await openAppDb();
     await db.delete(STORE_NAME, key);
   } catch (err) {
     console.warn("[poke-memory] idbDelete failed:", err);
-    offKeys.add(key);
+    if (gen === dbGeneration) offKeys.add(key);
   }
 }
 
@@ -291,6 +317,7 @@ export async function idbTryDelete(keys: readonly (string | IDBKeyRange)[]): Pro
  * Only call from tests - not for production use.
  */
 export async function __resetForTests(): Promise<void> {
+  dbGeneration += 1;
   if (dbPromise) {
     try {
       const db = await dbPromise;
