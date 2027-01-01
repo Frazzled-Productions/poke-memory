@@ -155,10 +155,10 @@ Source: `lib/pokemon/filter.ts:143`, `components/pokedex/PokedexFiltered.tsx:23`
 ### Requirement: Search filters at once and writes the URL after 150 ms (baseline)
 
 The search box SHALL filter from local state on every keystroke and update the URL after a 150 ms
-debounce. The local value is seeded once and never follows the URL afterwards, so an external URL
-change does not clear it. This looks wrong: the empty state's clear link leaves the grid empty, #2291.
-The timer keeps the URL filters from the moment of typing and is not cancelled on unmount, which looks
-wrong: #2345.
+debounce using the latest filters and sort. The local value is seeded once and never follows external URL
+changes afterwards (#2291). Any filter or sort change within 150 ms SHALL cancel the pending debounce and
+commit both the latest query and the new filter or sort in one `router.replace`. Unmounting SHALL cancel
+any pending debounce so no `router.replace` fires after leaving the page.
 
 #### Scenario: Clear filters after an empty search
 
@@ -172,15 +172,20 @@ wrong: #2345.
 
 #### Scenario: Chip tapped inside the debounce
 
-- **WHEN** the player types and toggles a type within 150 ms
-- **THEN** the URL gets `type=fire`, then the timer replaces it with `q=bul` and the type is lost (#2345)
+- **WHEN** the player types `bul` and toggles a type, generation, alternate-forms, mastery, or sort control within 150 ms
+- **THEN** the pending debounce timer is cancelled, `router.replace` runs once with both `q=bul` and the new filter or sort, and no stale timer fires afterwards
 
 #### Scenario: Page left inside the debounce
 
-- **WHEN** the component unmounts within 150 ms of typing
-- **THEN** the timer still calls `router.replace` with the Pokédex URL (#2345)
+- **WHEN** the component unmounts within 150 ms of typing `bul`
+- **THEN** the pending debounce timer is cancelled and `router.replace` is not called
 
-Source: `components/pokedex/PokedexFiltered.tsx:110`, `components/pokedex/PokedexFiltered.tsx:143`, `components/pokedex/PokedexFiltered.tsx:206`, `components/pokedex/PokedexGrid.tsx:306`, `components/pokedex/PokedexFiltered.test.tsx:529`.
+#### Scenario: Seeded interleaved search, filter, and unmount sequences
+
+- **WHEN** 300 deterministic seeded sequences interleave search typing, filter/sort actions, external URL updates, clock advances, and unmounts in `reducePokedexUrlState`
+- **THEN** every emitted URL matches the latest oracle state, no stale debounce overwrites a newer filter or sort, and zero navigations occur after unmount
+
+Source: `lib/pokedex/urlState.ts`, `components/pokedex/PokedexFiltered.tsx`, `components/pokedex/PokedexFiltered.test.tsx`, `lib/pokedex/urlState.invariant.test.ts`.
 
 ### Requirement: Filter matching (baseline)
 
