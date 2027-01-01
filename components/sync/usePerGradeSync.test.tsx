@@ -54,7 +54,13 @@ vi.mock("@/lib/sync/structuralError", () => ({
 }));
 
 import { pushSingleCard, pushCardBatch, isSyncSafe } from "@/lib/sync/cloud";
-import { markPushSucceeded, markPushFailed, loadSyncStatus, loadPendingQueue } from "@/lib/sync/persistence";
+import {
+  markPushSucceeded,
+  markPushFailed,
+  loadSyncStatus,
+  loadPendingQueue,
+  clearPendingQueue,
+} from "@/lib/sync/persistence";
 import { hasStructuralProbeBeenAttempted, markStructuralProbeAttempted } from "@/lib/sync/structuralError";
 import { usePerGradeSync } from "@/lib/sync/usePerGradeSync";
 import type { ReviewableCard } from "@/lib/review/session";
@@ -547,5 +553,159 @@ describe("usePerGradeSync - structural error: drain marks structural immediately
       ]),
     );
     expect(vi.mocked(markPushSucceeded)).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("usePerGradeSync - re-grade during in-flight drain (#2333)", () => {
+  const makeCardWithReps = (id: number, reps: number) => {
+    const base = makeCard(id);
+    return { ...base, state: { ...base.state, reps } };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.mocked(isSyncSafe).mockReturnValue(true);
+    vi.mocked(hasStructuralProbeBeenAttempted).mockReturnValue(false);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each(["ok", "rejected"] as const)(
+    "keeps and later sends a newer re-grade when the stale in-flight push resolves %s",
+    async (firstOutcome) => {
+      const pushedReps: number[] = [];
+      let releaseFirst!: (result: "ok" | "failed" | "rejected") => void;
+
+      vi.mocked(pushSingleCard).mockImplementation(async (_c, _u, card) => {
+        pushedReps.push(card.state.reps);
+        if (pushedReps.length === 1) {
+          return new Promise<"ok" | "failed" | "rejected">((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        return "ok";
+      });
+
+      const { result } = renderHook(() => usePerGradeSync(FAKE_CLIENT, FAKE_USER));
+
+      // Start first drain (reps: 1) and hold it in flight.
+      act(() => { result.current.enqueueGrade(makeCardWithReps(1, 1)); });
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+        await Promise.resolve();
+      });
+      expect(pushedReps).toEqual([1]);
+
+      // Re-grade the same card (reps: 2) while push 1 is still in flight.
+      act(() => { result.current.enqueueGrade(makeCardWithReps(1, 2)); });
+
+      // Release push 1 BEFORE the 200 ms debounce for push 2 fires.
+      await act(async () => {
+        releaseFirst(firstOutcome);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Newer re-grade must still be queued and persisted (not dropped or cleared).
+      expect(result.current.flushPending().cards).toHaveLength(1);
+      expect(result.current.flushPending().cards[0].state.reps).toBe(2);
+      expect(vi.mocked(clearPendingQueue)).not.toHaveBeenCalled();
+
+      // Advance 200 ms so the second drain fires and pushes reps: 2.
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(pushedReps).toEqual([1, 2]);
+      expect(result.current.flushPending().cards).toEqual([]);
+      expect(vi.mocked(clearPendingQueue)).toHaveBeenCalled();
+    },
+  );
+
+  it("does not count stale 23514 rejections as transient failures when a newer re-grade stays queued", async () => {
+    const releases: Array<(result: "ok" | "failed" | "rejected") => void> = [];
+    vi.mocked(pushSingleCard).mockImplementation(
+      () => new Promise<"ok" | "failed" | "rejected">((resolve) => { releases.push(resolve); }),
+    );
+
+    const { result } = renderHook(() => usePerGradeSync(FAKE_CLIENT, FAKE_USER));
+
+    for (let step = 1; step <= 3; step += 1) {
+      act(() => { result.current.enqueueGrade(makeCardWithReps(1, step)); });
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+        await Promise.resolve();
+      });
+      act(() => { result.current.enqueueGrade(makeCardWithReps(1, step + 10)); });
+      await act(async () => {
+        releases.shift()?.("rejected");
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    }
+
+    expect(vi.mocked(markPushFailed)).not.toHaveBeenCalled();
+    expect(result.current.flushPending().cards[0].state.reps).toBe(13);
+  });
+
+  it("preserves a re-graded card after an in-flight multi-card batch resolves while removing untouched cards", async () => {
+    let releaseBatch!: (results: { card: ReturnType<typeof makeCard>; result: "ok" | "failed" | "rejected" }[]) => void;
+
+    vi.mocked(pushCardBatch).mockImplementationOnce(async () => {
+      return new Promise((resolve) => {
+        releaseBatch = resolve;
+      });
+    });
+    vi.mocked(pushSingleCard).mockResolvedValue("ok");
+
+    const { result } = renderHook(() => usePerGradeSync(FAKE_CLIENT, FAKE_USER));
+    const c1v1 = makeCardWithReps(1, 1);
+    const c2v1 = makeCardWithReps(2, 1);
+    const c1v2 = makeCardWithReps(1, 2);
+
+    act(() => {
+      result.current.enqueueGrade(c1v1);
+      result.current.enqueueGrade(c2v1);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+    });
+
+    // Re-grade card 1 while the batch of [1, 2] is in flight.
+    act(() => { result.current.enqueueGrade(c1v2); });
+
+    await act(async () => {
+      releaseBatch([
+        { card: c1v1, result: "ok" },
+        { card: c2v1, result: "ok" },
+      ]);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Card 2 succeeded and is gone; card 1's newer re-grade (reps: 2) survives.
+    expect(result.current.flushPending().cards).toHaveLength(1);
+    expect(result.current.flushPending().cards[0].id).toBe(1);
+    expect(result.current.flushPending().cards[0].state.reps).toBe(2);
+
+    // Next drain pushes card 1 (reps: 2) and empties the queue.
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(vi.mocked(pushSingleCard)).toHaveBeenCalledWith(
+      FAKE_CLIENT,
+      FAKE_USER,
+      expect.objectContaining({ id: 1, state: expect.objectContaining({ reps: 2 }) }),
+    );
+    expect(result.current.flushPending().cards).toEqual([]);
   });
 });
