@@ -489,17 +489,9 @@ export default function JourneyPage() {
         sessionCards = buildSession(currentSeed.seedPokemon, currentSeed.seedEvolutionCards, undefined, localOpts);
       }
       if (cancelled) return;
-      setCards(sessionCards);
-      setPokemonNameLocale(activeLocale);
-      // Defensive: older mocks and pre-#1668 settings blobs may omit `onboarding`.
-      setPracticeSessionsCount(settings.onboarding?.practiceSessionsCount ?? 0);
-      setEligibilitySettings({
-        evolutionCardsEnabled: settings.evolutionCardsEnabled,
-        reverseEvolutionCardsEnabled: settings.reverseEvolutionCardsEnabled,
-        cryCardsEnabled: settings.cryCardsEnabled,
-        alternateFormsEnabled: settings.alternateFormsEnabled,
-        practiceScope: settings.practiceScope,
-      });
+      const log = await loadGradeLog();
+      if (cancelled) return;
+
       const dates = loadStreakData();
       // Compose review dates with any token-spend bridges so both the
       // current-streak counter and the longest-streak record reflect
@@ -509,13 +501,9 @@ export default function JourneyPage() {
         dates,
         settings.streakProtection?.spendDates ?? [],
       );
-      setStreakDates(effectiveDates);
       const tz = settings.timezone ?? "UTC";
       const today = todayString(new Date(), tz);
-      setCurrentStreak(computeStreak(effectiveDates, today));
-      const log = await loadGradeLog();
-      if (cancelled) return;
-      setGradeLog(log);
+      const streak = computeStreak(effectiveDates, today);
 
       // Retroactive badge award - mirrors the same logic in stats/page.tsx.
       // Never award retroactively while a superuser flag is on.
@@ -539,7 +527,27 @@ export default function JourneyPage() {
           }).state;
         }
       }
-      setEarnedBadgeIds(loadSettings().earnedBadges.map((e) => e.id));
+      const earnedIds = loadSettings().earnedBadges.map((e) => e.id);
+
+      // Stage local state commits after both loadSession() and loadGradeLog()
+      // complete so locale/cards never get ahead of the grade log. When no
+      // cloud pull runs, React batches these with the timeline/wall/CTM
+      // setters below into a single atomic render (#2339).
+      setCards(sessionCards);
+      setPokemonNameLocale(activeLocale);
+      // Defensive: older mocks and pre-#1668 settings blobs may omit `onboarding`.
+      setPracticeSessionsCount(settings.onboarding?.practiceSessionsCount ?? 0);
+      setEligibilitySettings({
+        evolutionCardsEnabled: settings.evolutionCardsEnabled,
+        reverseEvolutionCardsEnabled: settings.reverseEvolutionCardsEnabled,
+        cryCardsEnabled: settings.cryCardsEnabled,
+        alternateFormsEnabled: settings.alternateFormsEnabled,
+        practiceScope: settings.practiceScope,
+      });
+      setStreakDates(effectiveDates);
+      setCurrentStreak(streak);
+      setGradeLog(log);
+      setEarnedBadgeIds(earnedIds);
 
       // Use local cards by default; may be replaced by cloud cards below.
       let finalCards = sessionCards;
@@ -550,6 +558,13 @@ export default function JourneyPage() {
         const lastPullMs = Date.parse(loadSyncStatus().lastPullAt ?? "");
         const pullIsFresh = Number.isFinite(lastPullMs) && Date.now() - lastPullMs < 60_000;
         if (!pullIsFresh) {
+          // Hide stale deferred sections behind their per-section skeletons
+          // while the cloud pull is in flight so a reload never leaves the
+          // previous locale's timeline, evolution wall, or close-to-mastery
+          // list visible alongside the new locale (#2339).
+          setTimeline(null);
+          setEvolutionFamilies(null);
+          setCloseToMasteryEntries(null);
           try {
             const cloudRows = await pullSession(db, user.id);
             if (cancelled) return;
