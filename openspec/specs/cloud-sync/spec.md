@@ -1046,9 +1046,9 @@ Source: `db/d1/migrations/0005_card_reviews_perf_indexes.sql`.
 
 After all pull awaits complete, `pullAndMerge` SHALL re-read the local session, merge cloud rows,
 and save inside one serialised `mergeSessionAtomic` transaction (shared with `saveSession` and
-`replaceSession`). On an IndexedDB-capable browser, a failed transactional read or commit SHALL
-abort without disabling IndexedDB, writing stale `localStorage`, or advancing cursors. A throwing
-`merge` callback SHALL abort the transaction and propagate without retrying on different data.
+`replaceSession`). On an IndexedDB-capable browser, a failed open, read, or commit, or any present
+malformed or non-string session record, SHALL abort without disabling IndexedDB, overwriting
+storage, or advancing cursors. A throwing `merge` callback SHALL propagate without retrying.
 
 #### Scenario: Local grade saved while a warm pull is in flight
 
@@ -1090,4 +1090,19 @@ abort without disabling IndexedDB, writing stale `localStorage`, or advancing cu
 - **WHEN** the synchronous `merge` callback passed to `mergeSessionAtomic` throws an error
 - **THEN** the `readwrite` transaction aborts, the original error propagates without retrying `merge` on different data, IndexedDB stays enabled, `localStorage` is not written, and subsequent queued mutations continue normally
 
-Source: `lib/idb/db.ts` (`idbUpdateKey`), `lib/review/persistence.ts` (`mergeSessionAtomic`, `saveSession`, `replaceSession`), `lib/sync/pullAndMerge.ts`, `lib/sync/pullAndMerge.inflight.test.ts`, `lib/review/persistence.test.ts`.
+#### Scenario: Malformed session JSON, stored undefined, non-string IDB record, or throwing localStorage read during incremental pull
+
+- **WHEN** IndexedDB contains malformed JSON, an invalid session schema, or a present non-string record (including stored `undefined`, with the session key enabled or disabled via `idbTurnOff`), or `localStorage.getItem` returns malformed JSON or throws (even on a one-shot first read) when `mergeSessionAtomic` or `readSession` runs during an incremental `pullAndMerge`
+- **THEN** `idbTryGet` distinguishes key absence from corruption, `lookAtSession` and `mergeSessionAtomic` fail closed without invoking `merge` or writing fallback `localStorage`, `pullAndMerge` returns `"error"`, and both the stored record and `lastPullAt` cursor are preserved
+
+#### Scenario: Actual IndexedDB open rejection during incremental pull
+
+- **WHEN** an actual `indexedDB.open` request rejects inside `openAppDb()` when `mergeSessionAtomic` runs after an IDB-only grade
+- **THEN** `idbTryUpdateKey` restores `idbAvailable`, `mergeSessionAtomic` aborts without writing `localStorage`, `pullAndMerge` returns `"error"` without advancing `lastPullAt`, existing IDB progress remains readable, and the next pull recovers cleanly
+
+#### Scenario: Corrupt IDB record stops account-switch archiving before deleting originals
+
+- **WHEN** `guardAccountSwitch` runs for a different user while an archived IndexedDB key holds a present non-string record (including stored `undefined`)
+- **THEN** `idbTryGet` reports `"corrupt"`, `archiveUserData` returns `false` without creating an incomplete archive, and `guardAccountSwitch` returns `false` leaving device ownership unchanged and deleting zero records
+
+Source: `lib/idb/db.ts` (`idbUpdateKey`, `idbTryUpdateKey`, `idbTryGet`), `lib/review/persistence.ts` (`mergeSessionAtomic`, `saveSession`, `replaceSession`, `readSession`), `lib/storage/userArchive.ts` (`archiveUserData`), `lib/sync/pullAndMerge.ts`, `lib/sync/pullAndMerge.inflight.test.ts`, `lib/review/persistence.test.ts`, `lib/sync/guardAccountSwitch.test.ts`.
