@@ -781,25 +781,37 @@ describe("mergeSessionAtomic (#2481)", () => {
     warn.mockRestore();
   });
 
-  it("fails closed without invoking merge or overwriting storage when IDB holds malformed JSON, non-string data, or stored undefined", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const db = await idbModule.openAppDb();
+  it.each([
+    ["with IDB enabled", false],
+    ["after idbTurnOff", true],
+  ] as const)(
+    "fails closed %s without invoking merge or overwriting storage when IDB holds malformed JSON, non-string data, or stored undefined",
+    async (_label, disableSessionKey) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const db = await idbModule.openAppDb();
+      const setItemSpy = vi.spyOn(window.localStorage, "setItem");
+      if (disableSessionKey) {
+        idbModule.idbTurnOff("poke-memory:review-session:v1");
+      }
 
-    for (const corruptValue of ["{not-valid-json", '{"cards":"bad"}', { corrupt: true }, undefined]) {
-      await db.put(idbModule.STORE_KV, corruptValue, "poke-memory:review-session:v1");
-      const mergeFn = vi.fn(() => ({ cards: [makeNameCard()], limits: defaultLimits }));
+      for (const corruptValue of ["{not-valid-json", '{"cards":"bad"}', { corrupt: true }, undefined]) {
+        await db.put(idbModule.STORE_KV, corruptValue, "poke-memory:review-session:v1");
+        const mergeFn = vi.fn(() => ({ cards: [makeNameCard()], limits: defaultLimits }));
 
-      const result = await mergeSessionAtomic(mergeFn);
+        const result = await mergeSessionAtomic(mergeFn);
 
-      expect(result).toEqual({ ok: false, reason: "unknown" });
-      expect(mergeFn).not.toHaveBeenCalled();
-      expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
-      expect(await db.count(idbModule.STORE_KV, "poke-memory:review-session:v1")).toBe(1);
-      expect(await db.get(idbModule.STORE_KV, "poke-memory:review-session:v1")).toEqual(corruptValue);
-    }
+        expect(result).toEqual({ ok: false, reason: "unknown" });
+        expect(mergeFn).not.toHaveBeenCalled();
+        expect(setItemSpy).not.toHaveBeenCalled();
+        expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+        expect(await db.count(idbModule.STORE_KV, "poke-memory:review-session:v1")).toBe(1);
+        expect(await db.get(idbModule.STORE_KV, "poke-memory:review-session:v1")).toEqual(corruptValue);
+      }
 
-    warn.mockRestore();
-  });
+      setItemSpy.mockRestore();
+      warn.mockRestore();
+    },
+  );
 
   it("fails closed when localStorage.getItem throws on the IDB-absent or fallback path", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

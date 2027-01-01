@@ -594,6 +594,19 @@ describe("idbTryGet and idbTryDelete", () => {
     expect(isIdbAvailable()).toBe(true);
   });
 
+  it("distinguishes absent keys from stored undefined and non-string values in idbTryGet (#2481)", async () => {
+    const { openAppDb, idbTryGet, STORE_KV } = await import("./db");
+    const db = await openAppDb();
+
+    expect(await idbTryGet("missing-key")).toEqual({ status: "ok", value: null });
+
+    await db.put(STORE_KV, undefined, "undef-key");
+    expect(await idbTryGet("undef-key")).toEqual({ status: "corrupt" });
+
+    await db.put(STORE_KV, { corrupt: true }, "obj-key");
+    expect(await idbTryGet("obj-key")).toEqual({ status: "corrupt" });
+  });
+
   it("deletes with IndexedDB off and past one failure, all keys or none", async () => {
     const { idbSet, idbGet, idbTryDelete, idbTryGet, isIdbAvailable } = await import("./db");
     await idbSet("a", "1");
@@ -982,7 +995,10 @@ describe("aborted IndexedDB transactions never emit unhandled rejections (#2498,
             setTimeout(() => reject(new DOMException("AbortError", "AbortError")), 5);
           });
           return {
-            store: { get: vi.fn().mockResolvedValue("value-from-aborted-tx") },
+            store: {
+              get: vi.fn().mockResolvedValue("value-from-aborted-tx"),
+              count: vi.fn().mockResolvedValue(1),
+            },
             done,
           };
         }),

@@ -343,16 +343,11 @@ function covers(held: SavedSession | null, stored: SavedSession): boolean {
  *     to localStorage, does not have;
  *   - "unreadable": the record fails however often it is read. The page uses
  *     localStorage from then on, and must leave the record alone: it may hold
- *     progress, and may be readable on a later load.
+ *     progress, and may be readable on a later load;
+ *   - "corrupt": a present record in IndexedDB (or in localStorage under
+ *     `strictFallback`) is non-string (including stored `undefined`), fails to
+ *     parse, or throws on read. Callers must fail closed without overwriting.
  */
-async function lookAtSession(): Promise<
-  { kind: "seen" | "unreadable"; session: SavedSession | null } | { kind: "unseen" }
->;
-async function lookAtSession(strictFallback: true): Promise<
-  | { kind: "seen" | "unreadable"; session: SavedSession | null }
-  | { kind: "unseen" }
-  | { kind: "corrupt" }
->;
 async function lookAtSession(strictFallback = false): Promise<
   | { kind: "seen" | "unreadable"; session: SavedSession | null }
   | { kind: "unseen" }
@@ -367,8 +362,15 @@ async function lookAtSession(strictFallback = false): Promise<
     const ls = readFallback();
     return ls.ok ? { kind: "unreadable", session: ls.session } : { kind: "corrupt" };
   }
-  const stored = read.status === "ok" && read.value !== null ? parseSession(read.value) : null;
-  if (isIdbAvailable(STORAGE_KEY) && read.status === "ok" && read.value !== null) {
+  if (read.status === "corrupt") {
+    return { kind: "corrupt" };
+  }
+  let stored: SavedSession | null = null;
+  if (read.status === "ok" && read.value !== null) {
+    stored = parseSession(read.value);
+    if (stored === null) return { kind: "corrupt" };
+  }
+  if (isIdbAvailable(STORAGE_KEY) && stored !== null) {
     return { kind: "seen", session: stored };
   }
   const ls = readFallback();
@@ -382,9 +384,10 @@ async function lookAtSession(strictFallback = false): Promise<
  * a new device". `loadSession` answers null both when nothing is stored and when
  * one read failed; this tries again, and looks behind a fallback.
  *
- * `ok: false` means IndexedDB holds reviewed cards this page has not seen. Change
- * nothing then. A record that cannot be read at all does not stop the caller: it
- * gets the localStorage copy, and every save on this page goes there too.
+ * `ok: false` means IndexedDB holds reviewed cards this page has not seen, or a
+ * present record that is corrupt/malformed. Change nothing then. A record that
+ * cannot be read at all does not stop the caller: it gets the localStorage copy,
+ * and every save on this page goes there too.
  */
 export async function readSession(): Promise<
   { ok: true; session: SavedSession | null } | { ok: false }
@@ -392,7 +395,9 @@ export async function readSession(): Promise<
   if (typeof window === "undefined") return { ok: true, session: null };
   if (window.__seedIdbReady) await window.__seedIdbReady;
   const found = await lookAtSession();
-  return found.kind === "unseen" ? { ok: false } : { ok: true, session: found.session };
+  return found.kind === "unseen" || found.kind === "corrupt"
+    ? { ok: false }
+    : { ok: true, session: found.session };
 }
 
 // Strips large seed-derived arrays from name and reverse cards before
@@ -573,7 +578,7 @@ async function mergeSessionFallbackLS(
   const found = await lookAtSession(true);
   if (found.kind === "unseen") return { ok: false, reason: "unseen" };
   if (found.kind === "corrupt") {
-    console.warn("[poke-memory] mergeSessionAtomic: corrupt or unreadable localStorage session, aborting merge");
+    console.warn("[poke-memory] mergeSessionAtomic: corrupt or unreadable session, aborting merge");
     return { ok: false, reason: "unknown" };
   }
   if (pageIsStale()) return { ok: false, reason: "unknown" };
