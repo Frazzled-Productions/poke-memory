@@ -512,7 +512,11 @@ page is left during the waits, and a queued save step SHALL be skipped after unm
 - **WHEN** `nextReview` throws
 - **THEN** the session continues with a localised error banner
 
-<!-- source: RS:2554-2617; RS:2650-2665; RS:2676-2802; RS:2819-2921; RS:2935-2956; components/review/ReviewSession.test.tsx:2013; components/review/ReviewSession.test.tsx:4278; components/review/ReviewSession.test.tsx:4541; components/review/ReviewSession.test.tsx:4586; components/review/ReviewSession.test.tsx:4640 -->
+#### Scenario: Steady-state grade swap precedes persistence in E2E
+- **WHEN** the Chromium grade-timing spec grades steady-state review cards after initial boot network activity settles with Service Worker install blocked
+- **THEN** each steady-state card swaps to the next `Reveal` button before `poke-memory:grade-log-appended` fires, with median swap latency under 250 ms and max under 600 ms (#2364)
+
+<!-- source: RS:2554-2617; RS:2650-2665; RS:2676-2802; RS:2819-2921; RS:2935-2956; components/review/ReviewSession.test.tsx:2013; components/review/ReviewSession.test.tsx:4278; components/review/ReviewSession.test.tsx:4541; components/review/ReviewSession.test.tsx:4586; components/review/ReviewSession.test.tsx:4640; e2e/practice-grade-timing.spec.ts -->
 
 ### Requirement: Grades feed the log, streak and daily summary (baseline)
 
