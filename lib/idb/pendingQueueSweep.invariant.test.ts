@@ -17,7 +17,7 @@ import {
   KEY_PENDING_GRADE_QUEUE,
   KEY_SYNC_STATUS,
 } from "@/lib/storage/keys";
-import { initialReviewState, type ReviewState } from "@/lib/srs/scheduler";
+import { initialReviewState, nextReview, type ReviewState } from "@/lib/srs/scheduler";
 
 function makeLiveQueueEntry(id: number): {
   id: number;
@@ -148,7 +148,25 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
       { ...base, state: missingScheduled },
       { ...base, state: missingSeenInPasture },
       { ...base, state: { ...base.state, stability: -0.5 } },
+      { ...base, state: { ...base.state, stability: 0 } },
+      { ...base, state: { ...base.state, stability: 0.0001 } },
       { ...base, state: { ...base.state, difficulty: -1 } },
+      { ...base, state: { ...base.state, difficulty: 0.5 } },
+      { ...base, state: { ...base.state, difficulty: 11 } },
+      {
+        ...base,
+        state: {
+          ...initialReviewState(new Date("2026-06-01T00:00:00Z")),
+          difficulty: 11,
+        },
+      },
+      {
+        ...base,
+        state: {
+          ...initialReviewState(new Date("2026-06-01T00:00:00Z")),
+          stability: 0.0001,
+        },
+      },
       { ...base, state: { ...base.state, fsrsState: "unknown" } },
       { ...base, state: { ...base.state, dueDate: 123 } },
       { ...base, state: { ...base.state, dueDate: "not-a-date" } },
@@ -164,13 +182,38 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
     }
 
     expect(shouldDeleteOrphanedQueue(LIVE_QUEUE_JSON)).toBe(false);
-    // Also accept a freshly initialised ReviewState (null nullable dates) and
-    // an in-learning ReviewState with non-null learningStep/stepStartedAt/hiddenSince.
+    // Exact scheduler lower/upper bounds on reviewed cards must be accepted.
     expect(
       shouldDeleteOrphanedQueue(
         JSON.stringify([
-          { ...base, state: initialReviewState(new Date("2026-06-01T00:00:00Z")) },
+          { ...base, state: { ...base.state, stability: 1e-3, difficulty: 1 } },
         ]),
+      ),
+    ).toBe(false);
+    expect(
+      shouldDeleteOrphanedQueue(
+        JSON.stringify([
+          { ...base, state: { ...base.state, stability: 4.5, difficulty: 10 } },
+        ]),
+      ),
+    ).toBe(false);
+    // Also accept a freshly initialised ReviewState (0/0), a new card in an
+    // Anki learning step (0/0 before graduation), and an in-learning
+    // ReviewState with non-null learningStep/stepStartedAt/hiddenSince.
+    const now = new Date("2026-06-01T00:00:00Z");
+    const initial = initialReviewState(now);
+    const inLearningStep = nextReview(initial, 1, now);
+    expect(inLearningStep.stability).toBe(0);
+    expect(inLearningStep.difficulty).toBe(0);
+    expect(inLearningStep.learningStep).toBe(0);
+    expect(
+      shouldDeleteOrphanedQueue(
+        JSON.stringify([{ ...base, state: initial }]),
+      ),
+    ).toBe(false);
+    expect(
+      shouldDeleteOrphanedQueue(
+        JSON.stringify([{ ...base, state: inLearningStep }]),
       ),
     ).toBe(false);
     expect(
@@ -206,6 +249,12 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
     const invalidDueDateMirror = JSON.stringify([
       { ...base, state: { ...base.state, dueDate: "not-a-date" } },
     ]);
+    const outOfRangeDifficultyMirror = JSON.stringify([
+      { ...base, state: { ...base.state, difficulty: 11 } },
+    ]);
+    const outOfRangeStabilityMirror = JSON.stringify([
+      { ...base, state: { ...base.state, stability: 0.0001 } },
+    ]);
     for (const mirror of [
       "[]",
       "{malformed",
@@ -216,6 +265,8 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
       missingStabilityMirror,
       missingDifficultyMirror,
       invalidDueDateMirror,
+      outOfRangeDifficultyMirror,
+      outOfRangeStabilityMirror,
     ]) {
       await __resetForTests();
       stubStorage.clear();
@@ -226,6 +277,25 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
 
       expect(await sweepOrphanedPendingQueueOnce(), `mirror=${mirror}`).toBe(true);
       expect(await idbGet(KEY_PENDING_GRADE_QUEUE), `mirror=${mirror} cleared`).toBeNull();
+    }
+
+    // Valid initial and new-card learning zeroes must be treated as live so
+    // the sweep preserves the IndexedDB queue rather than deleting it.
+    const now = new Date("2026-06-01T00:00:00Z");
+    const initialMirror = JSON.stringify([{ ...base, state: initialReviewState(now) }]);
+    const learningMirror = JSON.stringify([
+      { ...base, state: nextReview(initialReviewState(now), 1, now) },
+    ]);
+    for (const mirror of [initialMirror, learningMirror]) {
+      await __resetForTests();
+      stubStorage.clear();
+      await clearAllKv();
+
+      await idbSet(KEY_PENDING_GRADE_QUEUE, mirror);
+      stubStorage.setItem(KEY_PENDING_GRADE_QUEUE, mirror);
+
+      expect(await sweepOrphanedPendingQueueOnce(), `live zero mirror=${mirror}`).toBe(false);
+      expect(await idbGet(KEY_PENDING_GRADE_QUEUE), `live zero mirror preserved`).toBe(mirror);
     }
   });
 
@@ -479,9 +549,10 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
           value: laterValue,
         });
         expect(await idbTryGet(PENDING_QUEUE_SWEEP_FLAG_KEY)).toEqual({
-          status: "ok",
-          value: null, // native boolean true, not a string
+          status: "corrupt", // native boolean true, not a string
         });
+        const dbAfter = await openAppDb();
+        expect(await dbAfter.get(STORE_KV, PENDING_QUEUE_SWEEP_FLAG_KEY)).toBe(true);
       }
 
       await new Promise((r) => setTimeout(r, 0));
