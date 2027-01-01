@@ -742,11 +742,7 @@ Source: `lib/profile/useProfileStatus.ts:82`, `lib/profile/useProfileStatus.ts:1
 
 ### Requirement: Mastered and due count caches (baseline)
 
-Both caches SHALL be local only, per locale, and read as zeros when absent or malformed. With no
-superuser flag on, `ReviewSession` SHALL write both on mount, due counts after every grade and the
-mastered count after name and reverse grades, but not on undo (#2343). Each write SHALL fire a synthetic
-`storage` event. The mastered count SHALL cover the active locale only, derived as in `computeStats`. Due
-counts SHALL cover every locale, reviews only, not cards reviewed today.
+Both caches SHALL be local only, per locale, and read as zeros when absent or malformed. With no superuser flag on, `ReviewSession` SHALL write both on mount, due counts after every grade, mastered count after name and reverse grades, and both caches plus `hasHistory` on undo. Each write SHALL fire a synthetic `storage` event. The mastered count SHALL cover the active locale only, derived as in `computeStats`. Due counts SHALL cover every locale, reviews only, not cards reviewed today.
 
 #### Scenario: Progress reset
 
@@ -780,10 +776,18 @@ counts SHALL cover every locale, reviews only, not cards reviewed today.
 
 #### Scenario: Undo of a mastering grade
 
-- **WHEN** a player undoes the grade that crossed mastery
-- **THEN** the status bar keeps the higher count until the next name or reverse grade or Practice mount (#2343)
+- **WHEN** a player undoes the grade that crossed mastery via the Undo button or Cmd/Ctrl+Z
+- **THEN** the mastered-count cache immediately reverts to the pre-grade count and notifies same-tab subscribers
 
-Source: `components/review/ReviewSession.tsx:3068`, `lib/profile/masteredCountCache.ts:43`, `lib/profile/masteredCountCache.ts:72`, `lib/profile/dueCountCache.ts:46`, `lib/profile/dueCountCache.ts:72`, `lib/profile/dueCountCache.ts:109`, `components/review/ReviewSession.tsx:313`, `components/review/ReviewSession.tsx:328`, `components/review/ReviewSession.tsx:1494`, `components/review/ReviewSession.tsx:2860`, `components/review/ReviewSession.tsx:2869`, `lib/storage/reset.ts:25`, `lib/storage/userArchive.ts:44`, `components/profile/masteredCountCache.test.tsx`, `components/profile/dueCountCache.test.tsx`.
+#### Scenario: Undo of a due review or first graduation
+
+- **WHEN** a player undoes a due review or the first graduated card in a language
+- **THEN** the due-count and has-history caches immediately revert to the pre-grade values and notify same-tab subscribers
+
+#### Scenario: Delayed undo persistence with an intervening grade
+
+- **WHEN** another grade occurs while an earlier undo's persistence (`saveSession` / `removeGradeEntry`) is still in flight (including when the player leaves Practice before undo resolves)
+- **THEN** the stale undo does not overwrite the newer grade's caches, daily summary, visible card, persisted session, or undo snapshot, and the queued re-grade still saves and logs its grade so it survives reload
 
 ### Requirement: Hard-coded English on these surfaces (baseline)
 
