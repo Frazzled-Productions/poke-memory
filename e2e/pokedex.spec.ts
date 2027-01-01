@@ -974,7 +974,8 @@ test.describe("Pokédex detail - locale-aware Pokémon name (#1327)", () => {
   test("Pokédex detail page renders Japanese name when pokemonNameLocale=ja", async ({
     page,
   }) => {
-    // Seed Bulbasaur (id=1, speciesId=1) as learning so the page is not locked.
+    // Seed Bulbasaur (id=1, speciesId=1) as a Japanese learning card so the
+    // Japanese detail page is unlocked (#2290/#2344).
     await seedSessionIdb(page, {
       cards: [
         {
@@ -982,6 +983,7 @@ test.describe("Pokédex detail - locale-aware Pokémon name (#1327)", () => {
           name: "Bulbasaur",
           spriteUrl: "/sprites/pokemon/1.png",
           cardType: "name",
+          locale: "ja",
           state: {
             stability: 1,
             difficulty: 5,
@@ -1065,7 +1067,7 @@ test.describe("Pokédex grid - locale names (#1327)", () => {
   test("grid renders a Japanese name when pokemonNameLocale=ja (happy path)", async ({
     page,
   }) => {
-    // Seed Bulbasaur as a learning card so it is not locked.
+    // Seed Bulbasaur as a Japanese learning card so it is unlocked in ja (#2290/#2344).
     await seedSessionIdb(page, {
       cards: [
         {
@@ -1073,6 +1075,7 @@ test.describe("Pokédex grid - locale names (#1327)", () => {
           name: "Bulbasaur",
           spriteUrl: "/sprites/pokemon/1.png",
           cardType: "name",
+          locale: "ja",
           state: {
             stability: 1,
             difficulty: 5,
@@ -1115,7 +1118,7 @@ test.describe("Pokédex grid - locale names (#1327)", () => {
   test("grid renders a Simplified Chinese name when pokemonNameLocale=zh-Hans (happy path)", async ({
     page,
   }) => {
-    // Seed Bulbasaur as a learning card so it is not locked.
+    // Seed Bulbasaur as a Simplified Chinese learning card so it is unlocked in zh-Hans (#2290/#2344).
     await seedSessionIdb(page, {
       cards: [
         {
@@ -1123,6 +1126,7 @@ test.describe("Pokédex grid - locale names (#1327)", () => {
           name: "Bulbasaur",
           spriteUrl: "/sprites/pokemon/1.png",
           cardType: "name",
+          locale: "zh-Hans",
           state: {
             stability: 1,
             difficulty: 5,
@@ -1158,6 +1162,58 @@ test.describe("Pokédex grid - locale names (#1327)", () => {
     await expect(page.getByText("妙蛙种子")).toBeVisible({ timeout: 10000 });
 
     // The English name should not be visible on the tile.
+    await expect(page.getByText("Bulbasaur")).not.toBeVisible();
+  });
+
+  test("untagged English learning card does not leak into Japanese grid or detail page (#2290/#2344)", async ({
+    page,
+  }) => {
+    // Seed an untagged (defaults to English) Bulbasaur learning card.
+    await seedSessionIdb(page, {
+      cards: [
+        {
+          id: 1,
+          name: "Bulbasaur",
+          spriteUrl: "/sprites/pokemon/1.png",
+          cardType: "name",
+          state: {
+            stability: 1,
+            difficulty: 5,
+            elapsedDays: 1,
+            scheduledDays: 1,
+            reps: 1,
+            lapses: 0,
+            fsrsState: "learning",
+            dueDate: "2099-01-01",
+            lastReview: "2026-05-01",
+            firstSeen: "2026-05-01",
+            learningStep: null,
+            stepStartedAt: null,
+          },
+        },
+      ],
+      limits: {
+        name: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        evolution: { maxNewPerDay: 5, maxReviewsPerDay: 50 },
+        reverse: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+        cry: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+      },
+    });
+
+    await setLocale(page, "ja");
+
+    await page.goto("/pokedex");
+    await awaitSeedIdb(page);
+    await expect(page.getByRole("heading", { level: 1, name: "Pokédex" })).toBeVisible();
+
+    // Neither the Japanese nor English name may unlock on the Japanese grid.
+    await expect(page.getByText("フシギダネ")).not.toBeVisible();
+    await expect(page.getByText("Bulbasaur")).not.toBeVisible();
+
+    // Navigating to /pokedex/1 in Japanese must also keep Bulbasaur locked.
+    await page.goto("/pokedex/1");
+    await awaitSeedIdb(page);
+    await expect(page.getByText("フシギダネ")).not.toBeVisible();
     await expect(page.getByText("Bulbasaur")).not.toBeVisible();
   });
 });
