@@ -1317,4 +1317,65 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     expect((mockPushedCards.current as NameReviewCard[]).map((c) => c.subjectKey).sort()).toEqual(["10", "7"]);
     expect(loadPendingQueue()).toEqual([]);
   });
+
+  it("initial switch with A only in IDB reconciles A into localStorage when writable and preserves archive when LS is full so B arriving never overwrites A (#2479)", async () => {
+    const ls = getLs();
+    const cardA = makeCard(10, 5, "2026-05-10", { scheduledDays: 15 });
+    const cardB = makeCard(12, 3, "2026-05-11", { scheduledDays: 7 });
+    const rowA = { ...toCloudRows([cardA])[0], user_id: USER_A };
+    const archiveWithAOnlyInIdb: ArchiveBlob = {
+      v: 1,
+      ls: {
+        [KEY_SYNC_STATUS]: JSON.stringify({ ...loadSyncStatus(), ownerUserId: USER_A }),
+      },
+      idb: {
+        [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([rowA]),
+        [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [cardA], limits: DEFAULT_LIMITS }),
+      },
+    };
+
+    // --- Case 1: localStorage is writable on initial switch from USER_B to USER_A ---
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B });
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(archiveWithAOnlyInIdb));
+
+    expect(await guardAccountSwitch(USER_A)).toBe(true);
+    // localStorage pending queue must already hold A so when B arrives via
+    // loadPendingQueue() -> savePendingQueue([A, B]), A is never overwritten.
+    expect(loadPendingQueue().map((c) => c.subjectKey)).toEqual(["10"]);
+    expect(loadPendingQueue()[0].state.reps).toBe(5);
+
+    // --- Case 2: localStorage rejects KEY_PENDING_GRADE_QUEUE on initial switch ---
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B });
+    ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+    ls.removeItem(userArchiveKey(USER_A));
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(archiveWithAOnlyInIdb));
+
+    const origSetItem = ls.setItem.bind(ls);
+    const quotaSpy = vi.spyOn(ls, "setItem").mockImplementation((k: string, v: string) => {
+      if (k === KEY_PENDING_GRADE_QUEUE) {
+        throw new DOMException("QuotaExceededError", "QuotaExceededError");
+      }
+      origSetItem(k, v);
+    });
+
+    expect(await guardAccountSwitch(USER_A)).toBe(true);
+    quotaSpy.mockRestore();
+
+    // Initial switch archive MUST be preserved (not dropped at guardAccountSwitch.ts:259)
+    // because A could not be written to localStorage.
+    expect(await idbGet(userArchiveKey(USER_A))).not.toBeNull();
+
+    // Now B arrives and savePendingQueue([cardB]) overwrites IDB at persistence.ts:266.
+    savePendingQueue([cardB]);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Next guardAccountSwitch(USER_A) retries the preserved archive and merges BOTH A and B!
+    expect(await guardAccountSwitch(USER_A)).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(loadPendingQueue().map((c) => c.subjectKey).sort()).toEqual(["10", "12"]);
+    const idbRaw = await idbGet(KEY_PENDING_GRADE_QUEUE);
+    const idbRows = JSON.parse(idbRaw!) as Array<{ subject_key: string }>;
+    expect(idbRows.map((r) => r.subject_key).sort()).toEqual(["10", "12"]);
+    expect(await idbGet(userArchiveKey(USER_A))).toBeNull();
+  });
 });

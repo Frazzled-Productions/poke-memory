@@ -22,6 +22,7 @@ vi.mock("@/lib/sync/cloud", () => ({
 vi.mock("@/lib/sync/persistence", () => ({
   loadSyncStatus: vi.fn(),
   saveSyncStatus: vi.fn(),
+  loadPendingQueue: vi.fn(() => []),
   savePendingQueue: vi.fn(),
   clearPendingQueue: vi.fn(),
   clearPendingQueueIdbMirror: vi.fn(),
@@ -43,6 +44,7 @@ vi.mock("@/lib/sync/structuralError", () => ({
 import {
   loadSyncStatus,
   saveSyncStatus,
+  loadPendingQueue,
   savePendingQueue,
   clearPendingQueue,
   clearPendingQueueIdbMirror,
@@ -679,5 +681,151 @@ describe("useSyncOnUnload - undo hold (#2052)", () => {
     act(() => fireVisibilityHidden());
 
     await waitFor(() => expect(clearPendingQueue).toHaveBeenCalledOnce());
+  });
+
+  it("older visibilitychange 200 does not clear a newer refused pagehide grade or clobber its failure status (#2479)", async () => {
+    let resolveFetch!: (res: Response) => void;
+    fetchSpy.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      }),
+    );
+
+    const cardA = {
+      id: 1,
+      cardType: "name",
+      subjectKey: "1",
+      locale: "en",
+      state: {
+        reps: 2,
+        lapses: 0,
+        lastReview: "2026-05-10",
+        firstSeen: "2026-05-01",
+        stability: 5,
+        difficulty: 5,
+        scheduledDays: 5,
+        dueDate: "2026-05-15",
+        fsrsState: "review",
+        learningStep: null,
+        stepStartedAt: null,
+        seenInPasture: false,
+        hiddenSince: null,
+      },
+    } as never;
+    const cardB = {
+      id: 2,
+      cardType: "name",
+      subjectKey: "2",
+      locale: "en",
+      state: {
+        reps: 3,
+        lapses: 0,
+        lastReview: "2026-05-10",
+        firstSeen: "2026-05-01",
+        stability: 8,
+        difficulty: 5,
+        scheduledDays: 8,
+        dueDate: "2026-05-18",
+        fsrsState: "review",
+        learningStep: null,
+        stepStartedAt: null,
+        seenInPasture: false,
+        hiddenSince: null,
+      },
+    } as never;
+
+    const getUnsynced = vi.fn((final: boolean) => ({
+      cards: final ? [cardA, cardB] : [cardA],
+      gradeLog: [],
+    }));
+
+    beacon.mockReturnValue(false);
+    renderHook(() => useSyncOnUnload(FAKE_CLIENT, FAKE_USER, getUnsynced));
+
+    // 1. visibilitychange starts fetching [cardA].
+    act(() => fireVisibilityHidden());
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce());
+
+    // 2. Before fetch resolves, pagehide fires with newer [cardA, cardB] and beacon is refused.
+    act(() => firePagehide());
+    expect(saveSyncStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        lastPushFailed: true,
+        failedCardCount: 2,
+      }),
+    );
+
+    const statusCallsAfterPagehide = vi.mocked(saveSyncStatus).mock.calls.length;
+
+    // 3. Older visibilitychange fetch resolves 200 OK: must NOT clear pagehide's
+    //    refused queue or overwrite its failed status.
+    await act(async () => {
+      resolveFetch(new Response(null, { status: 200 }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(clearPendingQueue).not.toHaveBeenCalled();
+    expect(vi.mocked(saveSyncStatus).mock.calls.length).toBe(statusCallsAfterPagehide);
+  });
+
+  it("acknowledges only matching card revisions when a newer card entered the persisted queue during visibilitychange (#2479)", async () => {
+    const cardA = {
+      id: 1,
+      cardType: "name",
+      subjectKey: "1",
+      locale: "en",
+      state: {
+        reps: 2,
+        lapses: 0,
+        lastReview: "2026-05-10",
+        firstSeen: "2026-05-01",
+        stability: 5,
+        difficulty: 5,
+        scheduledDays: 5,
+        dueDate: "2026-05-15",
+        fsrsState: "review",
+        learningStep: null,
+        stepStartedAt: null,
+        seenInPasture: false,
+        hiddenSince: null,
+      },
+    } as never;
+    const cardB = {
+      id: 2,
+      cardType: "name",
+      subjectKey: "2",
+      locale: "en",
+      state: {
+        reps: 3,
+        lapses: 0,
+        lastReview: "2026-05-10",
+        firstSeen: "2026-05-01",
+        stability: 8,
+        difficulty: 5,
+        scheduledDays: 8,
+        dueDate: "2026-05-18",
+        fsrsState: "review",
+        learningStep: null,
+        stepStartedAt: null,
+        seenInPasture: false,
+        hiddenSince: null,
+      },
+    } as never;
+
+    vi.mocked(loadPendingQueue).mockReturnValue([cardA, cardB]);
+    fetchSpy.mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    renderHook(() =>
+      useSyncOnUnload(FAKE_CLIENT, FAKE_USER, () => ({ cards: [cardA], gradeLog: [] })),
+    );
+
+    act(() => fireVisibilityHidden());
+
+    await waitFor(() =>
+      expect(savePendingQueue).toHaveBeenLastCalledWith([cardB]),
+    );
+    expect(clearPendingQueue).not.toHaveBeenCalled();
+    vi.mocked(loadPendingQueue).mockReturnValue([]);
   });
 });

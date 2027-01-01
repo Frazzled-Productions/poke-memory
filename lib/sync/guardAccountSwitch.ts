@@ -140,18 +140,21 @@ function mark(state: SwitchUnderWay | null): void {
  * of them, and grades not yet pushed exist nowhere else.
  */
 export async function guardAccountSwitch(incomingUserId: string): Promise<boolean> {
-  // Already theirs: skip locking when nothing is pending, but serialise hinted
-  // archive retries with account switches so another tab switching away cannot
-  // interleave with writes (#2479).
+  // Already theirs: skip locking when nothing is pending, but recheck
+  // ownership and switch state AFTER the async archive probe completes so
+  // another tab switching the device mid-probe cannot bypass the switch (#2479).
   if (switchUnderWay() === null && storedOwner() === incomingUserId) {
-    if (!(await hasPendingArchive(incomingUserId))) return true;
-    return guarded(async () => {
-      if (switchUnderWay() !== null || storedOwner() !== incomingUserId) {
-        return switchTo(incomingUserId);
-      }
-      await retryPendingArchiveRestore(incomingUserId);
-      return true;
-    });
+    const pending = await hasPendingArchive(incomingUserId);
+    if (switchUnderWay() === null && storedOwner() === incomingUserId) {
+      if (!pending) return true;
+      return guarded(async () => {
+        if (switchUnderWay() !== null || storedOwner() !== incomingUserId) {
+          return switchTo(incomingUserId);
+        }
+        await retryPendingArchiveRestore(incomingUserId);
+        return true;
+      });
+    }
   }
   return guarded(() => switchTo(incomingUserId));
 }

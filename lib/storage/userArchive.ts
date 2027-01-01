@@ -306,7 +306,12 @@ export async function restoreUserData(userId: string): Promise<boolean> {
         return false;
       }
     };
-    for (const [key, val] of Object.entries(blob.ls)) toLocalStorage(key, val);
+    let lsQueueWritten = false;
+    for (const [key, val] of Object.entries(blob.ls)) {
+      if (toLocalStorage(key, val) && key === KEY_PENDING_GRADE_QUEUE) {
+        lsQueueWritten = true;
+      }
+    }
 
     await Promise.all(
       Object.entries(blob.idb).map(async ([key, val]) => {
@@ -321,6 +326,21 @@ export async function restoreUserData(userId: string): Promise<boolean> {
         toLocalStorage(key, val);
       }),
     );
+
+    // Reconcile IDB-only pending-queue rows into localStorage on the initial
+    // switch restore when localStorage had no restored queue copy: otherwise
+    // dropping the archive leaves A only in IDB where a later
+    // savePendingQueue([B]) call would overwrite it. If writing to localStorage
+    // fails (quota), `toLocalStorage` marks `complete = false` so the initial
+    // switch archive is preserved (#2479).
+    const idbQueueRaw = blob.idb[KEY_PENDING_GRADE_QUEUE];
+    if (idbQueueRaw !== undefined && !lsQueueWritten) {
+      const idbQueueCards = extractQueueCardsFromCloudRows(idbQueueRaw, userId);
+      if (idbQueueCards.length > 0) {
+        const mergedQueue = mergePendingQueueCards(idbQueueCards, loadPendingQueue());
+        toLocalStorage(KEY_PENDING_GRADE_QUEUE, JSON.stringify(mergedQueue));
+      }
+    }
 
     if (!complete) {
       setArchiveRestorePending(true);

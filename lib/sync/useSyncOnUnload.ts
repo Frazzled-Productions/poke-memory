@@ -6,10 +6,12 @@ import { buildBeaconPayload } from "@/lib/sync/cloud";
 import {
   loadSyncStatus,
   saveSyncStatus,
+  loadPendingQueue,
   savePendingQueue,
   clearPendingQueue,
   clearPendingQueueIdbMirror,
 } from "@/lib/sync/persistence";
+import { acknowledgePendingQueueCards } from "@/lib/storage/archiveMerge";
 import { markStructuralSyncError } from "@/lib/sync/structuralError";
 import { pageIsStale } from "@/lib/sync/deviceOwner";
 import { useLatestRef } from "@/lib/hooks/useLatestRef";
@@ -52,6 +54,10 @@ export function useSyncOnUnload(
 ): void {
   // useRef so the in-flight guard survives effect re-runs.
   const pushingRef = useRef(false);
+  // Monotonic unload-flush revision counter so an older visibilitychange fetch
+  // resolving after a newer pagehide (or subsequent unload flush) never clears
+  // the newer pending queue or overwrites its failure status (#2479).
+  const flushRevisionRef = useRef(0);
   // Use refs for all values read inside handleUnload so the handler always sees
   // the latest values even if sign-out races with a visibilitychange/pagehide
   // event before the effect cleanup can remove the listeners.
@@ -86,6 +92,7 @@ export function useSyncOnUnload(
       const { gradeLog } = snapshot;
       if (unsynced.length === 0 && gradeLog.length === 0) return;
 
+      const revision = ++flushRevisionRef.current;
       pushingRef.current = true;
       const now = new Date().toISOString();
       const prev = loadSyncStatus();
@@ -168,6 +175,17 @@ export function useSyncOnUnload(
             }
           }
 
+          // Ignore stale visibilitychange completions if a newer unload flush
+          // (such as a pagehide with a newer grade) superseded this attempt or
+          // the device switched accounts while fetch was in flight (#2479).
+          if (pageIsStale() || flushRevisionRef.current !== revision) return;
+
+          // Acknowledge only the exact card revisions pushed by this fetch so a
+          // newer grade persisted while fetch was in flight is never cleared (#2479).
+          const remainingQueue = ok
+            ? acknowledgePendingQueueCards(loadPendingQueue(), unsynced)
+            : [];
+
           // Re-read the persisted status after markStructuralSyncError may have
           // written to localStorage (409 path), so a stale `prev` snapshot does
           // not overwrite the just-written structuralSyncError back to null.
@@ -175,19 +193,24 @@ export function useSyncOnUnload(
             ...loadSyncStatus(),
             lastPushAttemptAt: now,
             lastPushFailed: !ok,
-            failedCardCount: ok ? 0 : unsynced.length,
+            failedCardCount: ok ? remainingQueue.length : unsynced.length,
             ...(ok && { lastPushAt: now }),
           });
           if (ok) {
-            // Successful fetch - clear the IDB mirror so the SW does not
-            // re-push grades that are already in the cloud (#1072 concern).
-            clearPendingQueue();
+            if (remainingQueue.length === 0) {
+              // Successful fetch - clear the IDB mirror so the SW does not
+              // re-push grades that are already in the cloud (#1072 concern).
+              clearPendingQueue();
+            } else {
+              savePendingQueue(remainingQueue);
+            }
           } else {
             // Register Background Sync when the fetch failed so the SW can
             // replay once connectivity is restored (even if the tab is then closed).
             void registerBackgroundSync();
           }
         } catch {
+          if (pageIsStale() || flushRevisionRef.current !== revision) return;
           // Network blip, abort, or page torn down before fetch resolved.
           // Treat as failure so the next page mount retries.
           //
@@ -204,7 +227,9 @@ export function useSyncOnUnload(
           // Register Background Sync for the catch path (network offline).
           void registerBackgroundSync();
         } finally {
-          pushingRef.current = false;
+          if (flushRevisionRef.current === revision) {
+            pushingRef.current = false;
+          }
         }
       })();
     }

@@ -154,6 +154,29 @@ describe("same-user path (ownerUserId === incomingUserId)", () => {
     expect(after.ownerUserId).toBe("user-A");
     expect(after.lastPullAt).toBe("2026-05-01T10:00:00.000Z");
   });
+
+  it("rechecks ownership after hasPendingArchive resolves when another tab switched accounts mid-probe (#2479)", async () => {
+    let resolveProbe!: (pending: boolean) => void;
+    mockHasPendingArchive.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        resolveProbe = resolve;
+      }),
+    );
+    saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
+
+    const guardPromise = guardAccountSwitch("user-A");
+    // While hasPendingArchive("user-A") is awaiting, another tab switches the device to user-B.
+    saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-B" });
+    resolveProbe(false);
+
+    expect(await guardPromise).toBe(true);
+    // Must NOT have taken the fast-path return true on user-B's device: must run switchTo("user-A").
+    expect(mockArchive).toHaveBeenCalledWith("user-B");
+    expect(mockClearIdb).toHaveBeenCalledOnce();
+    expect(mockClearIdbUserData).toHaveBeenCalledOnce();
+    expect(mockRestore).toHaveBeenCalledWith("user-A");
+    expect(loadSyncStatus().ownerUserId).toBe("user-A");
+  });
 });
 
 // ─── Different user (switch) path ────────────────────────────────────────────
