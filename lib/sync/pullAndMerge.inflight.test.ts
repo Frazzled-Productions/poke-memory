@@ -707,4 +707,87 @@ describe("pullAndMerge: in-flight local grades during cloud pull (#2481)", () =>
       }
     }
   });
+
+  it("aborts incremental pull without hiding cards, writing stale localStorage, or advancing cursor on a transient transactional IDB read failure after an IDB-only grade, then recovers on the next pull", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const initialCards = buildSession(SEED, EVO_SEED).map((c) => {
+      if (c.cardType === "name" && c.subjectKey === String(SEED[0].id)) {
+        return {
+          ...c,
+          state: { ...c.state, reps: 3, stability: 12, firstSeen: "2026-12-01", lastReview: "2026-12-19" },
+        };
+      }
+      if (c.cardType === "name" && c.subjectKey === String(SEED[1].id)) {
+        return {
+          ...c,
+          state: { ...c.state, reps: 2, stability: 8, firstSeen: "2026-12-01", lastReview: "2026-12-18" },
+        };
+      }
+      return c;
+    });
+    await saveSession({ cards: initialCards, limits: DEFAULT_LIMITS });
+    const prevCursor = "2026-12-20T10:00:00.000Z";
+    saveSyncStatus({ ...loadSyncStatus(), lastPullAt: prevCursor, ownerUserId: "user-1" });
+
+    // Confirm baseline is IDB-only (localStorage has no session key).
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+
+    const gate = deferred<CloudRow[]>();
+    const cloudDelta = [
+      makeCloudRow(String(SEED[2].id), {
+        reps: 5,
+        stability: 22,
+        last_review: "2026-12-25",
+        updated_at: "2026-12-25T12:00:00.000Z",
+      }),
+    ];
+    const client = makeFakeClient({
+      cardRows: (call) => (call === 1 ? gate.promise : Promise.resolve(cloudDelta)),
+    });
+
+    const pullPromise = pullAndMerge(client, "user-1");
+    await new Promise((r) => setTimeout(r, 0));
+
+    // User grades card 0 while the incremental pull is in flight (IDB-only write).
+    const postGradeCards = initialCards.map((c) =>
+      c.cardType === "name" && c.subjectKey === String(SEED[0].id)
+        ? {
+            ...c,
+            state: { ...c.state, reps: 4, stability: 18, lastReview: "2026-12-25" },
+          }
+        : c,
+    );
+    await saveSession({ cards: postGradeCards, limits: DEFAULT_LIMITS });
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+
+    // Inject a single transient IDB read failure right before mergeSessionAtomic runs.
+    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementationOnce(() => {
+      throw new DOMException("transient tx read failure", "AbortError");
+    });
+
+    gate.resolve(cloudDelta);
+    expect(await pullPromise).toBe("error");
+
+    // Must not advance cursor, must not write stale localStorage, and must not fire cold-load reload.
+    expect(loadSyncStatus().lastPullAt).toBe(prevCursor);
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+    expect(dispatched.some((e) => e.type === SYNC_PULL_APPLIED_EVENT)).toBe(false);
+
+    // Existing cards and the in-flight IDB-only grade must all remain intact in IDB.
+    const afterAbort = await loadSession();
+    expect(afterAbort).not.toBeNull();
+    expect(findCard(afterAbort!.cards, String(SEED[0].id)).state.reps).toBe(4);
+    expect(findCard(afterAbort!.cards, String(SEED[1].id)).state.reps).toBe(2);
+    expect(findCard(afterAbort!.cards, String(SEED[2].id)).state.reps).toBe(0);
+
+    // Next pull after the transient failure clears must succeed, keep card 0 & 1, apply card 2, and advance cursor.
+    expect(await pullAndMerge(client, "user-1")).toBe("ok");
+    expect(loadSyncStatus().lastPullAt).toBe("2026-12-25T12:00:00.000Z");
+    const afterRecovery = await loadSession();
+    expect(afterRecovery).not.toBeNull();
+    expect(findCard(afterRecovery!.cards, String(SEED[0].id)).state.reps).toBe(4);
+    expect(findCard(afterRecovery!.cards, String(SEED[1].id)).state.reps).toBe(2);
+    expect(findCard(afterRecovery!.cards, String(SEED[2].id)).state.reps).toBe(5);
+    warn.mockRestore();
+  });
 });

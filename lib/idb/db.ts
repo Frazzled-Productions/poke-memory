@@ -117,6 +117,14 @@ async function idbReadKey(db: IDBPDatabase, key: string): Promise<unknown> {
  *   - `{ action: "keep", result }` to commit without writing;
  *   - `{ action: "abort", result }` to abort the transaction cleanly.
  */
+function abortTxQuietly(tx: { abort: () => void }): void {
+  try {
+    tx.abort();
+  } catch {
+    // Transaction may already be finished.
+  }
+}
+
 export async function idbUpdateKey<T>(
   db: IDBPDatabase,
   key: string,
@@ -129,13 +137,18 @@ export async function idbUpdateKey<T>(
   const done = tx.done;
   done.catch(() => {});
   const raw: unknown = await tx.store.get(key);
-  const outcome = compute(raw);
+  let outcome:
+    | { action: "put"; value: string; result: T }
+    | { action: "keep"; result: T }
+    | { action: "abort"; result: T };
+  try {
+    outcome = compute(raw);
+  } catch (err) {
+    abortTxQuietly(tx);
+    throw err;
+  }
   if (outcome.action === "abort") {
-    try {
-      tx.abort();
-    } catch {
-      // Transaction may already be finished.
-    }
+    abortTxQuietly(tx);
     return outcome.result;
   }
   if (outcome.action === "put") {

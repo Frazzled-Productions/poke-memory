@@ -39,11 +39,11 @@ Source: `lib/sync/cloud.ts` (`findInFlightGradedKeys`, `mergeCloudIntoLocalSilen
 
 ### Requirement: Pull merges against a fresh session inside an atomic write
 
-After all network, seed, and tombstone awaits complete, `pullAndMerge` SHALL re-read the local
-session, compute `wasColdLoad` and `findInFlightGradedKeys` from that fresh copy, merge cloud rows,
-and save inside one serialised `mergeSessionAtomic` transaction (single IndexedDB `readwrite`
-transaction and in-tab queue shared with `saveSession` and `replaceSession`). On write failure,
-unseen IndexedDB progress, or a stale page, it SHALL return `"error"` without advancing cursors.
+After all pull awaits complete, `pullAndMerge` SHALL re-read the local session, merge cloud rows,
+and save inside one serialised `mergeSessionAtomic` transaction (shared with `saveSession` and
+`replaceSession`). On an IndexedDB-capable browser, a failed transactional read or commit SHALL
+abort without disabling IndexedDB, writing stale `localStorage`, or advancing cursors. A throwing
+`merge` callback SHALL abort the transaction and propagate without retrying on different data.
 
 #### Scenario: Local grade saved while a warm pull is in flight
 
@@ -75,4 +75,14 @@ unseen IndexedDB progress, or a stale page, it SHALL return `"error"` without ad
 - **WHEN** `pullAndMerge` runs with `superuserPaused` true while a local grade is saved
 - **THEN** the local grade is preserved during the atomic merge and no cloud write is sent
 
-Source: `lib/review/persistence.ts` (`mergeSessionAtomic`, `saveSession`, `replaceSession`), `lib/sync/pullAndMerge.ts`, `lib/sync/pullAndMerge.inflight.test.ts`, `lib/review/persistence.test.ts`.
+#### Scenario: Transactional IndexedDB read fails after an IDB-only grade
+
+- **WHEN** an incremental `pullAndMerge` reads a baseline session, the player saves an IDB-only grade while `localStorage` is empty, and the subsequent transactional IndexedDB read inside `mergeSessionAtomic` fails
+- **THEN** `mergeSessionAtomic` aborts without disabling IndexedDB or writing stale `localStorage`, `pullAndMerge` returns `"error"` without advancing `lastPullAt`, the existing cards and IDB-only grade remain intact, and the next pull recovers cleanly
+
+#### Scenario: Merge callback throws inside mergeSessionAtomic
+
+- **WHEN** the synchronous `merge` callback passed to `mergeSessionAtomic` throws an error
+- **THEN** the `readwrite` transaction aborts, the original error propagates without retrying `merge` on different data, IndexedDB stays enabled, `localStorage` is not written, and subsequent queued mutations continue normally
+
+Source: `lib/idb/db.ts` (`idbUpdateKey`), `lib/review/persistence.ts` (`mergeSessionAtomic`, `saveSession`, `replaceSession`), `lib/sync/pullAndMerge.ts`, `lib/sync/pullAndMerge.inflight.test.ts`, `lib/review/persistence.test.ts`.

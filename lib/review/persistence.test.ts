@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { loadSession, saveSession, mergeSessionAtomic } from "./persistence";
+import { loadSession, saveSession, mergeSessionAtomic, type SavedSession } from "./persistence";
 import { setPageOwner } from "@/lib/sync/deviceOwner";
 import { __resetForTests } from "@/lib/idb/db";
 import * as idbModule from "@/lib/idb/db";
@@ -686,9 +686,83 @@ describe("mergeSessionAtomic (#2481)", () => {
     expect(lsMap.get("poke-memory:review-session:v1")).toContain('"reps":2');
   });
 
-  it("falls back to localStorage when IDB throws inside the atomic transaction", async () => {
+  async function saveGradedIdbOnlySession(reps = 4) {
+    const base = makeNameCard();
+    const graded = {
+      ...base,
+      state: { ...base.state, reps, firstSeen: "2026-12-01", lastReview: "2026-12-25" },
+    };
+    await saveSession({ cards: [graded], limits: defaultLimits });
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+  }
+
+  it("aborts without writing stale localStorage or disabling IDB when transactional IDB read fails after an IDB-only grade", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await saveGradedIdbOnlySession(4);
+
+    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementationOnce(() => {
+      throw new DOMException("transient read abort", "AbortError");
+    });
+
+    const mergeFn = vi.fn((current: SavedSession | null) => current ?? { cards: [], limits: defaultLimits });
+    const result = await mergeSessionAtomic(mergeFn);
+
+    expect(result).toEqual({ ok: false, reason: "unknown" });
+    expect(mergeFn).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+    expect(idbModule.isIdbAvailable("poke-memory:review-session:v1")).toBe(true);
+    expect(warn).toHaveBeenCalled();
+
+    const intact = await loadSession();
+    expect(intact?.cards[0].state.reps).toBe(4);
+    warn.mockRestore();
+  });
+
+  it("propagates a throwing merge callback without retrying on different data, disabling IDB, or writing localStorage", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await saveGradedIdbOnlySession(4);
+
+    const boom = new Error("merge callback boom");
+    const mergeFn = vi.fn<(current: SavedSession | null) => SavedSession>(() => {
+      throw boom;
+    });
+
+    await expect(mergeSessionAtomic(mergeFn)).rejects.toThrow("merge callback boom");
+
+    expect(mergeFn).toHaveBeenCalledTimes(1);
+    expect(mergeFn.mock.calls[0][0]?.cards[0].state.reps).toBe(4);
+    expect(idbModule.isIdbAvailable("poke-memory:review-session:v1")).toBe(true);
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+
+    // Queue must not be wedged after a throwing callback, and original IDB data stays intact.
+    const next = await mergeSessionAtomic((current) => {
+      expect(current?.cards[0].state.reps).toBe(4);
+      return current!;
+    });
+    expect(next.ok).toBe(true);
+    warn.mockRestore();
+  });
+
+  it("aborts without writing localStorage when openAppDb rejects on an IndexedDB-capable browser", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(idbModule, "openAppDb").mockRejectedValueOnce(new DOMException("IDB broken"));
+
+    const mergeFn = vi.fn(() => ({
+      cards: [makeNameCard()],
+      limits: defaultLimits,
+    }));
+    const result = await mergeSessionAtomic(mergeFn);
+
+    expect(result).toEqual({ ok: false, reason: "unknown" });
+    expect(mergeFn).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("falls back to localStorage on a browser without IndexedDB", async () => {
+    vi.stubGlobal("indexedDB", undefined);
 
     const result = await mergeSessionAtomic(() => ({
       cards: [makeNameCard()],
@@ -696,9 +770,7 @@ describe("mergeSessionAtomic (#2481)", () => {
     }));
 
     expect(result.ok).toBe(true);
-    expect(idbModule.isIdbAvailable("poke-memory:review-session:v1")).toBe(false);
-    expect(warn).toHaveBeenCalled();
-    warn.mockRestore();
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).not.toBeNull();
   });
 
   it("returns unknown and writes nothing when pageIsStale becomes true before or during merge", async () => {

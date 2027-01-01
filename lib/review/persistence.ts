@@ -578,12 +578,16 @@ export async function saveSession(session: SavedSession): Promise<SaveResult> {
  *
  * Respects the same safety guards as `readSession` and `saveSession`:
  *   - Returns `{ ok: false, reason: "unknown" }` when `pageIsStale()` is true.
- *   - When IDB is already disabled for `STORAGE_KEY`, checks `lookAtSession()`:
- *     refuses with `{ ok: false, reason: "unseen" }` if IDB holds reviewed
- *     cards not covered by localStorage, and leaves an unreadable IDB record
- *     untouched while merging against localStorage.
- *   - If opening or reading IDB fails mid-merge, turns off IDB for this key
- *     and falls back to localStorage without writing to IDB.
+ *   - When IDB is already disabled for `STORAGE_KEY` (or the browser has no
+ *     IndexedDB), checks `lookAtSession()`: refuses with `{ ok: false, reason: "unseen" }`
+ *     if IDB holds reviewed cards not covered by localStorage, and leaves an
+ *     unreadable IDB record untouched while merging against localStorage.
+ *   - If the `merge` callback throws, aborts the transaction and rethrows the
+ *     error without retrying on different data, disabling IDB, or writing
+ *     localStorage.
+ *   - If opening, reading, or committing the IDB transaction fails on an
+ *     IndexedDB-capable browser, aborts and returns `{ ok: false, reason: "unknown" }`
+ *     without disabling IDB, writing stale localStorage, or advancing cursors.
  */
 export async function mergeSessionAtomic(
   merge: (current: SavedSession | null) => SavedSession,
@@ -598,15 +602,24 @@ export async function mergeSessionAtomic(
 
   return enqueueSessionMutation(async () => {
     if (pageIsStale()) return { ok: false, reason: "unknown" };
-    if (!isIdbAvailable(STORAGE_KEY)) return mergeSessionFallbackLS(merge);
+    if (!isIdbAvailable(STORAGE_KEY) || typeof indexedDB === "undefined") {
+      return mergeSessionFallbackLS(merge);
+    }
 
-    let before: SavedSession | null = null;
-    let after: SavedSession | null = null;
+    let mergeThrew = false;
+    let mergeError: unknown;
     try {
       const db = await openAppDb();
       const outcome = await idbUpdateKey<MergeSessionResult>(db, STORAGE_KEY, (raw) => {
-        before = typeof raw === "string" ? parseSession(raw) : loadSessionLS();
-        after = merge(before);
+        const before = typeof raw === "string" ? parseSession(raw) : loadSessionLS();
+        let after: SavedSession;
+        try {
+          after = merge(before);
+        } catch (err) {
+          mergeThrew = true;
+          mergeError = err;
+          throw err;
+        }
         if (pageIsStale()) {
           return { action: "abort", result: { ok: false, reason: "unknown" } };
         }
@@ -619,15 +632,9 @@ export async function mergeSessionAtomic(
       if (outcome.ok) dispatchStorageEvent(outcome.after);
       return outcome;
     } catch (err) {
-      console.warn("[poke-memory] mergeSessionAtomic IDB path failed, falling back:", err);
-      idbTurnOff(STORAGE_KEY);
-      if (pageIsStale()) return { ok: false, reason: "unknown" };
-      if (after === null) {
-        before = loadSessionLS();
-        after = merge(before);
-      }
-      const saved = saveSessionToLocalStorage(after);
-      return saved.ok ? { ok: true, before, after } : saved;
+      if (mergeThrew) throw mergeError;
+      console.warn("[poke-memory] mergeSessionAtomic IDB path failed, aborting merge:", err);
+      return { ok: false, reason: "unknown" };
     }
   });
 }
