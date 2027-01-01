@@ -1864,6 +1864,17 @@ export function ReviewSession() {
     }
   }, [cards, displayedCardId, cardMap, seedById, seedPokemon]);
 
+  // When the storage-full banner surfaces (including on transition from the
+  // last active card to countdown, summary, or Higher or Lower), reset the
+  // practice scroll container to the top so the reserved in-flow banner is
+  // immediately visible on large-text (AX5) and scrolled desktop viewports (#2346).
+  useEffect(() => {
+    if (!quotaExceeded) return;
+    const scrollRegion = document.querySelector<HTMLElement>("[data-scroll-region]");
+    if (scrollRegion) scrollRegion.scrollTop = 0;
+    document.documentElement.scrollTop = 0;
+  }, [quotaExceeded, showGame]);
+
   // Default false; only the ReviewCardLayout branches that render
   // `shortcutsOverlay` set this to true before returning (#2349).
   canShowShortcutsOverlayRef.current = false;
@@ -2191,6 +2202,22 @@ export function ReviewSession() {
     return "SESSION_COMPLETE";
   }
 
+  // Alert notices (storage-full & grade-error) must show on EVERY post-load
+  // screen - active cards, countdown, end-of-session summary, and end-of-session
+  // Higher or Lower - so a failed save on the last card never goes silent (#2346).
+  // Countdown, summary, and Higher or Lower render them in-flow at the top of
+  // the view to reserve space rather than floating over the timer, heading, or
+  // game prompt.
+  const alertNotices =
+    quotaExceeded || gradeError !== null ? (
+      <>
+        {quotaExceeded && <StorageQuotaBanner onDismiss={dismiss} />}
+        {gradeError !== null && (
+          <GradeErrorBanner message={gradeError} onDismiss={() => setGradeError(null)} />
+        )}
+      </>
+    ) : null;
+
   if (effectiveCard === null) {
     // If there are pending (future-due) learning cards beyond the learn-ahead
     // window, show the countdown. Cards within LEARN_AHEAD_MS are already
@@ -2203,6 +2230,7 @@ export function ReviewSession() {
         return (
           <ReviewCardLayout
             variant="countdown"
+            floatingNotices={alertNotices}
             queueCounts={{ newCount, learningCount, reviewCount }}
             hasUndoSnapshot={hasUndoSnap}
             onUndo={handleUndo}
@@ -2288,6 +2316,11 @@ export function ReviewSession() {
            padded inner wrapper so the tile focus rings are not clipped at the
            viewport edges (#1889). */
         <div className="flex flex-col flex-1 min-h-0 w-full overflow-hidden">
+          {alertNotices !== null && (
+            <div className="flex-none flex w-full flex-col items-center gap-2 px-3 pt-2">
+              {alertNotices}
+            </div>
+          )}
           {/* Highlights bar: flex-none at the top - not sticky per the #1837
               overflow model. Contains the back button, SRS daily streak (not
               the in-game consecutive streak - USER-DECISION: the bar is a
@@ -2360,7 +2393,7 @@ export function ReviewSession() {
               USER-DECISION: bar is flex-none at the top (not sticky), consistent
               with the #1837 overflow model - the game content scrolls within
               its flex-1 region without the bar floating over it. */}
-          <div className="flex flex-1 min-h-0 w-full justify-center px-4 pt-3">
+          <div className="flex flex-1 min-h-0 w-full justify-center overflow-y-auto px-4 pt-3">
             <HigherOrLowerGame
               seenPokemon={seenPokemon}
               firstTileRef={firstTileRef}
@@ -2376,6 +2409,11 @@ export function ReviewSession() {
       /* No game is mounted in this view, so the container is scrollable to
          accommodate the full EndOfSessionScreen on very small viewports. */
       <div className="flex flex-col flex-1 min-h-0 w-full items-center overflow-y-auto">
+        {alertNotices !== null && (
+          <div className="flex-none flex w-full max-w-xl flex-col items-center gap-2 px-4 pt-2 pb-4">
+            {alertNotices}
+          </div>
+        )}
         <div className="w-full">
           {/* When a scope filter is active, show ScopeControl so the user can
               see what filter is set and modify or clear it. This mirrors the
@@ -3136,10 +3174,7 @@ export function ReviewSession() {
   // alerts and discovery nudges never compress or shift the flashcard.
   const sharedFloatingNotices = (
     <>
-      {quotaExceeded && <StorageQuotaBanner onDismiss={dismiss} />}
-      {gradeError !== null && (
-        <GradeErrorBanner message={gradeError} onDismiss={() => setGradeError(null)} />
-      )}
+      {alertNotices}
       {higherOrLowerNudge}
       {scopeNudge}
       {masteryBlockersNudge}

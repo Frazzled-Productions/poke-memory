@@ -84,3 +84,35 @@ describe("UndoButton hit target", () => {
     expect(screen.getByRole("button")).toHaveClass("min-h-11", "min-w-11");
   });
 });
+
+describe("ReviewCardLayout - countdown floatingNotices (#2346)", () => {
+  it("renders floatingNotices in-flow above the countdown region rather than inside the floating overlay", () => {
+    const topStack = document.createElement("div");
+    topStack.id = "floating-top-stack";
+    document.body.appendChild(topStack);
+
+    try {
+      renderWithIntl(
+        <ReviewCardLayout
+          variant="countdown"
+          floatingNotices={<div role="alert">Storage full</div>}
+          cardRegion={<div>countdown</div>}
+          showOutOfScopeHint={false}
+          queueCounts={{ newCount: 0, learningCount: 1, reviewCount: 0 }}
+          hasUndoSnapshot={false}
+          onUndo={() => {}}
+        />,
+      );
+
+      const alert = screen.getByRole("alert");
+      const countdown = screen.getByText("countdown");
+      expect(alert).toHaveTextContent("Storage full");
+      expect(topStack.contains(alert)).toBe(false);
+      expect(
+        alert.compareDocumentPosition(countdown) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    } finally {
+      topStack.remove();
+    }
+  });
+});
