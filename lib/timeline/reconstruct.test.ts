@@ -469,7 +469,7 @@ describe("buildCollectionTimeline - future direction", () => {
 // ---------------------------------------------------------------------------
 
 describe("buildCollectionTimeline - forceAllMastered", () => {
-  it("past shows all species as mastered when flag is on", () => {
+  it("past shows all species as mastered when flag is on, including at past[0] / far left (#2341)", () => {
     const cards = new Map([
       ["1", makeState()],
       ["2", makeState()],
@@ -477,9 +477,46 @@ describe("buildCollectionTimeline - forceAllMastered", () => {
     const tl = buildCollectionTimeline(
       baseOpts({ currentNameCards: cards, forceAllMastered: true }),
     );
-    const last = tl.past[tl.past.length - 1];
-    expect(last.introduced).toBe(2);
-    expect(last.mastered).toBe(2);
+    expect(tl.past.length).toBeGreaterThan(0);
+    // Far left of the slider (past[0] and position = -1) must read full, never 0.
+    expect(tl.past[0].introduced).toBe(2);
+    expect(tl.past[0].mastered).toBe(2);
+    const farLeft = snapshotAtPosition(tl, -1);
+    expect(farLeft.introduced).toBe(2);
+    expect(farLeft.mastered).toBe(2);
+    for (const snap of tl.past) {
+      expect(snap.introduced).toBe(2);
+      expect(snap.mastered).toBe(2);
+    }
+  });
+
+  it("stays flat at full across midnight boundaries (00:00:00.000, 00:00:00.001, 23:59:59.999 UTC) (#2341)", () => {
+    const cards = new Map([
+      ["1", makeState()],
+      ["2", makeState()],
+      ["3", makeState()],
+    ]);
+    const timestamps = [
+      new Date("2026-03-01T00:00:00.000Z").getTime(),
+      new Date("2026-03-01T00:00:00.001Z").getTime(),
+      new Date("2026-03-01T12:00:00.000Z").getTime(),
+      new Date("2026-03-01T23:59:59.999Z").getTime(),
+    ];
+    for (const nowMs of timestamps) {
+      const tl = buildCollectionTimeline(
+        baseOpts({ currentNameCards: cards, forceAllMastered: true, nowMs }),
+      );
+      expect(tl.past.length).toBeGreaterThanOrEqual(91);
+      expect(tl.past.length).toBeLessThanOrEqual(92);
+      for (const snap of tl.past) {
+        expect(snap.introduced).toBe(3);
+        expect(snap.mastered).toBe(3);
+      }
+      for (const snap of tl.future) {
+        expect(snap.introduced).toBe(3);
+        expect(snap.mastered).toBe(3);
+      }
+    }
   });
 
   it("future uses synthetic high stability when flag is on", () => {

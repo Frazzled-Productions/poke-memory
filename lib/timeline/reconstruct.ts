@@ -265,6 +265,26 @@ function replayLog(
  * ~52 more per year of weekly entries, keeping the total array manageable.
  */
 const DAILY_RESOLUTION_DAYS = 90;
+const DAY_MS = 86_400_000;
+
+/**
+ * Snap an epoch-ms timestamp back to 00:00:00.000 UTC of that calendar day.
+ */
+function utcDayStartMs(ms: number): number {
+  return Math.floor(ms / DAY_MS) * DAY_MS;
+}
+
+/**
+ * Earliest UTC-midnight checkpoint of the daily-resolution past window
+ * (`DAILY_RESOLUTION_DAYS` days before `nowMs`, snapped to 00:00 UTC).
+ *
+ * Shared by `buildPastTimeline` and `forceAllMastered` synthesis so the
+ * synthetic mastery timestamp coincides with `past[0].atMs` at every time of
+ * day, including exact UTC midnight (#2341).
+ */
+export function dailyWindowStartMs(nowMs: number): number {
+  return utcDayStartMs(nowMs - DAILY_RESOLUTION_DAYS * DAY_MS);
+}
 
 /**
  * Build the past half of the timeline: a sorted list of snapshots from the
@@ -298,9 +318,7 @@ function buildPastTimeline(
 
   // Boundary between the weekly (old) and daily (recent) regions.
   // Snap to midnight UTC so checkpoints are always aligned to day boundaries.
-  const dailyBoundaryMs = nowMs - DAILY_RESOLUTION_DAYS * 86_400_000;
-  // Snap to the start of the boundary day (midnight UTC).
-  const dailyStartMs = dailyBoundaryMs - (dailyBoundaryMs % 86_400_000);
+  const dailyStartMs = dailyWindowStartMs(nowMs);
 
   const checkpoints: number[] = [];
 
@@ -309,18 +327,18 @@ function buildPastTimeline(
     // Snap minMs back to the previous Sunday midnight UTC.
     const minDate = new Date(minMs);
     const dayOfWeek = minDate.getUTCDay(); // 0 = Sunday
-    const weeklyStartMs = minMs - dayOfWeek * 86_400_000 - (minMs % 86_400_000);
+    const weeklyStartMs = utcDayStartMs(minMs) - dayOfWeek * DAY_MS;
 
-    for (let t = weeklyStartMs; t < dailyStartMs; t += 7 * 86_400_000) {
+    for (let t = weeklyStartMs; t < dailyStartMs; t += 7 * DAY_MS) {
       checkpoints.push(t);
     }
   }
 
   // --- Daily region: one checkpoint per midnight UTC for the recent window ---
   // Anchor on the start of the current day so daily entries align to UTC dates.
-  const todayMidnightMs = nowMs - (nowMs % 86_400_000);
-  const dailyRegionStart = Math.max(minMs - (minMs % 86_400_000), dailyStartMs);
-  for (let t = dailyRegionStart; t <= todayMidnightMs; t += 86_400_000) {
+  const todayMidnightMs = utcDayStartMs(nowMs);
+  const dailyRegionStart = Math.max(utcDayStartMs(minMs), dailyStartMs);
+  for (let t = dailyRegionStart; t <= todayMidnightMs; t += DAY_MS) {
     checkpoints.push(t);
   }
 
@@ -539,13 +557,12 @@ export function buildCollectionTimeline(
   let speciesEvents: Map<string, SpeciesEvent>;
 
   if (forceAllMastered) {
-    // Under the superuser flag, synthesise events so all species appear
-    // introduced and mastered at the earliest point of the past timeline.
-    // Place syntheticMs BEFORE the first checkpoint (nowMs - DAILY_RESOLUTION_DAYS)
-    // so every snapshot in the daily range counts all species, giving a flat
-    // 100% line across the full slider (F59 - nowMs-1 landed after midnight,
-    // causing the midnight checkpoint to see 0/0).
-    const syntheticMs = nowMs - DAILY_RESOLUTION_DAYS * 86_400_000 - 1;
+    // Under the superuser flag, synthesise events at the exact UTC-midnight
+    // start of the daily past window (`dailyWindowStartMs(nowMs)`). That lands
+    // directly on `past[0].atMs` (never after it, and never spilling 1 ms into
+    // the weekly region at exact UTC midnight), so every snapshot from the far
+    // left of the slider to now shows every species introduced and mastered (#2341).
+    const syntheticMs = dailyWindowStartMs(nowMs);
     speciesEvents = new Map();
     for (const key of currentNameCards.keys()) {
       speciesEvents.set(key, {
