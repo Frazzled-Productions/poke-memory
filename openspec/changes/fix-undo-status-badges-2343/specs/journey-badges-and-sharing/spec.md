@@ -43,3 +43,8 @@ Both caches SHALL be local only, per locale, and read as zeros when absent or ma
 
 - **WHEN** a player undoes a due review or the first graduated card in a language
 - **THEN** the due-count and has-history caches immediately revert to the pre-grade values and notify same-tab subscribers
+
+#### Scenario: Delayed undo persistence with an intervening grade
+
+- **WHEN** another grade occurs while an earlier undo's persistence (`saveSession` / `removeGradeEntry`) is still in flight
+- **THEN** the stale undo does not overwrite the newer grade's caches, daily summary, visible card, persisted session, or undo snapshot

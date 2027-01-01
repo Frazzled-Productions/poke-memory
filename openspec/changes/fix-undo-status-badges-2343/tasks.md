@@ -5,7 +5,7 @@
 ## 2. Implementation
 
 - [x] 2.1 Extract `deriveProfileSessionCaches` and `syncProfileSessionCaches` into `lib/profile/sessionCaches.ts`.
-- [x] 2.2 Wire `ReviewSession` mount, grade, and `handleUndo` to `syncProfileSessionCaches`, and route Cmd/Ctrl+Z through `handleUndoRef`.
+- [x] 2.2 Wire `ReviewSession` mount, grade, and `handleUndo` to `syncProfileSessionCaches`, route Cmd/Ctrl+Z through `handleUndoRef`, apply undo cache/UI reverts synchronously before persistence, and serialise undo persistence onto `persistenceChainRef`.
 - [x] 2.3 Add a 1,000-iteration seeded invariant test in `lib/profile/sessionCaches.test.ts`.
 
 ## 3. Verification

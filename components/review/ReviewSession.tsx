@@ -1585,7 +1585,11 @@ export function ReviewSession() {
     setHasUndoSnap(false);
     // Drop the held grade so it is never pushed to the cloud (#2052).
     discardHeld();
-    // Revert local state to the pre-grade snapshot.
+    // Revert local state, localStorage caches, and the revealed prompt
+    // synchronously BEFORE awaiting persistence so an intervening grade while
+    // saveSession / removeGradeEntry is in flight never has its newer caches,
+    // daily summary, visible card, or undo snapshot overwritten by this stale
+    // undo (#2343).
     setCards(snapshot.cards);
     // MULTI-LOCALE: restore the full array and save it; never the filtered view.
     fullSessionRef.current = snapshot.fullCards;
@@ -1595,17 +1599,15 @@ export function ReviewSession() {
     setNewCardsThisSession(snapshot.newCardsThisSession);
     setMasteredThisSession(snapshot.masteredThisSession);
     setLearningQueue(snapshot.learningQueue);
-    notifySaveResult(await saveSession({ cards: snapshot.fullCards, limits }));
-    if (snapshot.gradeLogOccurredAt !== null) {
-      await removeGradeEntry(snapshot.gradeLogOccurredAt);
-    }
-    // Roll back the persisted daily summary to match the reverted state (#685).
-    // Skipped while a superuser flag is on so QA grade sequences never reach
-    // localStorage - consistent with the cloud write-guard.
+    // Roll back the persisted daily summary and status-bar/due-badge caches to
+    // match the reverted state (#685, #2343). Skipped while a superuser flag is
+    // on so QA grade sequences never reach localStorage - consistent with the
+    // cloud write-guard.
     if (!superuserGuarded) {
+      const now = new Date();
       const seq = snapshot.sessionGradeSeq;
       saveDailySummary({
-        date: todayString(new Date(), timezone),
+        date: todayString(now, timezone),
         gradeSequence: seq,
         reviewed: seq.length,
         newCards: snapshot.newCardsThisSession,
@@ -1616,7 +1618,7 @@ export function ReviewSession() {
       syncProfileSessionCaches(
         snapshot.fullCards,
         activeLocale,
-        todayString(new Date()),
+        todayString(now),
       );
     }
     // Make the undone card the current revealed card so the user lands
@@ -1630,6 +1632,21 @@ export function ReviewSession() {
     // Bump the presentation counter so SpritePicker remounts with a fresh
     // shuffle if the user re-grades this reverse card (#496).
     setCardPresentationCount((n) => n + 1);
+
+    // Serialise undo persistence on persistenceChainRef so any intervening
+    // grade's saveSession + appendGradeEntry runs strictly after the reverted
+    // session and grade-log removal commit (#2343).
+    const undoPersist = persistenceChainRef.current.then(async () => {
+      const saveResult = await saveSession({ cards: snapshot.fullCards, limits });
+      if (isMountedRef.current) {
+        notifySaveResult(saveResult);
+      }
+      if (snapshot.gradeLogOccurredAt !== null) {
+        await removeGradeEntry(snapshot.gradeLogOccurredAt);
+      }
+    });
+    persistenceChainRef.current = undoPersist;
+    await undoPersist;
   }
 
   // Cmd/Ctrl+Z triggers undo while an undo snapshot is live. Listener is

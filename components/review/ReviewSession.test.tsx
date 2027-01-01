@@ -16,7 +16,7 @@ import type { UserSettings } from "@/lib/settings/persistence";
 import { saveSettings } from "@/lib/settings/persistence";
 import { loadSession, saveSession } from "@/lib/review/persistence";
 import { loadGradeLog, appendGradeEntry, removeGradeEntry } from "@/lib/gradelog/persistence";
-import { STORAGE_KEY as DAILY_SUMMARY_KEY } from "@/lib/review/dailySummaryPersistence";
+import { loadDailySummary, STORAGE_KEY as DAILY_SUMMARY_KEY } from "@/lib/review/dailySummaryPersistence";
 import { readMasteredCountCache } from "@/lib/profile/masteredCountCache";
 import { readDueCountCache, readHasHistoryCache } from "@/lib/profile/dueCountCache";
 import { DEFAULT_LIMITS } from "@/lib/review/session";
@@ -6874,5 +6874,105 @@ describe("Undo rewrites status-bar and due-badge caches (#2343)", () => {
     await waitFor(() => {
       expect(readHasHistoryCache().en).toBe(false);
     });
+  });
+
+  it("keeps newer caches, daily summary, card state and undo snapshot intact when a grade intervenes during delayed undo persistence", async () => {
+    const [card1, rev1] = masteryCrossingDeck();
+    const card2: NameReviewCard = {
+      ...FIXTURE_CARDS_4[1],
+      state: { ...card1.state },
+    };
+    const rev2: ReverseReviewCard = {
+      ...(rev1 as ReverseReviewCard),
+      id: 2_000_000 + card2.id,
+      pokemonId: card2.id,
+      speciesId: card2.id,
+    };
+    const card3: NameReviewCard = {
+      ...FIXTURE_CARDS_4[2],
+      state: {
+        ...FIXTURE_CARDS_4[2].state,
+        lastReview: null,
+        firstSeen: null,
+        learningStep: null,
+      },
+    };
+    mockSeedPokemon.mockReturnValue(FIXTURE_CARDS_4.slice(0, 3));
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: [card1, rev1, card2, rev2, card3],
+      limits: DEFAULT_LIMITS,
+    });
+    vi.mocked(saveSession).mockClear();
+    vi.mocked(appendGradeEntry).mockClear();
+    vi.mocked(removeGradeEntry).mockClear();
+
+    const user = userEvent.setup();
+    renderWithIntl(<ReviewSession />);
+
+    await screen.findByRole("button", { name: /reveal/i });
+    expect(readMasteredCountCache().en).toBe(0);
+    expect(readDueCountCache().en).toBe(2);
+
+    // Grade #1: crosses mastery on card 1 and arms the undo snapshot.
+    await user.click(screen.getByRole("button", { name: /reveal/i }));
+    await user.click(screen.getByRole("button", { name: /good/i }));
+    await waitFor(() => {
+      expect(readMasteredCountCache().en).toBe(1);
+      expect(readDueCountCache().en).toBe(1);
+    });
+    const undoBtn = await screen.findByRole("button", { name: /undo last grade/i });
+
+    // Hold Undo's saveSession open so an intervening grade lands mid-undo.
+    let resolveUndoSave!: (result: { ok: true }) => void;
+    const saveCallsBeforeUndo = vi.mocked(saveSession).mock.calls.length;
+    vi.mocked(saveSession).mockImplementationOnce(
+      () =>
+        new Promise<{ ok: true }>((resolve) => {
+          resolveUndoSave = resolve;
+        }),
+    );
+
+    await user.click(undoBtn);
+
+    await waitFor(() => {
+      expect(vi.mocked(saveSession).mock.calls.length).toBe(saveCallsBeforeUndo + 1);
+    });
+
+    // Intervening Grade #2 while Undo #1's saveSession is still pending.
+    const revealBtn = screen.queryByRole("button", { name: /reveal/i });
+    if (revealBtn) {
+      await user.click(revealBtn);
+    }
+    await user.click(screen.getByRole("button", { name: /good/i }));
+
+    expect(readMasteredCountCache().en).toBe(1);
+    expect(readDueCountCache().en).toBe(1);
+    // Undo's persistence is serialised on persistenceChainRef, so Grade #2's
+    // saveSession must wait until Undo's delayed saveSession resolves.
+    expect(vi.mocked(saveSession).mock.calls.length).toBe(saveCallsBeforeUndo + 1);
+
+    // Resolve the delayed Undo saveSession and let Grade #2's queued persistence finish.
+    await act(async () => {
+      resolveUndoSave({ ok: true });
+    });
+
+    await waitFor(() => {
+      expect(vi.mocked(saveSession).mock.calls.length).toBe(saveCallsBeforeUndo + 2);
+    });
+    await screen.findByRole("button", { name: /undo last grade/i });
+
+    // Grade #2's caches, daily summary, visible next card, and final persisted
+    // session must all survive Undo #1's delayed completion.
+    expect(readMasteredCountCache().en).toBe(1);
+    expect(readDueCountCache().en).toBe(1);
+    const today = todayInTimezone("UTC");
+    expect(loadDailySummary(today)?.reviewed).toBe(1);
+    expect(screen.getByRole("button", { name: /reveal/i })).toBeInTheDocument();
+
+    const lastSaved = vi.mocked(saveSession).mock.calls.at(-1)?.[0];
+    const masteredNameCount = lastSaved?.cards.filter(
+      (c) => c.cardType === "name" && c.state.stability >= 21,
+    ).length;
+    expect(masteredNameCount).toBe(1);
   });
 });

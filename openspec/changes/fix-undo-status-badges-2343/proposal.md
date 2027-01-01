@@ -5,9 +5,9 @@
 ## What Changes
 
 - Extract `deriveProfileSessionCaches` and `syncProfileSessionCaches` in `lib/profile/sessionCaches.ts` as the single source of truth for deriving and writing `KEY_MASTERED_COUNT_BY_LOCALE`, `KEY_DUE_COUNT_BY_LOCALE`, and `KEY_HAS_HISTORY_BY_LOCALE`.
-- Wire `ReviewSession` mount, grade, and `handleUndo` to `syncProfileSessionCaches` (when not superuser-guarded).
+- Wire `ReviewSession` mount, grade, and `handleUndo` to `syncProfileSessionCaches` (when not superuser-guarded), updating caches/daily-summary/card state synchronously on undo before serialising undo persistence onto `persistenceChainRef` so an intervening grade during delayed undo persistence is never overwritten.
 - Route the Cmd/Ctrl+Z keyboard undo listener through `handleUndoRef` so button and keyboard undo share one implementation and never drift.
-- Add red-before-green regression tests in `components/review/ReviewSession.test.tsx` (button undo, Cmd+Z undo, and first-graduation `hasHistory` undo) plus a 1,000-iteration seeded property test in `lib/profile/sessionCaches.test.ts`.
+- Add red-before-green regression tests in `components/review/ReviewSession.test.tsx` (button undo, Cmd+Z undo, first-graduation `hasHistory` undo, and delayed undo persistence with an intervening grade) plus a 1,000-iteration seeded property test in `lib/profile/sessionCaches.test.ts`.
 
 ## Capabilities
 
