@@ -2990,7 +2990,11 @@ export function ReviewSession() {
     // also await this chain first - so Undo always sees the entry and removes
     // it (previously a fast Undo could leave it in the log).
     persistenceChainRef.current = persistenceChainRef.current.then(async () => {
-      if (!isMountedRef.current) return;
+      // Do NOT abort persistence on unmount: if a grade was queued behind an
+      // in-flight undo and the user navigated away before undo resolved,
+      // saveSession, recordReview, and appendGradeEntry must still complete so
+      // the graded state survives reload (#2343). Only guard React state
+      // setters with isMountedRef.
       // saveSession resolves with { ok: true } or { ok: false } - it never
       // rejects. Only append to the grade log when the session blob persisted
       // successfully; writing the grade log on a failed session write would
@@ -3001,7 +3005,9 @@ export function ReviewSession() {
       // `newFullCards` was computed above (merged graded card into the full
       // session by (id, locale)) and stored in fullSessionRef.current.
       const saveResult = await saveSession({ cards: fullSessionRef.current, limits });
-      notifySaveResult(saveResult);
+      if (isMountedRef.current) {
+        notifySaveResult(saveResult);
+      }
       if (!saveResult.ok) {
         console.error(
           "[handleGrade] saveSession failed - skipping grade-log append to avoid split-write:",
@@ -3052,7 +3058,7 @@ export function ReviewSession() {
         // if this grade is still the latest generation (#1209, #2347).
         const result = armUndoSnapshot(undoSlotRef.current, gradeGeneration, snapshot);
         undoSlotRef.current = result.slot;
-        if (result.armed) {
+        if (result.armed && isMountedRef.current) {
           setHasUndoSnap(true);
         }
       }

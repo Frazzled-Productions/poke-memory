@@ -46,5 +46,5 @@ Both caches SHALL be local only, per locale, and read as zeros when absent or ma
 
 #### Scenario: Delayed undo persistence with an intervening grade
 
-- **WHEN** another grade occurs while an earlier undo's persistence (`saveSession` / `removeGradeEntry`) is still in flight
-- **THEN** the stale undo does not overwrite the newer grade's caches, daily summary, visible card, persisted session, or undo snapshot
+- **WHEN** another grade occurs while an earlier undo's persistence (`saveSession` / `removeGradeEntry`) is still in flight (including when the player leaves Practice before undo resolves)
+- **THEN** the stale undo does not overwrite the newer grade's caches, daily summary, visible card, persisted session, or undo snapshot, and the queued re-grade still saves and logs its grade so it survives reload

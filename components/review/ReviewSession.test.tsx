@@ -6975,4 +6975,103 @@ describe("Undo rewrites status-bar and due-badge caches (#2343)", () => {
     ).length;
     expect(masteredNameCount).toBe(1);
   });
+
+  it("still persists and logs a regrade queued behind delayed undo when leaving Practice before undo resolves, surviving reload (#2343)", async () => {
+    const [card1, rev1] = masteryCrossingDeck();
+    const card2: NameReviewCard = {
+      ...FIXTURE_CARDS_4[1],
+      state: { ...card1.state },
+    };
+    const rev2: ReverseReviewCard = {
+      ...(rev1 as ReverseReviewCard),
+      id: 2_000_000 + card2.id,
+      pokemonId: card2.id,
+      speciesId: card2.id,
+    };
+    const card3: NameReviewCard = {
+      ...FIXTURE_CARDS_4[2],
+      state: {
+        ...FIXTURE_CARDS_4[2].state,
+        lastReview: null,
+        firstSeen: null,
+        learningStep: null,
+      },
+    };
+    mockSeedPokemon.mockReturnValue(FIXTURE_CARDS_4.slice(0, 3));
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: [card1, rev1, card2, rev2, card3],
+      limits: DEFAULT_LIMITS,
+    });
+    vi.mocked(saveSession).mockClear();
+    vi.mocked(appendGradeEntry).mockClear();
+    vi.mocked(removeGradeEntry).mockClear();
+    vi.mocked(appendGradeEntry)
+      .mockResolvedValueOnce({ occurredAt: 501 } as never)
+      .mockResolvedValueOnce({ occurredAt: 502 } as never);
+
+    const user = userEvent.setup();
+    const { unmount } = renderWithIntl(<ReviewSession />);
+
+    await screen.findByRole("button", { name: /reveal/i });
+
+    // Grade #1: crosses mastery on card 1 and arms Undo.
+    await user.click(screen.getByRole("button", { name: /reveal/i }));
+    await user.click(screen.getByRole("button", { name: /good/i }));
+    const undoBtn = await screen.findByRole("button", { name: /undo last grade/i });
+    expect(vi.mocked(appendGradeEntry)).toHaveBeenCalledTimes(1);
+
+    // Hold Undo's saveSession open so a re-grade queues behind Undo.
+    let resolveUndoSave!: (result: { ok: true }) => void;
+    const saveCallsBeforeUndo = vi.mocked(saveSession).mock.calls.length;
+    vi.mocked(saveSession).mockImplementationOnce(
+      () =>
+        new Promise<{ ok: true }>((resolve) => {
+          resolveUndoSave = resolve;
+        }),
+    );
+
+    await user.click(undoBtn);
+    await waitFor(() => {
+      expect(vi.mocked(saveSession).mock.calls.length).toBe(saveCallsBeforeUndo + 1);
+    });
+
+    // Queue a re-grade behind the in-flight Undo.
+    const revealBtn = screen.queryByRole("button", { name: /reveal/i });
+    if (revealBtn) {
+      await user.click(revealBtn);
+    }
+    await user.click(screen.getByRole("button", { name: /good/i }));
+    expect(vi.mocked(saveSession).mock.calls.length).toBe(saveCallsBeforeUndo + 1);
+
+    // Leave Practice (unmount) BEFORE Undo's delayed persistence resolves.
+    unmount();
+
+    // Now Undo's saveSession resolves; the queued re-grade MUST still save the
+    // session and append its grade-log entry rather than being skipped on unmount.
+    await act(async () => {
+      resolveUndoSave({ ok: true });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(vi.mocked(saveSession).mock.calls.length).toBe(saveCallsBeforeUndo + 2);
+      expect(vi.mocked(removeGradeEntry)).toHaveBeenCalledWith(501);
+      expect(vi.mocked(appendGradeEntry)).toHaveBeenCalledTimes(2);
+    });
+
+    const persistedSession = vi.mocked(saveSession).mock.calls.at(-1)?.[0];
+    expect(persistedSession).toBeDefined();
+    const persistedMasteredCount = persistedSession!.cards.filter(
+      (c) => c.cardType === "name" && c.state.stability >= 21,
+    ).length;
+    expect(persistedMasteredCount).toBe(1);
+
+    // Simulate reload: clear local caches and remount from the persisted session.
+    localStorage.clear();
+    vi.mocked(loadSession).mockResolvedValueOnce(persistedSession!);
+    renderWithIntl(<ReviewSession />);
+    await screen.findByRole("button", { name: /reveal/i });
+    expect(readMasteredCountCache().en).toBe(1);
+    expect(readDueCountCache().en).toBe(1);
+  });
 });
