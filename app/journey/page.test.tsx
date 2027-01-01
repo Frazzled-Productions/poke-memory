@@ -876,11 +876,13 @@ describe("JourneyPage - live language switching (#2339)", () => {
         expect(h.gradeLogModule.loadGradeLog).toHaveBeenCalledTimes(2);
       });
 
-      // While loadGradeLog is pending, locale/cards must not commit ahead of
-      // the timeline (no mixed ja snapshot alongside stale en timeline).
+      // While loadGradeLog is pending, stale en sections MUST be hidden behind
+      // the loading skeleton and locale/cards must not commit ahead of the log.
       expect(h.latestSnapshotLocale()).toBe("en");
       expect(h.latestRecordsLocale()).toBe("en");
-      expect(screen.getByTestId("collection-timeline")).toHaveAttribute("data-locale", "en");
+      expect(screen.queryByTestId("collection-timeline")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("close-to-mastery")).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Loading journey")).toBeInTheDocument();
 
       await act(async () => {
         resolveLog([]);

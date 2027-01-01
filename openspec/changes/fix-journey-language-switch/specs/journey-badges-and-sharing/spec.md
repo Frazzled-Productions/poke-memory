@@ -3,10 +3,10 @@
 ### Requirement: Journey page load order (baseline)
 
 The Journey page SHALL wait for the seed, then read settings, session (saving healed cards), streak
-and grade log before committing local state, showing a skeleton until snapshot and streak exist. It
-SHALL re-run on session, flag, data client, user, seed, or Journey-relevant settings changes
-(cancelling stale loads, ignoring self-emitted badge saves, and hiding stale deferred sections while
-a cloud pull runs). Metadata SHALL title the route "Journey - Poké Memory".
+and grade log before committing local state, showing a skeleton until ready. It SHALL re-run on
+session, flag, client, user, seed, or Journey settings changes, cancelling stale loads, ignoring
+self-emitted badge saves, and hiding stale progress from locale change through local reads and
+delayed cloud pulls. Metadata SHALL title the route "Journey - Poké Memory".
 
 #### Scenario: Seed not ready
 
@@ -25,5 +25,5 @@ a cloud pull runs). Metadata SHALL title the route "Journey - Poké Memory".
 
 #### Scenario: Delayed grade-log read or cloud pull after language switch
 
-- **WHEN** the player switches language after initial load while `loadGradeLog` or `pullSession` is still in flight
-- **THEN** locale and cards do not commit ahead of `loadGradeLog`, and while `pullSession` is pending the stale timeline, evolution wall, and close-to-mastery list are hidden behind their per-section skeletons until the pull settles
+- **WHEN** the player switches language after initial load while `loadSession`, `loadGradeLog`, or `pullSession` is still in flight
+- **THEN** stale progress sections are hidden behind the loading skeleton from the instant the locale changes through `loadSession` and `loadGradeLog` so newly switched Pokémon names never render on stale progress, and while `pullSession` is pending the deferred timeline, evolution wall, and close-to-mastery list remain hidden behind their per-section skeletons until the pull settles

@@ -30,6 +30,7 @@ import { computeRecords, type Records } from "@/lib/stats/records";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { useLocalStorageKey } from "@/lib/hooks/useLocalStorageKey";
 import { useSuperuser } from "@/lib/superuser/SuperuserContext";
+import { usePokemonLocaleContext } from "@/lib/i18n/PokemonLocaleContext";
 import { pullSession, applyCloudAuthoritative } from "@/lib/sync/cloud";
 import { loadSyncStatus } from "@/lib/sync/persistence";
 import { seedOptsFromSettings } from "@/lib/review/seedOpts";
@@ -408,10 +409,15 @@ export default function JourneyPage() {
   const t = useTranslations("journey");
   const { user, db } = useAuth();
   const { flags, anyFlagOn } = useSuperuser();
+  const { locale: contextLocale } = usePokemonLocaleContext();
   const partner = usePartner();
   const { seed } = useSeed();
   const storageVersion = useLocalStorageKey(SESSION_STORAGE_KEY);
   const [settingsVersion, setSettingsVersion] = useState(0);
+  const [committedVersion, setCommittedVersion] = useState<{
+    settingsVersion: number;
+    contextLocale: AppLocale;
+  }>({ settingsVersion: 0, contextLocale });
   const reloadStateRef = useRef<JourneyReloadState>(createJourneyReloadState());
   const [cards, setCards] = useState<Awaited<ReturnType<typeof buildSession>> | null>(null);
   const [pokemonNameLocale, setPokemonNameLocale] = useState<AppLocale>("en");
@@ -535,6 +541,7 @@ export default function JourneyPage() {
       // setters below into a single atomic render (#2339).
       setCards(sessionCards);
       setPokemonNameLocale(activeLocale);
+      setCommittedVersion({ settingsVersion, contextLocale });
       // Defensive: older mocks and pre-#1668 settings blobs may omit `onboarding`.
       setPracticeSessionsCount(settings.onboarding?.practiceSessionsCount ?? 0);
       setEligibilitySettings({
@@ -629,7 +636,16 @@ export default function JourneyPage() {
       cancelled = true;
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageVersion, settingsVersion, anyFlagOn, db, user, seed]);
+  }, [storageVersion, settingsVersion, contextLocale, anyFlagOn, db, user, seed]);
+
+  // Hide stale progress sections from the instant a locale or settings change
+  // arrives until local reads (loadSession + loadGradeLog) commit for the new
+  // locale, so context-driven Pokémon names (e.g. CloseToMastery) can never
+  // render on top of the previous locale's progress (#2339).
+  const isReloading =
+    cards !== null &&
+    (settingsVersion !== committedVersion.settingsVersion ||
+      contextLocale !== committedVersion.contextLocale);
 
   // Scope DashboardSnapshotProvider to only the mastery axis on Journey,
   // avoiding computing and discarding 6 unused FSRS/forecast/difficulty axes.
@@ -640,7 +656,7 @@ export default function JourneyPage() {
   }), [flags.pretendAllMastered, pokemonNameLocale]);
 
   const snapshotInput = useMemo(() => {
-    if (cards === null) return null;
+    if (cards === null || isReloading) return null;
     return {
       cards,
       settings: eligibilitySettings,
@@ -648,7 +664,7 @@ export default function JourneyPage() {
       today: todayString(new Date()),
       options: snapshotOptions,
     };
-  }, [cards, eligibilitySettings, snapshotOptions]);
+  }, [cards, isReloading, eligibilitySettings, snapshotOptions]);
 
   useProvideDashboardSnapshotInput(snapshotInput);
 
@@ -699,7 +715,7 @@ export default function JourneyPage() {
         {t("title")}
       </h1>
 
-      {masterySnapshot === null || currentStreak === null ? (
+      {masterySnapshot === null || currentStreak === null || isReloading ? (
         <LoadingSkeleton ariaLabel={t("loadingAriaLabel")} />
       ) : (
         <div className="flex flex-col gap-12">
