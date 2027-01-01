@@ -2,19 +2,23 @@
 
 ### Requirement: One-time upgrade sweep clears an orphaned IndexedDB pending-grade queue
 
-On upgrade, `sweepOrphanedPendingQueueOnce` SHALL run at most once per device (gated atomically by
-`pending_queue_sweep_v1` in IndexedDB). When `localStorage` holds no live `KEY_PENDING_GRADE_QUEUE`, it
-SHALL delete the orphaned IndexedDB copy in the same readwrite transaction; when a live `localStorage` queue
-exists, it SHALL preserve the IndexedDB mirror and stamp the flag. Concurrent calls SHALL emit zero unhandled
-rejections, and errors SHALL leave IndexedDB enabled.
+`sweepOrphanedPendingQueueOnce` SHALL run at most once per device, gated atomically by
+`pending_queue_sweep_v1`. Inside its readwrite transaction right before deletion, it SHALL revalidate
+ownership (aborting without stamping on switch or owner change) and re-read `KEY_PENDING_GRADE_QUEUE` in
+`localStorage`, deleting the IndexedDB copy when absent, `[]`, or malformed and preserving a valid live
+queue. Concurrent calls SHALL emit zero unhandled rejections and errors SHALL keep IndexedDB enabled.
 
 #### Scenario: Orphaned queue from pre-#2366 reset or account deletion
-- **WHEN** `sweepOrphanedPendingQueueOnce` runs with a leftover IndexedDB pending-grade queue and no `localStorage` queue
+- **WHEN** `sweepOrphanedPendingQueueOnce` runs with a leftover IndexedDB pending-grade queue and no `localStorage` queue (or `[]` / malformed JSON)
 - **THEN** the IndexedDB queue is deleted, `pending_queue_sweep_v1` is set, and subsequent loads are no-ops
 
-#### Scenario: Live offline queue present on upgrade
-- **WHEN** `sweepOrphanedPendingQueueOnce` runs while `localStorage` holds a live pending-grade queue
+#### Scenario: Live offline queue present or mirrored mid-sweep
+- **WHEN** `localStorage` holds a valid non-empty pending-grade queue (including one mirrored while the sweep was awaiting IndexedDB)
 - **THEN** the IndexedDB mirror is preserved and `pending_queue_sweep_v1` is set
+
+#### Scenario: Ownership changes or account switch starts mid-sweep
+- **WHEN** `storedOwner` changes or an account switch marker appears while the sweep is awaiting IndexedDB
+- **THEN** the transaction aborts without deleting the queue or stamping `pending_queue_sweep_v1`
 
 #### Scenario: Concurrent upgrade tabs
 - **WHEN** multiple callers invoke `sweepOrphanedPendingQueueOnce` simultaneously

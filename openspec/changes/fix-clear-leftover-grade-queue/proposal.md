@@ -4,7 +4,7 @@ Devices that ran Reset all progress or Delete account on a pre-#2366 release kep
 
 ## What Changes
 
-- Add an idempotent one-time upgrade sweep `sweepOrphanedPendingQueueOnce()` (with pure decision predicate `shouldDeleteOrphanedQueue` and atomic `PENDING_QUEUE_SWEEP_FLAG_KEY` flag) in `lib/idb/db.ts`, invoked on mount from `components/IdbMigration.tsx`. It clears `KEY_PENDING_GRADE_QUEUE` in IndexedDB only when `localStorage` holds no live queue and handles concurrent multi-tab aborts with zero unhandled rejections.
+- Add an idempotent one-time upgrade sweep `sweepOrphanedPendingQueueOnce()` (with pure decision predicate `shouldDeleteOrphanedQueue` and atomic `PENDING_QUEUE_SWEEP_FLAG_KEY` flag) in `lib/idb/db.ts`, invoked on mount from `components/IdbMigration.tsx`. Inside the readwrite transaction immediately before deletion, it revalidates device ownership (aborting without stamping on switch or owner change) and re-reads `localStorage`, treating absent, empty (`[]`), or malformed mirrors as orphaned while preserving valid non-empty live queues and handling concurrent multi-tab aborts with zero unhandled rejections.
 - Harden `guardAccountSwitch` (`lib/sync/guardAccountSwitch.ts`) so that when `ownerUserId === null`, it clears any orphaned IndexedDB pending-grade queue via `clearIdbPendingQueue()` before recording the new owner (failing closed if the clear fails), while leaving guest session, grade log, streak, and settings data untouched.
 - Add red-before-green regression tests in `lib/sync/guardAccountSwitch.test.ts` and `components/auth/accountSwitch.test.tsx`, a mount test in `components/IdbMigration.test.tsx`, and a 100-seed concurrency/idempotency invariant suite in `lib/idb/pendingQueueSweep.invariant.test.ts`.
 

@@ -12,7 +12,15 @@ import {
   sweepOrphanedPendingQueueOnce,
   __resetForTests,
 } from "@/lib/idb/db";
-import { KEY_PENDING_GRADE_QUEUE } from "@/lib/storage/keys";
+import {
+  KEY_ACCOUNT_SWITCH,
+  KEY_PENDING_GRADE_QUEUE,
+  KEY_SYNC_STATUS,
+} from "@/lib/storage/keys";
+
+const LIVE_QUEUE_JSON = JSON.stringify([
+  { id: 1, cardType: "name", subjectKey: "1", state: { reps: 1 } },
+]);
 
 /** Deterministic Mulberry32 PRNG for reproducible property tests. */
 function mulberry32(seed: number): () => number {
@@ -66,15 +74,105 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shouldDeleteOrphanedQueue returns true only when localStorage has no queue", () => {
+  it("shouldDeleteOrphanedQueue treats absent, empty, and malformed mirrors as orphaned and valid queues as live", () => {
     expect(shouldDeleteOrphanedQueue(null)).toBe(true);
-    expect(shouldDeleteOrphanedQueue("[]")).toBe(false);
-    expect(shouldDeleteOrphanedQueue('[{"id":1}]')).toBe(false);
+    expect(shouldDeleteOrphanedQueue("")).toBe(true);
+    expect(shouldDeleteOrphanedQueue("{not-json")).toBe(true);
+    expect(shouldDeleteOrphanedQueue("{}")).toBe(true);
+    expect(shouldDeleteOrphanedQueue("[]")).toBe(true);
+    expect(shouldDeleteOrphanedQueue("[null, {}]")).toBe(true);
+    expect(shouldDeleteOrphanedQueue(LIVE_QUEUE_JSON)).toBe(false);
+  });
+
+  it("clears orphaned IDB queues when localStorage holds an empty array [] or malformed JSON", async () => {
+    for (const mirror of ["[]", "{malformed", "{}", "[null]"]) {
+      await __resetForTests();
+      stubStorage.clear();
+      await clearAllKv();
+
+      await idbSet(KEY_PENDING_GRADE_QUEUE, '[{"user_id":"ann"}]');
+      stubStorage.setItem(KEY_PENDING_GRADE_QUEUE, mirror);
+
+      expect(await sweepOrphanedPendingQueueOnce(), `mirror=${mirror}`).toBe(true);
+      expect(await idbGet(KEY_PENDING_GRADE_QUEUE), `mirror=${mirror} cleared`).toBeNull();
+    }
+  });
+
+  it("does not delete a live queue mirrored while the sweep is awaiting IndexedDB", async () => {
+    await idbSet(KEY_PENDING_GRADE_QUEUE, '[{"user_id":"ann"}]');
+    // Pause inside the readwrite tx's store.get(PENDING_QUEUE_SWEEP_FLAG_KEY)
+    // read (second IDBObjectStore.get call, after idbReadKey), mirror a new
+    // live queue into localStorage + IDB, then let the sweep continue.
+    const origGet = IDBObjectStore.prototype.get;
+    let getCount = 0;
+    const getSpy = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+      this: IDBObjectStore,
+      key: IDBValidKey | IDBKeyRange,
+    ) {
+      getCount += 1;
+      if (getCount === 1) {
+        // Interleave live queue write while the first DB read is in flight.
+        stubStorage.setItem(KEY_PENDING_GRADE_QUEUE, LIVE_QUEUE_JSON);
+      }
+      return origGet.call(this, key);
+    });
+
+    try {
+      expect(await sweepOrphanedPendingQueueOnce()).toBe(false);
+    } finally {
+      getSpy.mockRestore();
+    }
+
+    expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBe('[{"user_id":"ann"}]');
+  });
+
+  it("aborts without deleting or stamping the flag when ownership changes or an account switch starts mid-sweep", async () => {
+    stubStorage.setItem(
+      KEY_SYNC_STATUS,
+      JSON.stringify({ lastSyncedAt: null, ownerUserId: "user-a" }),
+    );
+    await idbSet(KEY_PENDING_GRADE_QUEUE, '[{"user_id":"user-b"}]');
+
+    const origGet = IDBObjectStore.prototype.get;
+    let flipped = false;
+    const getSpy = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+      this: IDBObjectStore,
+      key: IDBValidKey | IDBKeyRange,
+    ) {
+      if (!flipped) {
+        flipped = true;
+        // Another tab switches the device to user-b while the sweep is awaiting DB.
+        stubStorage.setItem(
+          KEY_SYNC_STATUS,
+          JSON.stringify({ lastSyncedAt: null, ownerUserId: "user-b" }),
+        );
+      }
+      return origGet.call(this, key);
+    });
+
+    try {
+      expect(await sweepOrphanedPendingQueueOnce()).toBe(false);
+    } finally {
+      getSpy.mockRestore();
+    }
+
+    // Queue preserved and flag NOT stamped, so a healthy sweep under user-b can still run.
+    expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBe('[{"user_id":"user-b"}]');
+
+    // Also verify an active switch marker blocks the sweep before opening DB.
+    stubStorage.setItem(KEY_ACCOUNT_SWITCH, JSON.stringify({ to: "user-c", archived: false }));
+    expect(await sweepOrphanedPendingQueueOnce()).toBe(false);
+    expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBe('[{"user_id":"user-b"}]');
+
+    // Once the switch finishes cleanly, the flag was never stamped so the sweep can still run.
+    stubStorage.removeItem(KEY_ACCOUNT_SWITCH);
+    expect(await sweepOrphanedPendingQueueOnce()).toBe(true);
+    expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBeNull();
   });
 
   it("skips safely without stamping flag when localStorage throws, and handles IDB errors without disabling IDB", async () => {
     await idbSet(KEY_PENDING_GRADE_QUEUE, '[{"user_id":"ann"}]');
-    const getSpy = vi.spyOn(stubStorage, "getItem").mockImplementationOnce(() => {
+    const getSpy = vi.spyOn(stubStorage, "getItem").mockImplementation(() => {
       throw new DOMException("blocked", "SecurityError");
     });
 
@@ -110,7 +208,12 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
         const hadLsQueue = rand() < 0.45;
         const initialIdbValue = `[{"user_id":"ann","seed":${seed}}]`;
         if (hadIdbQueue) await idbSet(KEY_PENDING_GRADE_QUEUE, initialIdbValue);
-        if (hadLsQueue) stubStorage.setItem(KEY_PENDING_GRADE_QUEUE, `[{"id":${seed}}]`);
+        if (hadLsQueue) {
+          stubStorage.setItem(
+            KEY_PENDING_GRADE_QUEUE,
+            JSON.stringify([{ id: seed, cardType: "name", subjectKey: String(seed), state: {} }]),
+          );
+        }
 
         // Concurrently fire 1..4 upgrade sweep calls (simulates multi-tab race).
         const concurrency = 1 + Math.floor(rand() * 4);

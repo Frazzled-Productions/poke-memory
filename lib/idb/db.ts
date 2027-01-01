@@ -1,6 +1,6 @@
 import { openDB, type IDBPDatabase } from "idb";
 import { KEY_REVIEW_SESSION, KEY_GRADE_LOG, KEY_PENDING_GRADE_QUEUE } from "@/lib/storage/keys";
-import { pageIsStale } from "@/lib/sync/deviceOwner";
+import { pageIsStale, storedOwner, switchUnderWay } from "@/lib/sync/deviceOwner";
 
 // Module-level availability flag. Set to false on the first open() failure
 // so subsequent calls fall back to localStorage gracefully.
@@ -530,14 +530,33 @@ export async function migrateFromLocalStorage(): Promise<void> {
 
 export const PENDING_QUEUE_SWEEP_FLAG_KEY = "pending_queue_sweep_v1";
 
+function isLivePendingQueueEntry(item: unknown): boolean {
+  if (typeof item !== "object" || item === null) return false;
+  const rec = item as Record<string, unknown>;
+  return (
+    "id" in rec &&
+    typeof rec.cardType === "string" &&
+    typeof rec.subjectKey === "string" &&
+    typeof rec.state === "object" &&
+    rec.state !== null
+  );
+}
+
 /**
  * Pure decision rule for the one-time upgrade sweep (#2373): an IndexedDB
- * pending-grade queue with no matching localStorage entry was orphaned by a
- * pre-#2366 reset or account deletion and should be removed; when a localStorage
- * queue exists, keep the IndexedDB mirror intact.
+ * pending-grade queue should be deleted unless `localStorage` holds a valid,
+ * non-empty pending-grade queue. Absent, empty (`[]`), non-array, or malformed
+ * `localStorage` values do not represent a live queue and must not protect an
+ * orphaned IndexedDB copy from cleanup.
  */
 export function shouldDeleteOrphanedQueue(lsPendingQueueRaw: string | null): boolean {
-  return lsPendingQueueRaw === null;
+  if (lsPendingQueueRaw === null) return true;
+  try {
+    const parsed: unknown = JSON.parse(lsPendingQueueRaw);
+    return !Array.isArray(parsed) || !parsed.some(isLivePendingQueueEntry);
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -546,21 +565,23 @@ export function shouldDeleteOrphanedQueue(lsPendingQueueRaw: string | null): boo
  * Pre-#2366 resets and account deletions cleared localStorage but left the
  * IndexedDB copy of `KEY_PENDING_GRADE_QUEUE` behind. Runs at most once per
  * device (guarded atomically inside a single readwrite transaction by
- * `PENDING_QUEUE_SWEEP_FLAG_KEY`) and deletes the IndexedDB queue only when
- * localStorage holds no live pending queue. Never flips `idbAvailable` on
- * error so a transient sweep failure cannot hide the user's review session.
+ * `PENDING_QUEUE_SWEEP_FLAG_KEY`), revalidating device ownership and the
+ * `localStorage` queue state inside the transaction immediately before
+ * deletion so a newly mirrored live queue or concurrent account switch is
+ * never clobbered. Never flips `idbAvailable` on error so a transient sweep
+ * failure cannot hide the user's review session.
  */
 export async function sweepOrphanedPendingQueueOnce(): Promise<boolean> {
-  if (typeof window === "undefined" || !idbAvailable) return false;
-
-  let lsPendingQueueRaw: string | null;
-  try {
-    lsPendingQueueRaw = window.localStorage.getItem(KEY_PENDING_GRADE_QUEUE);
-  } catch {
-    // localStorage inaccessible (e.g. Safari ITP): skip safely without
-    // stamping the flag so a future healthy load can still sweep.
+  if (
+    typeof window === "undefined" ||
+    !idbAvailable ||
+    pageIsStale() ||
+    switchUnderWay() !== null
+  ) {
     return false;
   }
+
+  const ownerBefore = storedOwner();
 
   try {
     const db = await openAppDb();
@@ -578,11 +599,29 @@ export async function sweepOrphanedPendingQueueOnce(): Promise<boolean> {
       return false;
     }
 
-    const shouldDelete = shouldDeleteOrphanedQueue(lsPendingQueueRaw);
-    await store.put(true, PENDING_QUEUE_SWEEP_FLAG_KEY);
-    if (shouldDelete) {
-      await store.delete(KEY_PENDING_GRADE_QUEUE);
+    // Revalidate ownership and live localStorage queue AFTER all awaits,
+    // immediately before issuing writes on the open readwrite transaction, so
+    // a newly mirrored live queue or concurrent account switch is never wiped.
+    if (pageIsStale() || switchUnderWay() !== null || storedOwner() !== ownerBefore) {
+      tx.abort();
+      return false;
     }
+
+    let lsPendingQueueRaw: string | null;
+    try {
+      lsPendingQueueRaw = window.localStorage.getItem(KEY_PENDING_GRADE_QUEUE);
+    } catch {
+      // localStorage inaccessible (e.g. Safari ITP): abort without stamping
+      // the flag so a future healthy load can still sweep.
+      tx.abort();
+      return false;
+    }
+
+    const shouldDelete = shouldDeleteOrphanedQueue(lsPendingQueueRaw);
+    const putFlag = store.put(true, PENDING_QUEUE_SWEEP_FLAG_KEY);
+    const delQueue = shouldDelete ? store.delete(KEY_PENDING_GRADE_QUEUE) : null;
+    await putFlag;
+    if (delQueue !== null) await delQueue;
     await done;
     return shouldDelete;
   } catch (err) {
