@@ -33,6 +33,16 @@ external URL changes SHALL apply. Unmounting SHALL cancel pending debounces.
 - **WHEN** a browser back/forward navigation or external link updates `searchParams` to a URL that is not an in-flight self-navigation echo
 - **THEN** the new external filters and sort apply while preserving the typed local query
 
+#### Scenario: Repeated emitted URLs settle on coalesced final delivery
+
+- **WHEN** the player emits `gen=1`, `gen=2`, `gen=1` and the router coalesces and delivers only the final `gen=1`, followed by a genuine external navigation to `gen=2` and typing `bul`
+- **THEN** the final `gen=1` clears the entire pending self-navigation queue, the genuine `gen=2` navigation applies, and the debounced URL writes `/pokedex?q=bul&gen=2`
+
+#### Scenario: Ordered echoes with a repeated earlier URL before a newer target
+
+- **WHEN** the player emits `gen=1`, `gen=2`, `gen=1`, `gen=3` and the router delivers all four echoes in order
+- **THEN** each echo consumes only its earliest matching pending entry and none overwrites `gen=3`
+
 #### Scenario: Page left inside the debounce
 
 - **WHEN** the component unmounts within 150 ms of typing `bul`

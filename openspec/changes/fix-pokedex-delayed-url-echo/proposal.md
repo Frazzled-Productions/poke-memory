@@ -4,9 +4,9 @@ In PR #2529 (#2345), `reducePokedexUrlState` accepted every `syncExternal` actio
 
 ## What Changes
 
-- Track `syncedUrl` and an ordered FIFO queue `pendingSelfUrls` in `lib/pokedex/urlState.ts` so `syncExternal` distinguishes stale/current self-navigation echoes from genuine external URL changes (browser back/forward or external links).
+- Track `syncedUrl` and an ordered FIFO queue `pendingSelfUrls` in `lib/pokedex/urlState.ts` so `syncExternal` distinguishes stale/current self-navigation echoes from genuine external URL changes (browser back/forward or external links), draining the full queue when the latest emitted URL arrives (handling repeated URLs such as `gen 1 -> 2 -> 1`) while preserving earliest-match FIFO consumption for ordered intermediate echoes (`gen 1 -> 2 -> 1 -> 3`).
 - Pass `urlSort` (parsed strictly from `searchParams`, without the `localStorage` sticky-sort fallback) from `components/pokedex/PokedexFiltered.tsx` so stale self-echoes still match even when `localStorage` sort changed in the meantime.
-- Add RED-before-GREEN delayed-router-rerender regression tests in `components/pokedex/PokedexFiltered.test.tsx` and update the 300-seed invariant suite in `lib/pokedex/urlState.invariant.test.ts` to model delayed/coalesced self-echoes separately from genuine external URL changes.
+- Add RED-before-GREEN delayed-router-rerender and repeated-URL collision regression tests in `components/pokedex/PokedexFiltered.test.tsx` and extend `lib/pokedex/urlState.invariant.test.ts` to assert exact queue consumption and high-density repeated-URL collisions.
 
 ## Capabilities
 

@@ -83,6 +83,7 @@ vi.mock("@/components/pokedex/PokedexFilterBar", () => ({
       />
       <button onClick={() => onTypeToggle("fire")}>Toggle Fire</button>
       <button onClick={() => onGenChange(1)}>Gen 1</button>
+      <button onClick={() => onGenChange(2)}>Gen 2</button>
       <button onClick={() => onGenChange(null)}>All Gens</button>
       <button onClick={onAlternateFormsToggle}>Has Forms</button>
       <button onClick={() => onMasteryChange("mastered")}>Mastered</button>
@@ -788,6 +789,38 @@ describe("PokedexFiltered - search debounce safety (#2345)", () => {
     expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&type=fire&sort=alphabetical", {
       scroll: false,
     });
+  });
+
+  it("reconciles repeated gen 1 -> 2 -> 1 emits when router delivers only final gen=1 so genuine gen=2 navigation applies", () => {
+    const { rerender } = renderWithIntl(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    act(() => {
+      screen.getByRole("button", { name: /Filters/i }).click();
+    });
+    const input = screen.getByLabelText("filter-query") as HTMLInputElement;
+
+    // Rapidly emit gen 1, gen 2, gen 1 before router rerenders.
+    act(() => {
+      screen.getByRole("button", { name: "Gen 1" }).click();
+      screen.getByRole("button", { name: "Gen 2" }).click();
+      screen.getByRole("button", { name: "Gen 1" }).click();
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?gen=1", { scroll: false });
+
+    // Router coalesces and delivers only the final gen=1 URL.
+    setSearchParams({ gen: "1" });
+    rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    // Genuine external navigation to gen=2 MUST apply (not be swallowed by stale queue).
+    setSearchParams({ gen: "2" });
+    rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    // Typing "bul" and letting debounce fire MUST emit /pokedex?q=bul&gen=2.
+    act(() => {
+      fireEvent.change(input, { target: { value: "bul" } });
+      vi.advanceTimersByTime(150);
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=2", { scroll: false });
   });
 });
 

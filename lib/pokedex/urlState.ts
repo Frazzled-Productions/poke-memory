@@ -119,7 +119,16 @@ export function reducePokedexUrlState(
 
   if (action.type === "syncExternal") {
     const incomingUrl = buildPokedexUrl(action.filters, action.urlSort ?? action.sort);
-    const matchIdx = state.pendingSelfUrls.indexOf(incomingUrl);
+    const lastIdx = state.pendingSelfUrls.length - 1;
+    // If the incoming URL matches the latest emitted self-navigation, consume
+    // the entire pending queue (so coalesced repeated URLs such as [1, 2, 1]
+    // settling on final 1 do not leave stale [2, 1] entries behind). Otherwise
+    // match the earliest occurrence so ordered echoes (e.g. [1, 2, 1, 3]) stay
+    // aligned without dropping intermediate echoes.
+    const matchIdx =
+      lastIdx >= 0 && state.pendingSelfUrls[lastIdx] === incomingUrl
+        ? lastIdx
+        : state.pendingSelfUrls.indexOf(incomingUrl);
     if (matchIdx !== -1) {
       // Stale or current self-navigation echo from an earlier router.replace:
       // consume this entry (and any earlier coalesced entries) without
