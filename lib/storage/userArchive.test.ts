@@ -21,6 +21,17 @@ vi.mock("@/lib/idb/db", () => ({
   idbTryGet: async (key: string) => mockIdbStatus() ?? { status: "ok", value: await mockIdbGet(key) },
   idbTryPut: (key: string, val: string) => mockIdbSet(key, val),
   idbTryDelete: (keys: readonly string[]) => mockIdbDelete(keys),
+  idbTryUpdate: async <T>(
+    key: string,
+    compute: (cur: string | null) => { action: "put"; value: string; result: T } | { action: "abort"; result: T },
+  ) => {
+    const status = mockIdbStatus();
+    if (status) return status;
+    const outcome = compute(await mockIdbGet(key));
+    if (outcome.action === "abort") return { status: "aborted", result: outcome.result };
+    const ok = await mockIdbSet(key, outcome.value);
+    return ok ? { status: "ok", result: outcome.result } : { status: "failed" };
+  },
 }));
 
 // ─── Fake localStorage ────────────────────────────────────────────────────────

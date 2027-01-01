@@ -25,9 +25,12 @@ import {
   savePendingQueue,
   clearPendingQueue,
 } from "@/lib/sync/persistence";
-import { selectUnsentPendingCards } from "@/lib/storage/archiveMerge";
+import {
+  acknowledgePendingQueueCards,
+  selectUnsentPendingCards,
+} from "@/lib/storage/archiveMerge";
 import { heldCardPushKeys } from "@/lib/sync/heldGrade";
-import { pageIsStale } from "@/lib/sync/deviceOwner";
+import { pageIsStale, storedOwner, switchUnderWay } from "@/lib/sync/deviceOwner";
 import { readSession, mergeSessionAtomic, bumpSessionStorageKey } from "@/lib/review/persistence";
 import { buildSession, DEFAULT_LIMITS, type ReviewableCard } from "@/lib/review/session";
 import { DEFAULT_SETTINGS, hasStoredSettings, loadSettings, saveSettings, resolveActiveLocale } from "@/lib/settings/persistence";
@@ -643,34 +646,42 @@ export async function pullAndMerge(
     // pagehide beacon the server accepted) are pruned with zero pushes; cards
     // still ahead of cloud (e.g. a refused beacon or a retried partial archive)
     // are pushed best-effort after the pull, honouring pull-before-push.
+    // Re-read under the owner guard and remove only exact acknowledged
+    // revisions so concurrently enqueued or re-graded cards are never lost.
     let pendingQueueCleared = false;
     if (!superuserPaused && !pageIsStale()) {
       try {
         const queued = loadPendingQueue();
         if (queued.length > 0) {
-          const { remaining, confirmedCount } = selectUnsentPendingCards(
+          const { remaining, confirmed } = selectUnsentPendingCards(
             queued,
             cloudRows,
             heldCardPushKeys(),
           );
-          if (remaining.length === 0) {
-            clearPendingQueue();
-            pendingQueueCleared = true;
-          } else if (loadSyncStatus().structuralSyncError !== null) {
-            if (confirmedCount > 0) savePendingQueue(remaining);
-          } else {
+          const acknowledged: ReviewableCard[] = [...confirmed];
+          if (remaining.length > 0 && loadSyncStatus().structuralSyncError === null) {
             const results = await Promise.allSettled(
               remaining.map((card) => pushSingleCard(client, userId, card)),
             );
-            const stillFailed = remaining.filter((_, i) => {
+            for (let i = 0; i < remaining.length; i++) {
               const r = results[i];
-              return r.status === "rejected" || (r.status === "fulfilled" && r.value === "failed");
-            });
-            if (stillFailed.length === 0) {
+              if (r.status === "fulfilled" && (r.value === "ok" || r.value === "rejected")) {
+                acknowledged.push(remaining[i]);
+              }
+            }
+          }
+          if (
+            acknowledged.length > 0 &&
+            !pageIsStale() &&
+            switchUnderWay() === null &&
+            storedOwner() === userId
+          ) {
+            const nextQueue = acknowledgePendingQueueCards(loadPendingQueue(), acknowledged);
+            if (nextQueue.length === 0) {
               clearPendingQueue();
               pendingQueueCleared = true;
             } else {
-              savePendingQueue(stillFailed);
+              savePendingQueue(nextQueue);
             }
           }
         }

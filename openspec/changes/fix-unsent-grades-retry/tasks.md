@@ -10,6 +10,6 @@
 
 ## 3. Mutation checks, OpenSpec, changelog, and verification
 
-- [x] 3.1 Kill local mutants in `lib/storage/userArchive.ts` (dropping `mergeArchiveBlobs`) and `lib/sync/useSyncOnUnload.ts` (calling `clearPendingQueue()` on `pagehide`), confirm both fail tests, and revert cleanly.
+- [x] 3.1 Kill local mutants and revert cleanly: (a) dropping `mergeArchiveBlobs` in `userArchive.ts`, (b) calling `clearPendingQueue()` on `pagehide` in `useSyncOnUnload.ts`, (c) bypassing `sameCardRevision` in `acknowledgePendingQueueCards` (killed by concurrent same-day lapse regrade test), (d) dropping the `read-failed` guard in `retryPendingArchiveRestore` (killed by IDB archive read-error test), and (e) weakening `isCardStateShaped` to accept malformed state objects (killed by malformed-state test); run `openspec validate fix-unsent-grades-retry --strict`.
 - [x] 3.2 Add changelog fragment `changelog.d/unreleased/2479-unsent-grades-retry.md` (`kind: fixed`) and run `openspec validate fix-unsent-grades-retry --strict`.
 - [x] 3.3 Run `npm run lint`, `npm run typecheck`, full node Vitest + affected jsdom suites, diff coverage check (100.00%, 432/432 lines), and `gitleaks`.

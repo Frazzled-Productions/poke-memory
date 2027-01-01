@@ -30,7 +30,8 @@
  *   IDB MIGRATION_FLAG_KEY.
  */
 
-import { idbTryDelete, idbTryGet, idbTryPut } from "@/lib/idb/db";
+import { idbTryDelete, idbTryGet, idbTryPut, idbTryUpdate } from "@/lib/idb/db";
+import { storedOwner, switchUnderWay } from "@/lib/sync/deviceOwner";
 import {
   extractAheadArchivedCards,
   isArchiveBlob,
@@ -117,7 +118,11 @@ function setArchiveRestorePending(pending: boolean): void {
   }
 }
 
-function hasPendingArchiveHint(userId: string): boolean {
+function isStillOwner(userId: string): boolean {
+  return switchUnderWay() === null && storedOwner() === userId;
+}
+
+export function hasPendingArchiveHint(userId: string): boolean {
   try {
     if (window.localStorage.getItem(userArchiveKey(userId)) !== null) return true;
   } catch {
@@ -126,20 +131,29 @@ function hasPendingArchiveHint(userId: string): boolean {
   return loadSyncStatus().archiveRestorePending === true;
 }
 
-async function readArchiveBlob(
-  userId: string,
-): Promise<{ blob: ArchiveBlob; fromIdb: boolean } | null> {
+type ArchiveReadResult =
+  | { status: "found"; blob: ArchiveBlob; fromIdb: boolean }
+  | { status: "missing" }
+  | { status: "read-failed" };
+
+async function readArchiveBlob(userId: string): Promise<ArchiveReadResult> {
   const ls = window.localStorage;
   const archiveKey = userArchiveKey(userId);
   const lsRaw = ls.getItem(archiveKey);
   if (lsRaw !== null) {
     const blob = parseArchiveBlob(lsRaw);
-    return blob ? { blob, fromIdb: false } : null;
+    return blob ? { status: "found", blob, fromIdb: false } : { status: "missing" };
   }
   const read = await idbTryGet(archiveKey);
-  const idbRaw = read.status === "ok" ? read.value : null;
-  const blob = parseArchiveBlob(idbRaw);
-  return blob ? { blob, fromIdb: true } : null;
+  if (
+    read.status === "failed" ||
+    (read.status === "unavailable" && typeof indexedDB !== "undefined")
+  ) {
+    return { status: "read-failed" };
+  }
+  if (read.status !== "ok" || read.value === null) return { status: "missing" };
+  const blob = parseArchiveBlob(read.value);
+  return blob ? { status: "found", blob, fromIdb: true } : { status: "missing" };
 }
 
 async function writeArchiveBlob(
@@ -199,14 +213,13 @@ export async function archiveUserData(userId: string): Promise<boolean> {
       }
     }
 
-    // Snapshot IDB keys, checking for a leftover IDB archive only when hinted.
+    // Snapshot IDB keys, always checking IDB for a leftover archive when LS has
+    // none (even if quota previously prevented saving archiveRestorePending, #2479).
     const archiveKey = userArchiveKey(userId);
     const existingLsRaw = ls.getItem(archiveKey);
-    const checkIdbArchive =
-      existingLsRaw === null && loadSyncStatus().archiveRestorePending === true;
     const [idbValues, existingIdbRead] = await Promise.all([
       Promise.all(IDB_ARCHIVE_KEYS.map(async (key) => ({ key, read: await idbTryGet(key) }))),
-      checkIdbArchive ? idbTryGet(archiveKey) : Promise.resolve(null),
+      existingLsRaw === null ? idbTryGet(archiveKey) : Promise.resolve(null),
     ]);
     const idbData: Record<string, string> = {};
     for (const { key, read } of idbValues) {
@@ -222,6 +235,13 @@ export async function archiveUserData(userId: string): Promise<boolean> {
         return false;
       }
       if (read.status === "ok" && read.value !== null) idbData[key] = read.value;
+    }
+    if (
+      existingIdbRead !== null &&
+      (existingIdbRead.status === "failed" ||
+        (existingIdbRead.status === "unavailable" && typeof indexedDB !== "undefined"))
+    ) {
+      return false;
     }
 
     const currentBlob: ArchiveBlob = { v: 1, ls: lsData, idb: idbData };
@@ -259,7 +279,7 @@ export async function restoreUserData(userId: string): Promise<boolean> {
   try {
     const ls = window.localStorage;
     const found = await readArchiveBlob(userId);
-    if (found === null) return false;
+    if (found.status !== "found") return false;
     const { blob } = found;
 
     let complete = true;
@@ -322,11 +342,14 @@ export async function restoreUserData(userId: string): Promise<boolean> {
 export async function retryPendingArchiveRestore(userId: string): Promise<boolean> {
   if (typeof window === "undefined") return true;
   if (!hasPendingArchiveHint(userId)) return true;
+  if (!isStillOwner(userId)) return false;
 
   try {
     const ls = window.localStorage;
     const found = await readArchiveBlob(userId);
-    if (found === null) {
+    if (found.status === "read-failed") return false;
+    if (!isStillOwner(userId)) return false;
+    if (found.status === "missing") {
       setArchiveRestorePending(false);
       return true;
     }
@@ -336,8 +359,10 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
     const failedIdb: Record<string, string> = {};
     const aheadCards: ReturnType<typeof extractAheadArchivedCards> = [];
     let anyWritten = false;
+    let ownerLost = false;
 
     for (const [key, archivedVal] of Object.entries(blob.ls)) {
+      if (!isStillOwner(userId)) return false;
       const currentVal = ls.getItem(key);
       if (key === KEY_REVIEW_SESSION) {
         aheadCards.push(...extractAheadArchivedCards(archivedVal, currentVal));
@@ -353,30 +378,64 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
 
     await Promise.all(
       Object.entries(blob.idb).map(async ([key, archivedVal]) => {
-        const read = await idbTryGet(key);
-        const currentIdb = read.status === "ok" ? read.value : null;
-        const currentVal =
-          currentIdb ?? (key === KEY_REVIEW_SESSION ? ls.getItem(key) : null);
-        if (key === KEY_REVIEW_SESSION) {
-          aheadCards.push(...extractAheadArchivedCards(archivedVal, currentVal));
+        if (!isStillOwner(userId)) {
+          ownerLost = true;
+          return;
         }
-        const merged = mergeArchiveValue(key, "idb", archivedVal, currentVal);
-        if (await idbTryPut(key, merged)) {
+        let localAhead: ReturnType<typeof extractAheadArchivedCards> = [];
+        const updated = await idbTryUpdate<void>(key, (currentIdb) => {
+          if (!isStillOwner(userId)) {
+            ownerLost = true;
+            return { action: "abort", result: undefined };
+          }
+          const currentVal =
+            currentIdb ?? (key === KEY_REVIEW_SESSION ? ls.getItem(key) : null);
+          localAhead =
+            key === KEY_REVIEW_SESSION
+              ? extractAheadArchivedCards(archivedVal, currentVal)
+              : [];
+          const merged = mergeArchiveValue(key, "idb", archivedVal, currentVal);
+          return { action: "put", value: merged, result: undefined };
+        });
+
+        if (updated.status === "ok") {
+          aheadCards.push(...localAhead);
           anyWritten = true;
+          return;
+        }
+        if (updated.status === "aborted") {
+          ownerLost = true;
+          return;
+        }
+        // Fail closed when IDB is supported but unreadable/unwritable so newer
+        // grades are never overwritten by a stale archive or LS fallback (#2479).
+        if (updated.status === "failed" || typeof indexedDB !== "undefined") {
+          failedIdb[key] = archivedVal;
           return;
         }
         if (key === KEY_PENDING_GRADE_QUEUE) {
           failedIdb[key] = archivedVal;
           return;
         }
+        if (!isStillOwner(userId)) {
+          ownerLost = true;
+          return;
+        }
+        const currentVal = key === KEY_REVIEW_SESSION ? ls.getItem(key) : null;
+        const merged = mergeArchiveValue(key, "idb", archivedVal, currentVal);
         try {
           ls.setItem(key, merged);
+          if (key === KEY_REVIEW_SESSION) {
+            aheadCards.push(...extractAheadArchivedCards(archivedVal, currentVal));
+          }
           anyWritten = true;
         } catch {
           failedIdb[key] = archivedVal;
         }
       }),
     );
+
+    if (ownerLost || !isStillOwner(userId)) return false;
 
     if (aheadCards.length > 0) {
       const mergedQueue = mergePendingQueueCards(aheadCards, loadPendingQueue());
@@ -406,7 +465,7 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
 
     if (Object.keys(failedLs).length === 0 && Object.keys(failedIdb).length === 0) {
       await dropArchive(userId);
-      setArchiveRestorePending(false);
+      if (isStillOwner(userId)) setArchiveRestorePending(false);
       return true;
     }
 

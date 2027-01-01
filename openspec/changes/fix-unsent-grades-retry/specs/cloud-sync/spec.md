@@ -41,8 +41,9 @@ Source: `lib/sync/useSyncOnUnload.ts`, `lib/sync/persistence.ts`, `components/sy
 
 After pulling and merging cloud rows, `pullAndMerge` SHALL reconcile any non-empty persisted pending-grade
 queue against `cloudRows` via `selectUnsentPendingCards` when neither `superuserPaused` nor `pageIsStale`
-is active. Cards already equal or behind cloud SHALL be pruned with zero pushes; remaining unconfirmed
-cards SHALL be pushed best-effort unless `structuralSyncError` is active.
+is active. Remaining unconfirmed cards SHALL be pushed best-effort unless `structuralSyncError` is active,
+and the live queue SHALL be re-read under the owner guard so only exact acknowledged revisions are removed
+via `acknowledgePendingQueueCards`.
 
 #### Scenario: Refused beacon retried on next pull
 
@@ -59,9 +60,14 @@ cards SHALL be pushed best-effort unless `structuralSyncError` is active.
 - **WHEN** `superuserPaused` is true or `structuralSyncError` is non-null during `pullAndMerge`
 - **THEN** no queued cards are pushed (with confirmed cards still slimmed under `structuralSyncError`)
 
+#### Scenario: Concurrent enqueue or regrade during pending push
+
+- **WHEN** a new card is enqueued or a queued card is re-graded (including a same-day lapse with lower `scheduledDays`) while `pullAndMerge` is awaiting `pushSingleCard`
+- **THEN** only the exact acknowledged revisions are removed from the freshly re-read live queue under the owner guard, preserving newly enqueued cards, newer revisions, failed cards, and another account's queue if ownership changed
+
 #### Scenario: Seeded pending-queue reconciliation invariants
 
 - **WHEN** 250 deterministic seeded queues and cloud row sets are reconciled via `selectUnsentPendingCards`
 - **THEN** every sync-safe non-held card ahead of cloud appears once in `remaining`, and confirmed, in-step, and held cards are never included
 
-Source: `lib/storage/archiveMerge.ts` (`selectUnsentPendingCards`), `lib/sync/pullAndMerge.ts`, `lib/sync/unsentGradesRetry.invariant.test.ts`.
+Source: `lib/storage/archiveMerge.ts` (`selectUnsentPendingCards`, `acknowledgePendingQueueCards`), `lib/sync/pullAndMerge.ts`, `lib/sync/unsentGradesRetry.invariant.test.ts`.

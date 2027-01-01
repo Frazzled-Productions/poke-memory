@@ -2,10 +2,11 @@
 
 ### Requirement: Restoring an archive consumes it (baseline)
 
-`restoreUserData` SHALL look in localStorage, then IndexedDB, ignore malformed blobs, write each key
-(marking IndexedDB pending-queue write failures incomplete), and notify subscribers. `guardAccountSwitch`
-SHALL drop the archive once complete and SHALL retry any leftover archive on later same-owner loads by
-merging keys monotonically. `archiveUserData` SHALL merge any leftover archive into a new snapshot.
+`restoreUserData` SHALL read localStorage then IndexedDB, ignore malformed blobs, and mark IndexedDB
+pending-queue write failures incomplete. `guardAccountSwitch` SHALL drop completed archives and
+serialise hinted retries with switches via `whenNoSwitch`, merging keys atomically with ownership
+rechecks and fail-closed read errors. `archiveUserData` SHALL check IndexedDB before replacement
+even without a hint and abort on read errors.
 
 #### Scenario: Returning user
 
@@ -37,9 +38,24 @@ merging keys monotonically. `archiveUserData` SHALL merge any leftover archive i
 - **WHEN** `idbTryPut` fails for `KEY_PENDING_GRADE_QUEUE` during `restoreUserData`
 - **THEN** `restoreUserData` returns `false` so the archive is retained for retry
 
+#### Scenario: Account switches A to B during a hinted archive retry
+
+- **WHEN** user A's hinted archive retry is paused after reading the archive or inside `idbTryUpdate` and another tab switches ownership to user B
+- **THEN** `guardAccountSwitch` serialises hinted retries with `whenNoSwitch`, `retryPendingArchiveRestore` aborts without writing or queuing A's grades under B, and A's archive stays intact
+
+#### Scenario: IndexedDB read fails during archive retry or archive replacement
+
+- **WHEN** reading an IndexedDB archive or live key fails during `retryPendingArchiveRestore` or `archiveUserData` (including when quota prevented saving `archiveRestorePending`)
+- **THEN** the operation fails closed without clearing `archiveRestorePending`, overwriting newer grades, or replacing an unreadable leftover archive
+
+#### Scenario: Malformed card state objects in archived queue or session
+
+- **WHEN** `mergeArchiveValue` or `extractAheadArchivedCards` encounters a card whose `state` is `{}` or has non-numeric `reps`/`lapses` or invalid `lastReview`/`firstSeen`/`dueDate`
+- **THEN** the malformed entry is rejected so it never beats a valid unreviewed card or enters the pending queue
+
 #### Scenario: Seeded archive merge invariants
 
 - **WHEN** 250 deterministic seeded archive pairs are merged via `mergeArchiveBlobs`
 - **THEN** no reviewed card, streak date, or grade-log entry from either side is lost or regressed, and existing current scalar settings are preserved
 
-Source: `lib/storage/archiveMerge.ts`, `lib/storage/userArchive.ts`, `lib/sync/guardAccountSwitch.ts`, `lib/storage/userArchive.test.ts`, `lib/sync/unsentGradesRetry.invariant.test.ts`.
+Source: `lib/idb/db.ts` (`idbTryUpdate`), `lib/storage/archiveMerge.ts`, `lib/storage/userArchive.ts`, `lib/sync/guardAccountSwitch.ts`, `lib/storage/userArchive.test.ts`, `lib/sync/unsentGradesRetry.invariant.test.ts`.

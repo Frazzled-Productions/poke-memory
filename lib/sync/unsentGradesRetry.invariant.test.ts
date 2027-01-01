@@ -35,7 +35,7 @@ import { pullAndMerge } from "@/lib/sync/pullAndMerge";
 import { saveSession, loadSession } from "@/lib/review/persistence";
 import { DEFAULT_LIMITS, type NameReviewCard } from "@/lib/review/session";
 import { initialReviewState } from "@/lib/srs/scheduler";
-import { __resetForTests, idbGet } from "@/lib/idb/db";
+import { __resetForTests, idbGet, idbTryPut } from "@/lib/idb/db";
 import {
   KEY_GRADE_LOG,
   KEY_PENDING_GRADE_QUEUE,
@@ -50,10 +50,13 @@ import { isFurtherOn, toCloudRows, type CloudRow } from "@/lib/sync/cloud";
 import { cardPushKey } from "@/lib/sync/heldGrade";
 import type { GradeLogEntry } from "@/lib/gradelog/persistence";
 
-const { mockCloudRows, mockPushedCards, mockPushResult } = vi.hoisted(() => ({
+const { mockCloudRows, mockPushedCards, mockPushResult, mockPushImpl } = vi.hoisted(() => ({
   mockCloudRows: { current: [] as CloudRow[] },
   mockPushedCards: { current: [] as unknown[] },
   mockPushResult: { current: "ok" as "ok" | "failed" | "rejected" | "throw" },
+  mockPushImpl: {
+    current: null as null | ((card: NameReviewCard) => Promise<"ok" | "failed" | "rejected">),
+  },
 }));
 
 vi.mock("@/lib/sync/cloud", async (original) => {
@@ -63,6 +66,7 @@ vi.mock("@/lib/sync/cloud", async (original) => {
     pullSession: vi.fn(async () => mockCloudRows.current),
     pushSingleCard: vi.fn(async (_client: unknown, _uid: unknown, card: unknown) => {
       mockPushedCards.current.push(card);
+      if (mockPushImpl.current) return mockPushImpl.current(card as NameReviewCard);
       if (mockPushResult.current === "throw") throw new Error("network boom");
       return mockPushResult.current;
     }),
@@ -198,28 +202,49 @@ function makeStorage() {
   };
 }
 
+function stubBrowserGlobals(ls: ReturnType<typeof makeStorage>): void {
+  vi.stubGlobal("window", {
+    indexedDB: globalThis.indexedDB,
+    localStorage: ls,
+    dispatchEvent: () => true,
+  });
+  vi.stubGlobal("localStorage", ls);
+  vi.stubGlobal("StorageEvent", class extends Event {
+    key: string | null = null;
+    storageArea: unknown = null;
+    newValue: string | null = null;
+  });
+}
+
+async function initRetryHarness(): Promise<ReturnType<typeof makeStorage>> {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  await resetIdb();
+  const ls = makeStorage();
+  mockCloudRows.current = [];
+  mockPushedCards.current = [];
+  mockPushResult.current = "ok";
+  mockPushImpl.current = null;
+  stubBrowserGlobals(ls);
+  return ls;
+}
+
+function useRetryHarness(): () => ReturnType<typeof makeStorage> {
+  let ls!: ReturnType<typeof makeStorage>;
+  beforeEach(async () => {
+    ls = await initRetryHarness();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  return () => ls;
+}
+
 describe("issue #2479 - partly restored archive and refused beacon retry", () => {
   let ls: ReturnType<typeof makeStorage>;
 
   beforeEach(async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    await resetIdb();
-    ls = makeStorage();
-    mockCloudRows.current = [];
-    mockPushedCards.current = [];
-    mockPushResult.current = "ok";
-
-    vi.stubGlobal("window", {
-      indexedDB: globalThis.indexedDB,
-      localStorage: ls,
-      dispatchEvent: () => true,
-    });
-    vi.stubGlobal("localStorage", ls);
-    vi.stubGlobal("StorageEvent", class extends Event {
-      key: string | null = null;
-      storageArea: unknown = null;
-      newValue: string | null = null;
-    });
+    ls = await initRetryHarness();
   });
 
   afterEach(() => {
@@ -357,7 +382,8 @@ describe("issue #2479 - partly restored archive and refused beacon retry", () =>
       }),
     );
 
-    // Fail LS pending queue and IDB puts; LS grade log fallback succeeds, LS settings succeeds.
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A });
+    // Fail LS pending queue and IDB puts; LS settings succeeds while IDB keys fail closed.
     ls.quotaFailKeys.add(KEY_PENDING_GRADE_QUEUE);
     const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
       throw new DOMException("full", "QuotaExceededError");
@@ -365,24 +391,43 @@ describe("issue #2479 - partly restored archive and refused beacon retry", () =>
 
     expect(await retryPendingArchiveRestore(USER_A)).toBe(false);
     expect(ls.getItem(KEY_SETTINGS)).toBe(JSON.stringify({ maxNewPerDay: 20 }));
-    expect(ls.getItem(KEY_GRADE_LOG)).toContain("1778407200000");
 
-    // Shrunk archive keeps only the keys that still failed.
+    // Shrunk archive keeps only the keys that still failed (LS pending queue + IDB keys).
     const shrunk = JSON.parse(ls.getItem(userArchiveKey(USER_A))!) as ArchiveBlob;
     expect(shrunk.ls[KEY_SETTINGS]).toBeUndefined();
     expect(shrunk.ls[KEY_PENDING_GRADE_QUEUE]).toBeDefined();
     expect(shrunk.idb[KEY_PENDING_GRADE_QUEUE]).toBeDefined();
+    expect(shrunk.idb[KEY_GRADE_LOG]).toBeDefined();
 
     // Free up storage and retry -> completes and drops archive.
     ls.quotaFailKeys.clear();
     putSpy.mockRestore();
     expect(await retryPendingArchiveRestore(USER_A)).toBe(true);
     expect(ls.getItem(userArchiveKey(USER_A))).toBeNull();
+    expect(await idbGet(KEY_GRADE_LOG)).toContain("1778407200000");
     expect(loadPendingQueue().map((c) => c.id).sort((a, b) => a - b)).toEqual([1, 2]);
   });
 
-  it("Part 1F: retryPendingArchiveRestore handles IDB+LS double failure, SSR guard, and dispatch/read errors safely", async () => {
-    // Double failure on IDB session (both IDB put and LS fallback throw).
+  it("Part 1F: retryPendingArchiveRestore handles no-IDB fallback, double failure, SSR guard, and read errors safely", async () => {
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A });
+    // No-IndexedDB browser: session falls back to LS, IDB pending queue stays failed, double failure retains archive.
+    vi.stubGlobal("indexedDB", undefined);
+    ls.setItem(
+      userArchiveKey(USER_A),
+      JSON.stringify({
+        v: 1,
+        ls: {},
+        idb: {
+          [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [makeCard(3, 2)], limits: DEFAULT_LIMITS }),
+          [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([makeCloudRow(3, 2)]),
+        },
+      }),
+    );
+    expect(await retryPendingArchiveRestore(USER_A)).toBe(false);
+    expect(ls.getItem(KEY_REVIEW_SESSION)).toContain('"reps":2');
+
+    // Double failure (no IDB + LS quota full) retains archive cleanly.
+    ls.quotaFailKeys.add(KEY_REVIEW_SESSION);
     ls.setItem(
       userArchiveKey(USER_A),
       JSON.stringify({
@@ -391,14 +436,9 @@ describe("issue #2479 - partly restored archive and refused beacon retry", () =>
         idb: { [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [makeCard(3, 2)], limits: DEFAULT_LIMITS }) },
       }),
     );
-    ls.quotaFailKeys.add(KEY_REVIEW_SESSION);
-    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
-      throw new DOMException("full", "QuotaExceededError");
-    });
     expect(await retryPendingArchiveRestore(USER_A)).toBe(false);
 
     // Unexpected localStorage throw is non-fatal (when archiveRestorePending hints retry).
-    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
     vi.stubGlobal("window", {
       localStorage: { getItem: () => { throw new Error("SecurityError"); } },
     });
@@ -761,5 +801,346 @@ describe("archiveMerge pure core - edge cases and 250-seed invariants", () => {
       }
       expect(confirmedCount).toBe(expectedConfirmed);
     }
+  });
+});
+
+describe("issue #2479 - race conditions, read-error fail-closed, and malformed state guards", () => {
+  const getLs = useRetryHarness();
+
+  function makeDeferred<T>() {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  it("serialises hinted archive retry with account switches via Web Locks and aborts if another tab switches A->B while paused", async () => {
+    const ls = getLs();
+    const cardA = makeCard(7, 4);
+    const cardB = makeCard(2, 9);
+    const archiveA: ArchiveBlob = {
+      v: 1,
+      ls: { [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([cardA]) },
+      idb: {
+        [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [cardA], limits: DEFAULT_LIMITS }),
+      },
+    };
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(archiveA));
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
+
+    // 1. Verify guardAccountSwitch acquires the account-switch Web Lock when hinted.
+    const lockNames: string[] = [];
+    const releaseLock = makeDeferred<void>();
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: vi.fn(async (name: string, fn: () => Promise<unknown>) => {
+          lockNames.push(name);
+          await releaseLock.promise;
+          return fn();
+        }),
+      },
+    });
+    const guardedRetry = guardAccountSwitch(USER_A);
+    await Promise.resolve();
+    expect(lockNames).toEqual(["poke-memory:account-switch"]);
+    // Another tab switches ownership to USER_B while A is waiting on the lock.
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B });
+    await saveSession({ cards: [cardB], limits: DEFAULT_LIMITS });
+    savePendingQueue([cardB]);
+    releaseLock.resolve();
+    // Because A waited on the lock and rechecked ownership, A must not overwrite B during retry.
+    await guardedRetry;
+
+    // 2. Even if retryPendingArchiveRestore(USER_A) is paused mid-IDB-read and another tab switches A->B,
+    // resuming A must abort without restoring or queuing A's cards under B.
+    vi.unstubAllGlobals();
+    stubBrowserGlobals(ls);
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(archiveA));
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
+    await saveSession({ cards: [], limits: DEFAULT_LIMITS });
+    ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+
+    const readGate = makeDeferred<void>();
+    const origGet = IDBObjectStore.prototype.get;
+    let paused = false;
+    const getSpy = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, k) {
+      const req = origGet.call(this, k);
+      if (k === userArchiveKey(USER_A) && !paused) {
+        paused = true;
+        // Intercept onsuccess to switch device to USER_B right after A reads its archive.
+        const origAdd = req.addEventListener.bind(req);
+        req.addEventListener = function (
+          type: string,
+          listener: EventListenerOrEventListenerObject,
+          options?: boolean | AddEventListenerOptions,
+        ) {
+          if (type === "success") {
+            return origAdd("success", (ev) => {
+              void readGate.promise.then(() => {
+                if (typeof listener === "function") listener.call(req, ev);
+                else listener.handleEvent(ev);
+              });
+            }, options);
+          }
+          return origAdd(type, listener, options);
+        } as typeof req.addEventListener;
+      }
+      return req;
+    });
+
+    const retryPromise = retryPendingArchiveRestore(USER_A);
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Switch device to USER_B while A is paused after reading its archive.
+    getSpy.mockRestore();
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B });
+    await saveSession({ cards: [cardB], limits: DEFAULT_LIMITS });
+    savePendingQueue([cardB]);
+    readGate.resolve();
+
+    expect(await retryPromise).toBe(false);
+    // USER_B's session and queue must hold ONLY cardB, never A's cardA.
+    const sessionB = await loadSession();
+    expect(sessionB?.cards.map((c) => c.id)).toEqual([2]);
+    expect(loadPendingQueue().map((c) => c.id)).toEqual([2]);
+    // USER_A's archive must remain intact in IDB.
+    expect(await idbGet(userArchiveKey(USER_A))).not.toBeNull();
+
+    // 3. Switch A->B while A is already inside idbTryUpdate's readwrite transaction
+    //    must abort the transaction cleanly and leave B's IDB session intact.
+    ls.setItem(userArchiveKey(USER_A), JSON.stringify({ v: 1, ls: {}, idb: archiveA.idb }));
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
+    await saveSession({ cards: [cardB], limits: DEFAULT_LIMITS });
+    const txGate = makeDeferred<void>();
+    let txPaused = false;
+    const txGetSpy = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, k) {
+      const req = origGet.call(this, k);
+      if (k === KEY_REVIEW_SESSION && !txPaused) {
+        txPaused = true;
+        // Switch owner right as the transactional read starts so compute() sees owner lost.
+        saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B });
+        txGate.resolve();
+      }
+      return req;
+    });
+    const txRetry = await retryPendingArchiveRestore(USER_A);
+    await txGate.promise;
+    txGetSpy.mockRestore();
+    expect(txRetry).toBe(false);
+    const sessionAfterTxAbort = await loadSession();
+    expect(sessionAfterTxAbort?.cards.map((c) => c.id)).toEqual([2]);
+  });
+
+  it("preserves concurrently enqueued cards and re-graded revisions (including same-day lapses) during pending pullAndMerge pushes", async () => {
+    const card1Old = makeCard(1, 3, "2026-05-10", { scheduledDays: 10, lapses: 0 });
+    const card2 = makeCard(2, 4, "2026-05-10", { scheduledDays: 12 });
+    const card9New = makeCard(9, 2, "2026-05-11", { scheduledDays: 6 });
+
+    // 1. Concurrent enqueue + partial failure: card1 succeeds, card2 fails, card9 enqueued mid-push.
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A });
+    await saveSession({ cards: [card1Old, card2], limits: DEFAULT_LIMITS });
+    savePendingQueue([card1Old, card2]);
+    const push1Gate = makeDeferred<"ok" | "failed">();
+    const push2Gate = makeDeferred<"ok" | "failed">();
+    mockPushImpl.current = (card) => (card.id === 1 ? push1Gate.promise : push2Gate.promise);
+
+    const pull1 = pullAndMerge({} as DataClient, USER_A);
+    await new Promise((r) => setTimeout(r, 15));
+    // Enqueue card9 while pushes are pending.
+    savePendingQueue([card1Old, card2, card9New]);
+    push1Gate.resolve("ok");
+    push2Gate.resolve("failed");
+    expect(await pull1).toBe("ok");
+
+    // card1Old acknowledged and removed; card2 (failed) and card9New (concurrently enqueued) preserved.
+    expect(loadPendingQueue().map((c) => c.id).sort((a, b) => a - b)).toEqual([2, 9]);
+
+    // 2. Concurrent regrade (same-day lapse with lower scheduledDays): card1Old pushed ok,
+    //    but live queue now holds card1Lapse -> must NOT drop card1Lapse!
+    const card1Lapse = makeCard(1, 3, "2026-05-10", { scheduledDays: 1, lapses: 1 });
+    savePendingQueue([card1Old]);
+    const lapseGate = makeDeferred<"ok" | "failed">();
+    mockPushImpl.current = () => lapseGate.promise;
+
+    const pull2 = pullAndMerge({} as DataClient, USER_A);
+    await new Promise((r) => setTimeout(r, 15));
+    // User re-grades card 1 to Again (lapse) while card1Old push is pending.
+    savePendingQueue([card1Lapse]);
+    lapseGate.resolve("ok");
+    expect(await pull2).toBe("ok");
+
+    const afterLapse = loadPendingQueue();
+    expect(afterLapse).toHaveLength(1);
+    expect(afterLapse[0].state.lapses).toBe(1);
+    expect(afterLapse[0].state.scheduledDays).toBe(1);
+
+    // 3. Account switch A->B while push is pending must not clear/overwrite B's queue.
+    const cardB = makeCard(50, 5);
+    savePendingQueue([card1Old]);
+    const switchGate = makeDeferred<"ok" | "failed">();
+    mockPushImpl.current = () => switchGate.promise;
+
+    const pull3 = pullAndMerge({} as DataClient, USER_A);
+    await new Promise((r) => setTimeout(r, 15));
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B });
+    savePendingQueue([cardB]);
+    switchGate.resolve("ok");
+    expect(await pull3).toBe("ok");
+    expect(loadPendingQueue().map((c) => c.id)).toEqual([50]);
+  });
+
+  it("fails closed on IDB archive/key read errors without clearing archiveRestorePending or overwriting newer grades, and checks IDB before archive replacement even without hint", async () => {
+    const ls = getLs();
+    const newerCard1 = makeCard(1, 10, "2026-05-11", { scheduledDays: 30 });
+    const olderCard1 = makeCard(1, 3, "2026-05-09", { scheduledDays: 7 });
+    const unsentCard7 = makeCard(7, 6, "2026-05-10", { scheduledDays: 14 });
+
+    // A. Failed IDB read of the archive blob must NOT clear archiveRestorePending.
+    const idbArchive: ArchiveBlob = {
+      v: 1,
+      ls: {},
+      idb: {
+        [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [unsentCard7], limits: DEFAULT_LIMITS }),
+      },
+    };
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(idbArchive));
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
+
+    const origGet = IDBObjectStore.prototype.get;
+    const failArchiveGet = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, k) {
+      if (k === userArchiveKey(USER_A)) throw new DOMException("idb read fail", "UnknownError");
+      return origGet.call(this, k);
+    });
+    expect(await retryPendingArchiveRestore(USER_A)).toBe(false);
+    expect(loadSyncStatus().archiveRestorePending).toBe(true);
+    failArchiveGet.mockRestore();
+
+    // B. Failed IDB read of live KEY_REVIEW_SESSION during retry must NOT overwrite newerCard1 with olderCard1.
+    await saveSession({ cards: [newerCard1], limits: DEFAULT_LIMITS });
+    const lsArchiveWithOlderSession: ArchiveBlob = {
+      v: 1,
+      ls: {},
+      idb: {
+        [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [olderCard1], limits: DEFAULT_LIMITS }),
+      },
+    };
+    ls.setItem(userArchiveKey(USER_A), JSON.stringify(lsArchiveWithOlderSession));
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
+
+    const failSessionGet = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, k) {
+      if (k === KEY_REVIEW_SESSION) throw new DOMException("session read fail", "UnknownError");
+      return origGet.call(this, k);
+    });
+    expect(await retryPendingArchiveRestore(USER_A)).toBe(false);
+    failSessionGet.mockRestore();
+
+    const intactSession = await loadSession();
+    expect(intactSession?.cards[0].state.reps).toBe(10);
+    expect(ls.getItem(userArchiveKey(USER_A))).not.toBeNull();
+    expect(loadSyncStatus().archiveRestorePending).toBe(true);
+
+    // C. archiveUserData checks IDB for a leftover archive even when quota prevented saving archiveRestorePending,
+    //    and fails closed if reading that IDB archive fails.
+    ls.removeItem(userArchiveKey(USER_A));
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(idbArchive));
+    // Notice archiveRestorePending is NOT set (simulating quota preventing saving the hint).
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: undefined });
+    expect(loadSyncStatus().archiveRestorePending).toBeUndefined();
+
+    // C1: unreadable IDB archive aborts archiveUserData (returns false).
+    const failCheck = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, k) {
+      if (k === userArchiveKey(USER_A)) throw new DOMException("unreadable archive", "UnknownError");
+      return origGet.call(this, k);
+    });
+    expect(await archiveUserData(USER_A)).toBe(false);
+    failCheck.mockRestore();
+
+    // C2: readable IDB archive is merged even without archiveRestorePending hint!
+    expect(await archiveUserData(USER_A)).toBe(true);
+    const mergedArchiveRaw = ls.getItem(userArchiveKey(USER_A)) ?? (await idbGet(userArchiveKey(USER_A)));
+    expect(mergedArchiveRaw).not.toBeNull();
+    const mergedArchive = JSON.parse(mergedArchiveRaw!) as ArchiveBlob;
+    const mergedSess = JSON.parse(mergedArchive.idb[KEY_REVIEW_SESSION]) as { cards: NameReviewCard[] };
+    expect(mergedSess.cards.map((c) => c.id).sort((a, b) => a - b)).toEqual([1, 7]);
+    expect(mergedSess.cards.find((c) => c.id === 7)?.state.reps).toBe(6);
+    expect(mergedSess.cards.find((c) => c.id === 1)?.state.reps).toBe(10);
+  });
+
+  it("rejects malformed state objects in archiveMerge with independent expected results", () => {
+    const validUnreviewed = makeCard(1, 0, null);
+    const validReviewed = makeCard(2, 4, "2026-05-10", { scheduledDays: 10 });
+
+    const malformedCards = [
+      { id: 1, cardType: "name", subjectKey: "1", state: {} },
+      { id: 1, cardType: "name", subjectKey: "1", state: [] },
+      {
+        id: 1,
+        cardType: "name",
+        subjectKey: "1",
+        state: { reps: "5", lapses: 0, lastReview: "2026-05-10", firstSeen: "2026-05-01", dueDate: "2026-05-15" },
+      },
+      {
+        id: 1,
+        cardType: "name",
+        subjectKey: "1",
+        state: { reps: 5, lapses: 0, lastReview: 12345, firstSeen: null, dueDate: "2026-05-15" },
+      },
+      {
+        id: 1,
+        cardType: "name",
+        subjectKey: "1",
+        state: { reps: 5, lapses: 0, lastReview: null, firstSeen: undefined, dueDate: "2026-05-15" },
+      },
+    ];
+
+    const currentQueueRaw = JSON.stringify([validUnreviewed]);
+    const currentSessionRaw = JSON.stringify({ cards: [validUnreviewed], limits: DEFAULT_LIMITS });
+
+    for (const bad of malformedCards) {
+      // Malformed archived queue entry must never beat a valid unreviewed current card.
+      const mergedQueue = JSON.parse(
+        mergeArchiveValue(KEY_PENDING_GRADE_QUEUE, "ls", JSON.stringify([bad]), currentQueueRaw),
+      ) as NameReviewCard[];
+      expect(mergedQueue).toHaveLength(1);
+      expect(mergedQueue[0].id).toBe(1);
+      expect(mergedQueue[0].state.reps).toBe(0);
+      expect(mergedQueue[0].state.lastReview).toBeNull();
+
+      // Malformed archived session entry must never beat a valid unreviewed current card.
+      const mergedSess = JSON.parse(
+        mergeArchiveValue(
+          KEY_REVIEW_SESSION,
+          "idb",
+          JSON.stringify({ cards: [bad], limits: DEFAULT_LIMITS }),
+          currentSessionRaw,
+        ),
+      ) as { cards: NameReviewCard[] };
+      expect(mergedSess.cards).toHaveLength(1);
+      expect(mergedSess.cards[0].id).toBe(1);
+      expect(mergedSess.cards[0].state.reps).toBe(0);
+      expect(mergedSess.cards[0].state.lastReview).toBeNull();
+
+      // extractAheadArchivedCards must return [] for malformed state objects (never treat undefined !== null as reviewed).
+      expect(
+        extractAheadArchivedCards(
+          JSON.stringify({ cards: [bad], limits: DEFAULT_LIMITS }),
+          currentSessionRaw,
+        ),
+      ).toEqual([]);
+    }
+
+    // Mixed array: malformed entry dropped while valid reviewed sibling is kept and merged.
+    const mixedMerged = JSON.parse(
+      mergeArchiveValue(
+        KEY_PENDING_GRADE_QUEUE,
+        "ls",
+        JSON.stringify([malformedCards[0], validReviewed]),
+        currentQueueRaw,
+      ),
+    ) as NameReviewCard[];
+    expect(mixedMerged.map((c) => c.id).sort((a, b) => a - b)).toEqual([1, 2]);
+    expect(mixedMerged.find((c) => c.id === 1)?.state.reps).toBe(0);
+    expect(mixedMerged.find((c) => c.id === 2)?.state.reps).toBe(4);
   });
 });

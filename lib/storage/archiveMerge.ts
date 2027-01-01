@@ -32,15 +32,28 @@ export function isArchiveBlob(value: unknown): value is ArchiveBlob {
   return obj.v === 1 && isStringRecord(obj.ls) && isStringRecord(obj.idb);
 }
 
+function isCardStateShaped(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const s = value as Record<string, unknown>;
+  return (
+    typeof s.reps === "number" &&
+    Number.isFinite(s.reps) &&
+    typeof s.lapses === "number" &&
+    Number.isFinite(s.lapses) &&
+    (s.lastReview === null || typeof s.lastReview === "string") &&
+    (s.firstSeen === null || typeof s.firstSeen === "string") &&
+    typeof s.dueDate === "string"
+  );
+}
+
 function isQueueCard(item: unknown): item is ReviewableCard {
-  if (typeof item !== "object" || item === null) return false;
+  if (typeof item !== "object" || item === null || Array.isArray(item)) return false;
   const r = item as Record<string, unknown>;
   return (
     "id" in r &&
     typeof r.cardType === "string" &&
     typeof r.subjectKey === "string" &&
-    typeof r.state === "object" &&
-    r.state !== null
+    isCardStateShaped(r.state)
   );
 }
 
@@ -83,13 +96,17 @@ function parseSessionBlob(raw: string): { cards: ReviewableCard[]; limits: Daily
   try {
     const parsed: unknown = JSON.parse(raw);
     if (Array.isArray(parsed)) {
-      return { cards: parsed.filter(isQueueCard), limits: DEFAULT_LIMITS };
+      const filtered = parsed.filter(isQueueCard);
+      if (parsed.length > 0 && filtered.length === 0) return null;
+      return { cards: filtered, limits: DEFAULT_LIMITS };
     }
     if (typeof parsed === "object" && parsed !== null) {
       const obj = parsed as Record<string, unknown>;
       if (Array.isArray(obj.cards)) {
+        const filtered = obj.cards.filter(isQueueCard);
+        if (obj.cards.length > 0 && filtered.length === 0) return null;
         return {
-          cards: obj.cards.filter(isQueueCard),
+          cards: filtered,
           limits: (obj.limits as DailyLimits | undefined) ?? DEFAULT_LIMITS,
         };
       }
@@ -145,8 +162,8 @@ function toSingleCloudRow(card: ReviewableCard): CloudRow | null {
 }
 
 export function isCardFurtherOn(next: ReviewableCard, base: ReviewableCard): boolean {
-  const nextReviewed = next.state.lastReview !== null;
-  const baseReviewed = base.state.lastReview !== null;
+  const nextReviewed = typeof next.state.lastReview === "string";
+  const baseReviewed = typeof base.state.lastReview === "string";
   if (nextReviewed && baseReviewed) {
     const nextRow = toSingleCloudRow(next);
     const baseRow = toSingleCloudRow(base);
@@ -158,7 +175,7 @@ export function isCardFurtherOn(next: ReviewableCard, base: ReviewableCard): boo
   if (!nextReviewed && baseReviewed) return false;
   if (next.state.reps !== base.state.reps) return next.state.reps > base.state.reps;
   if (next.state.lapses !== base.state.lapses) return next.state.lapses > base.state.lapses;
-  return next.state.firstSeen !== null && base.state.firstSeen === null;
+  return typeof next.state.firstSeen === "string" && typeof base.state.firstSeen !== "string";
 }
 
 /**
@@ -346,7 +363,7 @@ export function selectUnsentPendingCards(
   queued: readonly ReviewableCard[],
   cloudRows: readonly CloudRow[],
   heldKeys: ReadonlySet<string> = new Set(),
-): { remaining: ReviewableCard[]; confirmedCount: number } {
+): { remaining: ReviewableCard[]; confirmed: ReviewableCard[]; confirmedCount: number } {
   const cloudByKey = new Map<string, CloudRow>();
   for (const row of cloudRows) {
     cloudByKey.set(cloudRowKey(row), row);
@@ -354,7 +371,7 @@ export function selectUnsentPendingCards(
 
   const deduped = mergePendingQueueCards([], queued);
   const remaining: ReviewableCard[] = [];
-  let confirmedCount = 0;
+  const confirmed: ReviewableCard[] = [];
 
   for (const card of deduped) {
     if (card.state.lastReview === null || !isSyncSafe(card)) continue;
@@ -363,11 +380,59 @@ export function selectUnsentPendingCards(
     if (row === null) continue;
     const cloudRow = cloudByKey.get(cloudRowKey(row));
     if (cloudRow !== undefined && !isFurtherOn(row, cloudRow)) {
-      confirmedCount++;
+      confirmed.push(card);
       continue;
     }
     remaining.push(card);
   }
 
-  return { remaining, confirmedCount };
+  return { remaining, confirmed, confirmedCount: confirmed.length };
+}
+
+function sameCardRevision(a: ReviewableCard, b: ReviewableCard): boolean {
+  const sa = a.state;
+  const sb = b.state;
+  return (
+    sa.reps === sb.reps &&
+    sa.lapses === sb.lapses &&
+    sa.lastReview === sb.lastReview &&
+    sa.firstSeen === sb.firstSeen &&
+    sa.stability === sb.stability &&
+    sa.difficulty === sb.difficulty &&
+    sa.scheduledDays === sb.scheduledDays &&
+    sa.dueDate === sb.dueDate &&
+    sa.fsrsState === sb.fsrsState &&
+    sa.learningStep === sb.learningStep &&
+    sa.stepStartedAt === sb.stepStartedAt &&
+    sa.seenInPasture === sb.seenInPasture &&
+    sa.hiddenSince === sb.hiddenSince
+  );
+}
+
+/**
+ * Removes from `liveQueue` only the entries whose exact revision was
+ * acknowledged (confirmed in cloud or pushed with `"ok"` / `"rejected"`),
+ * preserving concurrently enqueued cards, re-graded cards (including same-day
+ * lapses with lower `scheduledDays`), failed cards, and held cards (#2479).
+ */
+export function acknowledgePendingQueueCards(
+  liveQueue: readonly ReviewableCard[],
+  acknowledged: readonly ReviewableCard[],
+): ReviewableCard[] {
+  const ackByKey = new Map<string, ReviewableCard[]>();
+  for (const card of acknowledged) {
+    const key = cardPushKey(card);
+    const list = ackByKey.get(key);
+    if (list) list.push(card);
+    else ackByKey.set(key, [card]);
+  }
+  const kept: ReviewableCard[] = [];
+  for (const live of liveQueue) {
+    const matches = ackByKey.get(cardPushKey(live));
+    if (matches && matches.some((ack) => sameCardRevision(live, ack))) {
+      continue;
+    }
+    kept.push(live);
+  }
+  return mergePendingQueueCards([], kept);
 }

@@ -38,6 +38,7 @@ import {
 import {
   archiveUserData,
   dropArchive,
+  hasPendingArchiveHint,
   restoreUserData,
   retryPendingArchiveRestore,
   clearIdbPendingQueue,
@@ -139,11 +140,18 @@ function mark(state: SwitchUnderWay | null): void {
  * of them, and grades not yet pushed exist nowhere else.
  */
 export async function guardAccountSwitch(incomingUserId: string): Promise<boolean> {
-  // Already theirs: never wait for another tab, but retry any archive left
-  // behind by an earlier partial restore (#2479).
+  // Already theirs: skip locking when nothing is pending, but serialise hinted
+  // archive retries with account switches so another tab switching away cannot
+  // interleave with writes (#2479).
   if (switchUnderWay() === null && storedOwner() === incomingUserId) {
-    await retryPendingArchiveRestore(incomingUserId);
-    return true;
+    if (!hasPendingArchiveHint(incomingUserId)) return true;
+    return guarded(async () => {
+      if (switchUnderWay() !== null || storedOwner() !== incomingUserId) {
+        return switchTo(incomingUserId);
+      }
+      await retryPendingArchiveRestore(incomingUserId);
+      return true;
+    });
   }
   return guarded(() => switchTo(incomingUserId));
 }
