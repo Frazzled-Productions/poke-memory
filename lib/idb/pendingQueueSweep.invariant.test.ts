@@ -17,15 +17,27 @@ import {
   KEY_PENDING_GRADE_QUEUE,
   KEY_SYNC_STATUS,
 } from "@/lib/storage/keys";
+import { initialReviewState, type ReviewState } from "@/lib/srs/scheduler";
 
-function makeLiveQueueEntry(id: number) {
+function makeLiveQueueEntry(id: number): {
+  id: number;
+  cardType: "name";
+  subjectKey: string;
+  state: ReviewState;
+} {
   return {
     id,
     cardType: "name",
     subjectKey: String(id),
     state: {
+      ...initialReviewState(new Date("2026-06-01T00:00:00Z")),
+      stability: 4.5,
+      difficulty: 5.2,
+      elapsedDays: 2,
+      scheduledDays: 5,
       reps: 1,
       lapses: 0,
+      fsrsState: "review",
       dueDate: "2026-06-01",
       lastReview: "2026-05-10",
       firstSeen: "2026-05-01",
@@ -113,25 +125,98 @@ describe("sweepOrphanedPendingQueueOnce (#2373)", () => {
       shouldDeleteOrphanedQueue(
         JSON.stringify([
           {
-            id: 1,
-            cardType: "name",
-            subjectKey: "1",
-            state: { reps: -1, lapses: 0, dueDate: "2026-06-01", lastReview: null, firstSeen: null },
+            ...makeLiveQueueEntry(1),
+            state: { ...makeLiveQueueEntry(1).state, reps: -1 },
           },
         ]),
       ),
     ).toBe(true);
+
+    // Missing required ReviewState fields and invalid ISO dates must be rejected (#2373).
+    const base = makeLiveQueueEntry(1);
+    const { stability: _s, ...missingStability } = base.state;
+    const { difficulty: _d, ...missingDifficulty } = base.state;
+    const { elapsedDays: _e, ...missingElapsed } = base.state;
+    const { scheduledDays: _sc, ...missingScheduled } = base.state;
+    const { seenInPasture: _p, ...missingSeenInPasture } = base.state;
+    const malformedEntries = [
+      { ...base, cardType: "unknown-type" },
+      { ...base, id: "1" },
+      { ...base, state: missingStability },
+      { ...base, state: missingDifficulty },
+      { ...base, state: missingElapsed },
+      { ...base, state: missingScheduled },
+      { ...base, state: missingSeenInPasture },
+      { ...base, state: { ...base.state, stability: -0.5 } },
+      { ...base, state: { ...base.state, difficulty: -1 } },
+      { ...base, state: { ...base.state, fsrsState: "unknown" } },
+      { ...base, state: { ...base.state, dueDate: 123 } },
+      { ...base, state: { ...base.state, dueDate: "not-a-date" } },
+      { ...base, state: { ...base.state, dueDate: "2026-02-30" } },
+      { ...base, state: { ...base.state, lastReview: "not-a-date" } },
+      { ...base, state: { ...base.state, firstSeen: "2026-02-29" } },
+      { ...base, state: { ...base.state, hiddenSince: "not-a-date" } },
+      { ...base, state: { ...base.state, learningStep: -1 } },
+      { ...base, state: { ...base.state, stepStartedAt: "123" } },
+    ];
+    for (const bad of malformedEntries) {
+      expect(shouldDeleteOrphanedQueue(JSON.stringify([bad])), JSON.stringify(bad)).toBe(true);
+    }
+
     expect(shouldDeleteOrphanedQueue(LIVE_QUEUE_JSON)).toBe(false);
+    // Also accept a freshly initialised ReviewState (null nullable dates) and
+    // an in-learning ReviewState with non-null learningStep/stepStartedAt/hiddenSince.
+    expect(
+      shouldDeleteOrphanedQueue(
+        JSON.stringify([
+          { ...base, state: initialReviewState(new Date("2026-06-01T00:00:00Z")) },
+        ]),
+      ),
+    ).toBe(false);
+    expect(
+      shouldDeleteOrphanedQueue(
+        JSON.stringify([
+          {
+            ...base,
+            state: {
+              ...base.state,
+              fsrsState: "learning",
+              learningStep: 0,
+              stepStartedAt: 1_750_000_000_000,
+              hiddenSince: "2026-05-15",
+            },
+          },
+        ]),
+      ),
+    ).toBe(false);
   });
 
-  it("clears orphaned IDB queues when localStorage holds an empty array [], malformed JSON, or empty/array state", async () => {
+  it("clears orphaned IDB queues when localStorage holds an empty array [], malformed JSON, empty/array state, missing stability/difficulty, or invalid dueDate", async () => {
+    const base = makeLiveQueueEntry(1);
+    const { stability: _s, ...withoutStability } = base.state;
+    const { difficulty: _d, ...withoutDifficulty } = base.state;
     const emptyStateMirror = JSON.stringify([
       { id: 1, cardType: "name", subjectKey: "1", state: {} },
     ]);
     const arrayStateMirror = JSON.stringify([
       { id: 1, cardType: "name", subjectKey: "1", state: [] },
     ]);
-    for (const mirror of ["[]", "{malformed", "{}", "[null]", emptyStateMirror, arrayStateMirror]) {
+    const missingStabilityMirror = JSON.stringify([{ ...base, state: withoutStability }]);
+    const missingDifficultyMirror = JSON.stringify([{ ...base, state: withoutDifficulty }]);
+    const invalidDueDateMirror = JSON.stringify([
+      { ...base, state: { ...base.state, dueDate: "not-a-date" } },
+    ]);
+    for (const mirror of [
+      "[]",
+      "{malformed",
+      "{}",
+      "[null]",
+      emptyStateMirror,
+      arrayStateMirror,
+      missingStabilityMirror,
+      missingDifficultyMirror,
+      invalidDueDateMirror,
+    ]) {
       await __resetForTests();
       stubStorage.clear();
       await clearAllKv();

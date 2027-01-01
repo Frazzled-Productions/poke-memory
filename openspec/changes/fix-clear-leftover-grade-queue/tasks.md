@@ -1,6 +1,6 @@
 ## 1. Implementation
 
-- [x] 1.1 Add `PENDING_QUEUE_SWEEP_FLAG_KEY`, pure `shouldDeleteOrphanedQueue` (validating full `CardState` fields so absent, `[]`, `{}`/`[]` states, and malformed JSON are treated as orphaned), and atomic `sweepOrphanedPendingQueueOnce` (revalidating ownership and `localStorage` queue state inside the transaction before deletion and explicitly aborting `tx` on synchronous `store.delete` throw) in `lib/idb/db.ts`.
+- [x] 1.1 Add `PENDING_QUEUE_SWEEP_FLAG_KEY`, pure `shouldDeleteOrphanedQueue` (validating every required `ReviewState` field including finite `stability`/`difficulty` and calendar-valid ISO dates so absent, `[]`, malformed JSON, missing required fields, and invalid dates are treated as orphaned), and atomic `sweepOrphanedPendingQueueOnce` (revalidating ownership and `localStorage` queue state inside the transaction before deletion and explicitly aborting `tx` on synchronous `store.delete` throw) in `lib/idb/db.ts`.
 - [x] 1.2 Call `sweepOrphanedPendingQueueOnce()` alongside `migrateFromLocalStorage()` in `components/IdbMigration.tsx`.
 - [x] 1.3 Clear any orphaned IndexedDB pending-grade queue (failing closed on error) on the `ownerUserId === null` branch in `lib/sync/guardAccountSwitch.ts`.
 

@@ -1,4 +1,5 @@
 import { openDB, type IDBPDatabase } from "idb";
+import { isKnownCardType } from "@/lib/review/card-shape";
 import { KEY_REVIEW_SESSION, KEY_GRADE_LOG, KEY_PENDING_GRADE_QUEUE } from "@/lib/storage/keys";
 import { pageIsStale, storedOwner, switchUnderWay } from "@/lib/sync/deviceOwner";
 
@@ -530,12 +531,36 @@ export async function migrateFromLocalStorage(): Promise<void> {
 
 export const PENDING_QUEUE_SWEEP_FLAG_KEY = "pending_queue_sweep_v1";
 
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const FSRS_STATE_LABELS = new Set(["new", "learning", "review", "relearning"]);
+
+function isNonNegativeFinite(value: unknown): boolean {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isIsoCalendarDate(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const match = ISO_DATE_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
 function isLivePendingQueueEntry(item: unknown): boolean {
   if (typeof item !== "object" || item === null || Array.isArray(item)) return false;
   const rec = item as Record<string, unknown>;
   if (
-    (typeof rec.id !== "number" && typeof rec.id !== "string") ||
+    typeof rec.id !== "number" ||
+    !Number.isFinite(rec.id) ||
     typeof rec.cardType !== "string" ||
+    !isKnownCardType(rec.cardType) ||
     typeof rec.subjectKey !== "string" ||
     rec.subjectKey.length === 0 ||
     typeof rec.state !== "object" ||
@@ -546,16 +571,21 @@ function isLivePendingQueueEntry(item: unknown): boolean {
   }
   const state = rec.state as Record<string, unknown>;
   return (
-    typeof state.dueDate === "string" &&
-    state.dueDate.length > 0 &&
-    typeof state.reps === "number" &&
-    Number.isFinite(state.reps) &&
-    state.reps >= 0 &&
-    typeof state.lapses === "number" &&
-    Number.isFinite(state.lapses) &&
-    state.lapses >= 0 &&
-    (state.lastReview === null || typeof state.lastReview === "string") &&
-    (state.firstSeen === null || typeof state.firstSeen === "string")
+    isNonNegativeFinite(state.stability) &&
+    isNonNegativeFinite(state.difficulty) &&
+    isNonNegativeFinite(state.elapsedDays) &&
+    isNonNegativeFinite(state.scheduledDays) &&
+    isNonNegativeFinite(state.reps) &&
+    isNonNegativeFinite(state.lapses) &&
+    typeof state.fsrsState === "string" &&
+    FSRS_STATE_LABELS.has(state.fsrsState) &&
+    isIsoCalendarDate(state.dueDate) &&
+    (state.lastReview === null || isIsoCalendarDate(state.lastReview)) &&
+    (state.firstSeen === null || isIsoCalendarDate(state.firstSeen)) &&
+    (state.learningStep === null || isNonNegativeFinite(state.learningStep)) &&
+    (state.stepStartedAt === null || isNonNegativeFinite(state.stepStartedAt)) &&
+    (state.hiddenSince === null || isIsoCalendarDate(state.hiddenSince)) &&
+    typeof state.seenInPasture === "boolean"
   );
 }
 
