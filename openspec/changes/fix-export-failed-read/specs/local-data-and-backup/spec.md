@@ -48,9 +48,14 @@ and Settings SHALL show `settings.backup.exportFailed` as an inline `role="alert
 - **WHEN** a user in `ja`, `zh-Hans`, or `zh-Hant` clicks Export and `exportProgress` returns `{ ok: false, reason: "read-failed" }`
 - **THEN** Settings renders the locale's translated `settings.backup.exportFailed` message in a `role="alert"` element, and a subsequent successful Export clears the alert
 
+#### Scenario: Present non-string IndexedDB record
+
+- **WHEN** IndexedDB holds a present non-string value (such as an object, number, `null`, or stored `undefined`) under the review session key and `localStorage` is absent
+- **THEN** `idbTryGet` returns `{ status: "corrupt" }`, `exportProgress` downloads nothing and returns `{ ok: false, reason: "read-failed" }`, and Settings renders `settings.backup.exportFailed` in a `role="alert"` element in the active locale
+
 #### Scenario: Seeded read-state combinations
 
-- **WHEN** 250 deterministic seeded combinations vary IndexedDB status, IndexedDB presence, earlier-failure fallback state, and localStorage state in `resolveSessionForExport`
+- **WHEN** 250 deterministic seeded combinations vary IndexedDB status (including `corrupt`), IndexedDB presence, earlier-failure fallback state, and localStorage state in `resolveSessionForExport`
 - **THEN** every outcome matches the independent oracle and no reviewed card from a readable store is ever silently dropped
 
-Source: `lib/review/persistence.ts` (`resolveSessionForExport`, `readSessionForExport`), `lib/backup/io.ts` (`exportProgress`), `app/settings/page.tsx` (`handleExport`), `messages/{en,ja,zh-Hans,zh-Hant,xx-pseudo}.json`, `lib/backup/export.invariant.test.ts`, `app/settings/page.test.tsx`.
+Source: `lib/idb/db.ts` (`idbReadKey`, `idbTryGet`), `lib/review/persistence.ts` (`resolveSessionForExport`, `readSessionForExport`), `lib/backup/io.ts` (`exportProgress`), `app/settings/page.tsx` (`handleExport`), `messages/{en,ja,zh-Hans,zh-Hant,xx-pseudo}.json`, `lib/idb/db.test.ts`, `lib/backup/export.invariant.test.ts`, `app/settings/page.test.tsx`, `app/settings/export.test.tsx`.

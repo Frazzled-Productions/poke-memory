@@ -1,7 +1,18 @@
 import type { ReviewableCard, DailyLimits, PerTypeLimits } from "@/lib/review/session";
 import { DEFAULT_LIMITS } from "@/lib/review/session";
 import { Subject } from "@/lib/cards/subjectKey";
-import { idbGet, idbReconnect, idbSet, idbTryGet, idbTrySet, idbTurnOff, idbUpdateKey, isIdbAvailable, openAppDb } from "@/lib/idb/db";
+import {
+  idbGet,
+  idbReconnect,
+  idbSet,
+  idbTryGet,
+  idbTrySet,
+  idbTurnOff,
+  idbUpdateKey,
+  isIdbAvailable,
+  openAppDb,
+  type IdbTryGetResult,
+} from "@/lib/idb/db";
 import { KEY_REVIEW_SESSION } from "@/lib/storage/keys";
 import { pageIsStale } from "@/lib/sync/deviceOwner";
 import { isBaseCardShaped, isNonNullObject } from "@/lib/review/card-shape";
@@ -343,9 +354,7 @@ function covers(held: SavedSession | null, stored: SavedSession): boolean {
 }
 
 export type ExportSessionReadInput = {
-  idb:
-    | { status: "ok"; value: string | null }
-    | { status: "failed" | "unavailable" };
+  idb: IdbTryGetResult;
   hasIndexedDB: boolean;
   idbWasAvailable: boolean;
   ls: { ok: true; raw: string | null } | { ok: false };
@@ -374,6 +383,8 @@ function parseLsForExport(
  * Guarantees that a failed, unavailable, corrupt, or split-brain store read
  * never silently collapses to an empty or partial backup:
  *   - Persistent IndexedDB read failure (`failed`) fails closed.
+ *   - Present non-string IndexedDB record (`corrupt`) fails closed instead of
+ *     being mistaken for a missing record.
  *   - IndexedDB open failure (`unavailable`) fails closed whenever the browser
  *     supports IndexedDB (matching `archiveUserData`), and falls back to
  *     localStorage only when IndexedDB does not exist at all.
@@ -388,6 +399,10 @@ export function resolveSessionForExport(
   const { idb } = input;
   if (idb.status === "failed") {
     return { ok: false, reason: "idb-failed" };
+  }
+
+  if (idb.status === "corrupt") {
+    return { ok: false, reason: "corrupt" };
   }
 
   if (idb.status !== "ok") {

@@ -265,6 +265,37 @@ describe("exportProgress - failed read safety (#2474, real fake-indexeddb)", () 
     expect(anchorClick).not.toHaveBeenCalled();
   });
 
+  it("downloads nothing when IndexedDB holds a present non-string object record and localStorage is absent", async () => {
+    const db = await openAppDb();
+    await db.put(
+      STORE_KV,
+      { cards: [makeReviewedCard(1, 3)], limits: DEFAULT_LIMITS },
+      KEY_REVIEW_SESSION,
+    );
+
+    const result = await exportProgress();
+    expect(result).toEqual({ ok: false, reason: "read-failed" });
+    expect(createObjectUrlSpy).not.toHaveBeenCalled();
+    expect(anchorClick).not.toHaveBeenCalled();
+    expect(capturedBlob).toBeUndefined();
+    expect(isIdbAvailable(KEY_REVIEW_SESSION)).toBe(true);
+  });
+
+  it.each([
+    ["null", null],
+    ["number", 42],
+    ["undefined", undefined],
+  ])("downloads nothing when IndexedDB holds a present %s record and localStorage is absent", async (_label, corruptValue) => {
+    const db = await openAppDb();
+    await db.put(STORE_KV, corruptValue, KEY_REVIEW_SESSION);
+
+    const result = await exportProgress();
+    expect(result).toEqual({ ok: false, reason: "read-failed" });
+    expect(createObjectUrlSpy).not.toHaveBeenCalled();
+    expect(anchorClick).not.toHaveBeenCalled();
+    expect(capturedBlob).toBeUndefined();
+  });
+
   it("downloads nothing when IndexedDB cannot be opened on a browser that supports IndexedDB", async () => {
     await saveSession({
       cards: [makeReviewedCard(1, 3)],
@@ -404,7 +435,7 @@ describe("resolveSessionForExport - deterministic seeded invariants (250 seeds)"
     for (let seed = 1; seed <= SEEDS; seed++) {
       const rng = mulberry32(seed * 7919);
 
-      const idbMode = Math.floor(rng() * 5); // 0=ok(null), 1=ok(valid), 2=ok(corrupt), 3=failed, 4=unavailable
+      const idbMode = Math.floor(rng() * 6); // 0=ok(null), 1=ok(valid), 2=ok(corrupt json), 3=failed, 4=unavailable, 5=corrupt non-string
       const hasIndexedDB = rng() < 0.7;
       const idbWasAvailable = rng() < 0.5;
       const lsMode = Math.floor(rng() * 4); // 0=null, 1=valid, 2=corrupt, 3=throws
@@ -419,7 +450,9 @@ describe("resolveSessionForExport - deterministic seeded invariants (250 seeds)"
               ? { status: "ok", value: "{corrupt" }
               : idbMode === 3
                 ? { status: "failed" }
-                : { status: "unavailable" };
+                : idbMode === 4
+                  ? { status: "unavailable" }
+                  : { status: "corrupt" };
 
       const lsSession = lsMode === 1 ? randomSession(rng) : null;
       const ls: ExportSessionReadInput["ls"] =
@@ -438,8 +471,9 @@ describe("resolveSessionForExport - deterministic seeded invariants (250 seeds)"
         // Invariant 1: never succeeds when IDB failed or unavailable on an IDB-capable browser.
         expect(idbMode).not.toBe(3);
         if (idbMode === 4) expect(hasIndexedDB).toBe(false);
-        // Invariant 2: never succeeds when IDB holds corrupt JSON.
+        // Invariant 2: never succeeds when IDB holds corrupt JSON or a non-string record.
         expect(idbMode).not.toBe(2);
+        expect(idbMode).not.toBe(5);
         // Invariant 3: never drops any reviewed card from IDB when IDB held a valid session.
         if (idbSession !== null) {
           expect(oracleCovers(result.session, idbSession)).toBe(true);
@@ -461,6 +495,8 @@ describe("resolveSessionForExport - deterministic seeded invariants (250 seeds)"
         // Invariant 5: failure reason must match the exact oracle cause.
         if (idbMode === 3) {
           expect(result.reason).toBe("idb-failed");
+        } else if (idbMode === 5) {
+          expect(result.reason).toBe("corrupt");
         } else if (idbMode === 4 && hasIndexedDB) {
           expect(result.reason).toBe("idb-unavailable");
         } else if (idbMode === 2) {
