@@ -1,7 +1,7 @@
 import type { ReviewableCard, DailyLimits, PerTypeLimits } from "@/lib/review/session";
 import { DEFAULT_LIMITS } from "@/lib/review/session";
 import { Subject } from "@/lib/cards/subjectKey";
-import { idbGet, idbReconnect, idbSet, idbTryGet, idbTrySet, idbTurnOff, idbUpdateKey, isIdbAvailable, openAppDb } from "@/lib/idb/db";
+import { idbGet, idbReconnect, idbSet, idbTryGet, idbTrySet, idbTryUpdateKey, idbTurnOff, isIdbAvailable } from "@/lib/idb/db";
 import { KEY_REVIEW_SESSION } from "@/lib/storage/keys";
 import { pageIsStale } from "@/lib/sync/deviceOwner";
 import { isBaseCardShaped, isNonNullObject } from "@/lib/review/card-shape";
@@ -525,12 +525,43 @@ function saveSessionToLocalStorage(session: SavedSession): SaveResult {
   return result;
 }
 
+type StrictSessionRead =
+  | { ok: true; session: SavedSession | null }
+  | { ok: false };
+
+function readLocalStorageSessionStrict(): StrictSessionRead {
+  let lsRaw: string | null = null;
+  try {
+    lsRaw = window.localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return { ok: true, session: null };
+  }
+  if (lsRaw === null) return { ok: true, session: null };
+  const parsed = parseSession(lsRaw);
+  return parsed === null ? { ok: false } : { ok: true, session: parsed };
+}
+
+function parseAtomicCurrentSession(raw: unknown): StrictSessionRead {
+  if (raw === undefined) {
+    return readLocalStorageSessionStrict();
+  }
+  if (typeof raw !== "string") {
+    return { ok: false };
+  }
+  const parsed = parseSession(raw);
+  return parsed === null ? { ok: false } : { ok: true, session: parsed };
+}
+
 async function mergeSessionFallbackLS(
   merge: (current: SavedSession | null) => SavedSession,
 ): Promise<MergeSessionResult> {
   const found = await lookAtSession();
   if (found.kind === "unseen") return { ok: false, reason: "unseen" };
   if (pageIsStale()) return { ok: false, reason: "unknown" };
+  if (!readLocalStorageSessionStrict().ok) {
+    console.warn("[poke-memory] mergeSessionAtomic: corrupt localStorage session, aborting merge");
+    return { ok: false, reason: "unknown" };
+  }
   const before = found.session;
   const after = merge(before);
   const saved = saveSessionToLocalStorage(after);
@@ -585,6 +616,10 @@ export async function saveSession(session: SavedSession): Promise<SaveResult> {
  *   - If the `merge` callback throws, aborts the transaction and rethrows the
  *     error without retrying on different data, disabling IDB, or writing
  *     localStorage.
+ *   - If stored session data in IndexedDB or localStorage is present but
+ *     malformed (unparseable JSON, invalid schema, or a non-string IDB record),
+ *     aborts and returns `{ ok: false, reason: "unknown" }` without treating
+ *     corrupt progress as absent, overwriting storage, or advancing cursors.
  *   - If opening, reading, or committing the IDB transaction fails on an
  *     IndexedDB-capable browser, aborts and returns `{ ok: false, reason: "unknown" }`
  *     without disabling IDB, writing stale localStorage, or advancing cursors.
@@ -609,9 +644,13 @@ export async function mergeSessionAtomic(
     let mergeThrew = false;
     let mergeError: unknown;
     try {
-      const db = await openAppDb();
-      const outcome = await idbUpdateKey<MergeSessionResult>(db, STORAGE_KEY, (raw) => {
-        const before = typeof raw === "string" ? parseSession(raw) : loadSessionLS();
+      const outcome = await idbTryUpdateKey<MergeSessionResult>(STORAGE_KEY, (raw) => {
+        const current = parseAtomicCurrentSession(raw);
+        if (!current.ok) {
+          console.warn("[poke-memory] mergeSessionAtomic: corrupt session record, aborting merge");
+          return { action: "abort", result: { ok: false, reason: "unknown" } };
+        }
+        const before = current.session;
         let after: SavedSession;
         try {
           after = merge(before);

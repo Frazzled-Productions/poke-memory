@@ -158,6 +158,30 @@ export async function idbUpdateKey<T>(
   return outcome.result;
 }
 
+/**
+ * Opens the app DB and runs `idbUpdateKey` without disabling `idbAvailable`
+ * if `openAppDb()` rejects transiently (e.g. during an atomic sync merge on an
+ * IndexedDB-capable browser, where flipping `idbAvailable = false` would hide
+ * existing IDB progress on subsequent reads and merges).
+ */
+export async function idbTryUpdateKey<T>(
+  key: string,
+  compute: (raw: unknown) =>
+    | { action: "put"; value: string; result: T }
+    | { action: "keep"; result: T }
+    | { action: "abort"; result: T },
+): Promise<T> {
+  const wasAvailable = idbAvailable;
+  let db: IDBPDatabase;
+  try {
+    db = await openAppDb();
+  } catch (err) {
+    idbAvailable = wasAvailable;
+    throw err;
+  }
+  return idbUpdateKey(db, key, compute);
+}
+
 /** Gets a value from the kv store. Returns null when unavailable or missing. */
 export async function idbGet(key: string): Promise<string | null> {
   if (typeof window === "undefined" || !isIdbAvailable(key)) return null;

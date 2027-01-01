@@ -744,9 +744,18 @@ describe("mergeSessionAtomic (#2481)", () => {
     warn.mockRestore();
   });
 
-  it("aborts without writing localStorage when openAppDb rejects on an IndexedDB-capable browser", async () => {
+  it("aborts without disabling IDB, writing localStorage, or hiding progress on an actual indexedDB.open rejection", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.spyOn(idbModule, "openAppDb").mockRejectedValueOnce(new DOMException("IDB broken"));
+    await saveGradedIdbOnlySession(4);
+    // Close the cached DB connection without wiping IDB data so the next
+    // mergeSessionAtomic executes a real indexedDB.open() call (hitting db.ts:77).
+    await __resetForTests();
+
+    const origOpen = indexedDB.open.bind(indexedDB);
+    // Asking fake-indexeddb to open the existing v2 database at v1 triggers a
+    // genuine asynchronous IDBOpenDBRequest VersionError rejection through
+    // idb's openDB() and lib/idb/db.ts:77.
+    vi.spyOn(indexedDB, "open").mockImplementationOnce((name) => origOpen(name, 1));
 
     const mergeFn = vi.fn(() => ({
       cards: [makeNameCard()],
@@ -757,7 +766,58 @@ describe("mergeSessionAtomic (#2481)", () => {
     expect(result).toEqual({ ok: false, reason: "unknown" });
     expect(mergeFn).not.toHaveBeenCalled();
     expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+    // Crucial: lib/idb/db.ts:77 must NOT leave IDB disabled for the open page.
+    expect(idbModule.isIdbAvailable("poke-memory:review-session:v1")).toBe(true);
     expect(warn).toHaveBeenCalled();
+
+    // Existing IDB progress must remain readable and the next atomic merge must succeed.
+    const intact = await loadSession();
+    expect(intact?.cards[0].state.reps).toBe(4);
+    const recovered = await mergeSessionAtomic((current) => {
+      expect(current?.cards[0].state.reps).toBe(4);
+      return current!;
+    });
+    expect(recovered.ok).toBe(true);
+    warn.mockRestore();
+  });
+
+  it("fails closed without invoking merge or overwriting storage when IDB holds malformed JSON or non-string data", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const db = await idbModule.openAppDb();
+
+    for (const corruptValue of ["{not-valid-json", '{"cards":"bad"}', { corrupt: true }]) {
+      await db.put(idbModule.STORE_KV, corruptValue, "poke-memory:review-session:v1");
+      const mergeFn = vi.fn(() => ({ cards: [makeNameCard()], limits: defaultLimits }));
+
+      const result = await mergeSessionAtomic(mergeFn);
+
+      expect(result).toEqual({ ok: false, reason: "unknown" });
+      expect(mergeFn).not.toHaveBeenCalled();
+      expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+      expect(await db.get(idbModule.STORE_KV, "poke-memory:review-session:v1")).toEqual(corruptValue);
+    }
+
+    warn.mockRestore();
+  });
+
+  it("fails closed when IDB is absent or unavailable and localStorage holds malformed JSON", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    window.localStorage.setItem("poke-memory:review-session:v1", "{truncated-ls");
+
+    const mergeFn = vi.fn(() => ({ cards: [makeNameCard()], limits: defaultLimits }));
+    const idbAbsentResult = await mergeSessionAtomic(mergeFn);
+
+    expect(idbAbsentResult).toEqual({ ok: false, reason: "unknown" });
+    expect(mergeFn).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBe("{truncated-ls");
+
+    // Also fail closed on the no-IndexedDB fallback path.
+    vi.stubGlobal("indexedDB", undefined);
+    const fallbackResult = await mergeSessionAtomic(mergeFn);
+
+    expect(fallbackResult).toEqual({ ok: false, reason: "unknown" });
+    expect(mergeFn).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBe("{truncated-ls");
     warn.mockRestore();
   });
 
