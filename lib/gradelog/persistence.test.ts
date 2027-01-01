@@ -874,6 +874,193 @@ describe("IndexedDB write failure fallback and reload recovery (#2336)", () => {
     expect(afterReload.map((e) => e.subjectKey)).toEqual(["1", "25", "7", "150"]);
   });
 
+  it("preserves both tab A's committed append and tab B's concurrent append to an authoritative fallback across reload (#2336)", async () => {
+    let clock = 1_750_000_018_000;
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      clock += 100;
+      return clock;
+    });
+
+    const e1: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 4,
+      cardType: "name",
+      subjectKey: "1",
+      occurredAt: 1_750_000_017_000,
+    };
+    const e2Stale: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 2,
+      cardType: "name",
+      subjectKey: "25",
+      occurredAt: 1_750_000_017_100,
+    };
+
+    // IDB starts with [e1, e2Stale], then a shrinking saveGradeLog([e1]) fails
+    // IDB and leaves an authoritative fallback in localStorage.
+    await saveGradeLog([e1, e2Stale]);
+    const failSaveSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("Simulated IDB put failure", "UnknownError");
+    });
+    await saveGradeLog([e1]);
+    failSaveSpy.mockRestore();
+
+    // Reload Tab A so IDB is healthy again while localStorage holds the
+    // authoritative fallback { entries: [e1], authoritative: true }.
+    await __resetForTests();
+    invalidateGradeLogCache();
+    const authFallbackRaw = lsStore.get(KEY);
+    expect(authFallbackRaw).toBeDefined();
+    const authFallbackParsed = JSON.parse(authFallbackRaw!) as {
+      v: number;
+      entries: GradeLogEntry[];
+      tombstones: number[];
+      authoritative: boolean;
+      replacementId?: string;
+    };
+    expect(authFallbackParsed.authoritative).toBe(true);
+
+    // Tab B (running in fallback mode) appends e4 to that authoritative fallback
+    // WHILE Tab A's appendGradeEntry(e3) IDB commit is in flight.
+    const tabBEntry: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 5,
+      cardType: "name",
+      subjectKey: "150",
+      occurredAt: clock + 50,
+    };
+
+    const origPut = IDBObjectStore.prototype.put;
+    const putSpy = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementationOnce(function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["put"]>) {
+        // Simulate Tab B appending to the authoritative fallback mid-commit.
+        lsStore.set(
+          KEY,
+          JSON.stringify({
+            ...authFallbackParsed,
+            entries: [...authFallbackParsed.entries, tabBEntry],
+          }),
+        );
+        return origPut.apply(this, args);
+      });
+
+    const tabAEntry = await appendGradeEntry({
+      date: "2026-05-09",
+      grade: 4,
+      cardType: "name",
+      subjectKey: "7",
+    });
+    putSpy.mockRestore();
+    expect(tabAEntry).not.toBeNull();
+
+    // Same-page read MUST preserve e1, Tab A's committed append ("7"), and
+    // Tab B's concurrent fallback append ("150"), while keeping stale "25" gone.
+    const samePage = await loadGradeLog();
+    expect(samePage.map((e) => e.subjectKey)).toEqual(["1", "150", "7"]);
+
+    // Reload MUST NOT replace IDB with Tab B's authoritative fallback and lose "7".
+    await __resetForTests();
+    invalidateGradeLogCache();
+    const afterReload = await loadGradeLog();
+    expect(afterReload.map((e) => e.subjectKey)).toEqual(["1", "150", "7"]);
+
+    // A subsequent IDB write after reload must also keep all three entries.
+    const afterWrite = await appendGradeEntry({
+      date: "2026-05-09",
+      grade: 4,
+      cardType: "name",
+      subjectKey: "4",
+    });
+    expect(afterWrite).not.toBeNull();
+    await __resetForTests();
+    invalidateGradeLogCache();
+    const finalLog = await loadGradeLog();
+    expect(finalLog.map((e) => e.subjectKey)).toEqual(["1", "150", "7", "4"]);
+  });
+
+  it("downgrades to a merged non-authoritative fallback if the follow-up IDB reconcile fails after a concurrent authoritative append (#2336)", async () => {
+    let clock = 1_750_000_019_000;
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      clock += 100;
+      return clock;
+    });
+
+    const e1: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 4,
+      cardType: "name",
+      subjectKey: "1",
+      occurredAt: 1_750_000_018_000,
+    };
+    const e2Stale: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 2,
+      cardType: "name",
+      subjectKey: "25",
+      occurredAt: 1_750_000_018_100,
+    };
+
+    await saveGradeLog([e1, e2Stale]);
+    const failSaveSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("Simulated IDB put failure", "UnknownError");
+    });
+    await saveGradeLog([e1]);
+    failSaveSpy.mockRestore();
+
+    await __resetForTests();
+    invalidateGradeLogCache();
+    const authFallbackParsed = JSON.parse(lsStore.get(KEY)!) as {
+      v: number;
+      entries: GradeLogEntry[];
+      tombstones: number[];
+      authoritative: boolean;
+      replacementId?: string;
+    };
+
+    const tabBEntry: GradeLogEntry = {
+      date: "2026-05-09",
+      grade: 5,
+      cardType: "name",
+      subjectKey: "150",
+      occurredAt: clock + 50,
+    };
+
+    const origPut = IDBObjectStore.prototype.put;
+    const putSpy = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementationOnce(function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["put"]>) {
+        // Tab B appends to authoritative fallback while Tab A's first commit is in flight.
+        lsStore.set(
+          KEY,
+          JSON.stringify({
+            ...authFallbackParsed,
+            entries: [...authFallbackParsed.entries, tabBEntry],
+          }),
+        );
+        return origPut.apply(this, args);
+      })
+      .mockImplementationOnce(() => {
+        // Follow-up reconcile IDB write fails.
+        throw new DOMException("Simulated follow-up IDB failure", "UnknownError");
+      });
+
+    const tabAEntry = await appendGradeEntry({
+      date: "2026-05-09",
+      grade: 4,
+      cardType: "name",
+      subjectKey: "7",
+    });
+    putSpy.mockRestore();
+    expect(tabAEntry).not.toBeNull();
+
+    // Even after the follow-up IDB write failed, reload must preserve both "7" and "150".
+    await __resetForTests();
+    invalidateGradeLogCache();
+    const afterReload = await loadGradeLog();
+    expect(afterReload.map((e) => e.subjectKey)).toEqual(["1", "150", "7"]);
+  });
+
   it("does not resurrect removed entries after reload when a shrinking saveGradeLog hits an IDB write failure", async () => {
     const first: GradeLogEntry = {
       date: "2026-05-09",

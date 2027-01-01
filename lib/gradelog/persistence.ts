@@ -13,6 +13,7 @@ import { readLocalStorage } from "@/lib/storage/readLocalStorage";
 import { pageIsStale } from "@/lib/sync/deviceOwner";
 import {
   buildNextFallbackRecord,
+  reconcileConcurrentAuthoritativeFallback,
   reconcileGradeLogStores,
   resolveFallbackBase,
   type FallbackUpdateMeta,
@@ -199,6 +200,7 @@ function parseFallbackRecord(raw: string): GradeLogFallbackRecord | null {
           entries,
           tombstones: obj.tombstones as number[],
           authoritative: obj.authoritative,
+          ...(typeof obj.replacementId === "string" ? { replacementId: obj.replacementId } : {}),
         };
       }
     }
@@ -344,6 +346,13 @@ type AtomicUpdateResult = {
   written: boolean;
 };
 
+let replacementSeq = 0;
+
+function nextReplacementId(): string {
+  replacementSeq += 1;
+  return `${Date.now()}-${replacementSeq}`;
+}
+
 /**
  * Runs an atomic read-modify-write against IndexedDB (single `readwrite`
  * transaction on `STORE_KV`, serialised by IDB across all tabs) or falls back
@@ -360,7 +369,7 @@ async function atomicUpdateGradeLog(
   if (isIdbAvailable(STORAGE_KEY)) {
     try {
       const db = await openAppDb();
-      const { current, finalLog, write, lsRawBefore, needsWrite } = await idbUpdateKey(
+      const { current, finalLog, write, lsRawBefore, lsFallback, needsWrite } = await idbUpdateKey(
         db,
         STORAGE_KEY,
         (raw) => {
@@ -378,6 +387,7 @@ async function atomicUpdateGradeLog(
             finalLog: write ? next : current,
             write,
             lsRawBefore,
+            lsFallback,
             needsWrite,
           };
           return needsWrite
@@ -385,15 +395,68 @@ async function atomicUpdateGradeLog(
             : { action: "keep", result };
         },
       );
-      const concurrentLsChange = needsWrite
+      let latestFinalLog = finalLog;
+      let concurrentLsChange = needsWrite
         ? finalizeFallbackAfterIdbCommit(lsRawBefore)
         : readRawFallbackLS() !== lsRawBefore;
+
+      if (concurrentLsChange && needsWrite) {
+        // A concurrent tab updated the localStorage fallback while our IDB
+        // commit was in flight. If that fallback is authoritative, leaving it
+        // untouched would cause reload to replace IDB with the fallback and
+        // lose our committed append (#2336). Reconcile both writes into IDB
+        // (or downgrade into localStorage if the follow-up IDB commit fails).
+        let prevFallback = lsFallback;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const lsRawNow = readRawFallbackLS();
+          const lsNow = lsRawNow !== null ? parseFallbackRecord(lsRawNow) : null;
+          if (lsNow === null || !lsNow.authoritative) break;
+
+          const reconciledFallback = reconcileConcurrentAuthoritativeFallback({
+            committedIdbLog: latestFinalLog,
+            appliedBefore: prevFallback,
+            concurrentLs: lsNow,
+            committedMeta: meta,
+          });
+          try {
+            await idbUpdateKey(db, STORAGE_KEY, (rawNow) => {
+              const idbNow = typeof rawNow === "string" ? parseGradeLog(rawNow) : latestFinalLog;
+              const nextRecord = reconcileConcurrentAuthoritativeFallback({
+                committedIdbLog: idbNow,
+                appliedBefore: prevFallback,
+                concurrentLs: lsNow,
+                committedMeta: meta,
+              });
+              latestFinalLog = nextRecord.entries;
+              return {
+                action: "put",
+                value: JSON.stringify(nextRecord.entries),
+                result: undefined,
+              };
+            });
+            concurrentLsChange = finalizeFallbackAfterIdbCommit(lsRawNow);
+            prevFallback = lsNow;
+            if (!concurrentLsChange) break;
+          } catch (reconcileErr) {
+            console.warn(
+              "[poke-memory] concurrent authoritative fallback reconcile failed, updating localStorage:",
+              reconcileErr,
+            );
+            idbTurnOff(STORAGE_KEY);
+            saveGradeLogLS(reconciledFallback);
+            latestFinalLog = reconciledFallback.entries;
+            concurrentLsChange = true;
+            break;
+          }
+        }
+      }
+
       ensureCacheWindow();
-      cachedGradeLog = concurrentLsChange ? null : finalLog.slice();
+      cachedGradeLog = concurrentLsChange ? null : latestFinalLog.slice();
       if (write) {
         notifyOtherTabs();
       }
-      return { current, next: finalLog, written: write };
+      return { current, next: latestFinalLog, written: write };
     } catch (err) {
       console.warn("[poke-memory] atomic grade log IDB mutation failed, falling back:", err);
       idbTurnOff(STORAGE_KEY);
@@ -507,6 +570,9 @@ function saveGradeLogLS(record: GradeLogFallbackRecord): boolean {
             entries: trimmed,
             tombstones: record.tombstones,
             authoritative: record.authoritative,
+            ...(record.replacementId !== undefined
+              ? { replacementId: record.replacementId }
+              : {}),
           };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     return true;
@@ -714,6 +780,7 @@ export async function saveGradeLog(log: GradeLog): Promise<void> {
       entries: log,
       tombstones: [],
       authoritative: true,
+      replacementId: nextReplacementId(),
     };
     try {
       let concurrentLsChange = false;

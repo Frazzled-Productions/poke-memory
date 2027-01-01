@@ -26,6 +26,13 @@ export type GradeLogFallbackRecord = {
   readonly tombstones: readonly number[];
   /** True when a deliberate full replacement (`saveGradeLog`) supersedes stale IDB. */
   readonly authoritative: boolean;
+  /**
+   * Optional unique token identifying the `saveGradeLog` replacement that
+   * created an authoritative fallback, preserved across subsequent fallback
+   * appends/removals so a healthy tab can tell whether an authoritative
+   * localStorage write built on a replacement it already applied to IDB.
+   */
+  readonly replacementId?: string;
 };
 
 export type FallbackUpdateMeta = {
@@ -156,5 +163,80 @@ export function buildNextFallbackRecord(
     entries,
     tombstones: Array.from(tombstoneSet).sort((a, b) => a - b),
     authoritative: previous?.authoritative ?? false,
+    ...(previous?.replacementId !== undefined ? { replacementId: previous.replacementId } : {}),
+  };
+}
+
+/**
+ * Reconciles a committed IDB log (`committedIdbLog`) against a concurrent
+ * authoritative localStorage fallback (`concurrentLs`) written while the IDB
+ * commit was in flight (#2336).
+ *
+ * - If `appliedBefore` already applied the same authoritative replacement to
+ *   IDB (`appliedBefore.authoritative && appliedBefore.replacementId === concurrentLs.replacementId`),
+ *   stale pre-replacement IDB rows are already gone. Downgrade `concurrentLs`
+ *   to non-authoritative and compute a tombstone-aware multiset join (applying
+ *   any `committedMeta.removedOccurredAt` deletion too) so both tabs' writes
+ *   survive.
+ * - Otherwise `concurrentLs` represents a newer authoritative replacement that
+ *   arrived while this commit was in flight: keep its authority over stale IDB
+ *   rows, while preserving any entry newly appended by this commit
+ *   (`committedMeta.addedOccurredAt`, if not tombstoned by `concurrentLs`).
+ */
+export function reconcileConcurrentAuthoritativeFallback(input: {
+  readonly committedIdbLog: GradeLog;
+  readonly appliedBefore: GradeLogFallbackRecord | null;
+  readonly concurrentLs: GradeLogFallbackRecord;
+  readonly committedMeta?: FallbackUpdateMeta;
+}): GradeLogFallbackRecord {
+  const { committedIdbLog, appliedBefore, concurrentLs, committedMeta } = input;
+  const removed = committedMeta?.removedOccurredAt;
+  const sameReplacement =
+    appliedBefore !== null &&
+    appliedBefore.authoritative &&
+    appliedBefore.replacementId === concurrentLs.replacementId;
+
+  if (sameReplacement) {
+    const tombstoneSet = new Set<number>(concurrentLs.tombstones);
+    if (removed !== undefined) {
+      tombstoneSet.add(removed);
+    }
+    const tombstones = Array.from(tombstoneSet).sort((a, b) => a - b);
+    const filteredEntries =
+      removed !== undefined
+        ? concurrentLs.entries.filter((e) => e.occurredAt !== removed)
+        : concurrentLs.entries;
+    const merged = reconcileGradeLogStores(committedIdbLog, {
+      entries: filteredEntries,
+      tombstones,
+      authoritative: false,
+    });
+    return {
+      entries: merged,
+      tombstones,
+      authoritative: false,
+    };
+  }
+
+  const added = committedMeta?.addedOccurredAt;
+  const addedEntries =
+    added !== undefined && !concurrentLs.tombstones.includes(added)
+      ? committedIdbLog.filter((e) => e.occurredAt === added)
+      : [];
+  const merged =
+    addedEntries.length > 0
+      ? reconcileGradeLogStores(addedEntries, {
+          entries: concurrentLs.entries,
+          tombstones: concurrentLs.tombstones,
+          authoritative: false,
+        })
+      : concurrentLs.entries;
+  return {
+    entries: merged,
+    tombstones: concurrentLs.tombstones,
+    authoritative: true,
+    ...(concurrentLs.replacementId !== undefined
+      ? { replacementId: concurrentLs.replacementId }
+      : {}),
   };
 }

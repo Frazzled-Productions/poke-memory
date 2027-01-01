@@ -3,6 +3,7 @@ import type { Grade } from "@/lib/srs/scheduler";
 import type { GradeLog, GradeLogEntry } from "./persistence";
 import {
   buildNextFallbackRecord,
+  reconcileConcurrentAuthoritativeFallback,
   reconcileGradeLogStores,
   resolveFallbackBase,
   type GradeLogFallbackRecord,
@@ -89,10 +90,93 @@ describe("grade-log fallback reconciliation (#2336)", () => {
     const afterReAdd = buildNextFallbackRecord([e1], afterSecondUndo, { addedOccurredAt: 100 });
     expect(afterReAdd).toEqual({ entries: [e1], tombstones: [200], authoritative: false });
 
-    const afterAuthAppend = buildNextFallbackRecord([e1, e3], record([e1], [], true), {
-      addedOccurredAt: 300,
+    const afterAuthAppend = buildNextFallbackRecord(
+      [e1, e3],
+      { entries: [e1], tombstones: [], authoritative: true, replacementId: "r1" },
+      { addedOccurredAt: 300 },
+    );
+    expect(afterAuthAppend).toEqual({
+      entries: [e1, e3],
+      tombstones: [],
+      authoritative: true,
+      replacementId: "r1",
     });
-    expect(afterAuthAppend).toEqual({ entries: [e1, e3], tombstones: [], authoritative: true });
+  });
+
+  it("reconciles concurrent authoritative fallback writes without losing committed appends or deletions", () => {
+    const e1 = makeEntry(100, { subjectKey: "1" });
+    const e2Stale = makeEntry(200, { subjectKey: "25" });
+    const e3TabA = makeEntry(300, { subjectKey: "7" });
+    const e4TabB = makeEntry(350, { subjectKey: "150" });
+
+    // Same authoritative replacement: Tab A committed [e1, e3TabA] while Tab B
+    // appended e4TabB onto the same replacementId -> downgraded join preserves both.
+    const sameRepl = reconcileConcurrentAuthoritativeFallback({
+      committedIdbLog: [e1, e3TabA],
+      appliedBefore: { entries: [e1], tombstones: [], authoritative: true, replacementId: "r1" },
+      concurrentLs: {
+        entries: [e1, e4TabB],
+        tombstones: [],
+        authoritative: true,
+        replacementId: "r1",
+      },
+      committedMeta: { addedOccurredAt: e3TabA.occurredAt },
+    });
+    expect(sameRepl).toEqual({
+      entries: [e1, e3TabA, e4TabB],
+      tombstones: [],
+      authoritative: false,
+    });
+
+    // Same authoritative replacement when Tab A removed e1 while Tab B appended e4TabB.
+    const sameReplUndo = reconcileConcurrentAuthoritativeFallback({
+      committedIdbLog: [],
+      appliedBefore: { entries: [e1], tombstones: [], authoritative: true, replacementId: "r1" },
+      concurrentLs: {
+        entries: [e1, e4TabB],
+        tombstones: [],
+        authoritative: true,
+        replacementId: "r1",
+      },
+      committedMeta: { removedOccurredAt: e1.occurredAt },
+    });
+    expect(sameReplUndo).toEqual({
+      entries: [e4TabB],
+      tombstones: [e1.occurredAt],
+      authoritative: false,
+    });
+
+    // Brand-new authoritative replacement arrived while Tab A appended e3TabA:
+    // stale e2Stale is dropped while both e3TabA and e4TabB survive.
+    const newerReplWithAppend = reconcileConcurrentAuthoritativeFallback({
+      committedIdbLog: [e1, e2Stale, e3TabA],
+      appliedBefore: null,
+      concurrentLs: {
+        entries: [e1, e4TabB],
+        tombstones: [],
+        authoritative: true,
+        replacementId: "r2",
+      },
+      committedMeta: { addedOccurredAt: e3TabA.occurredAt },
+    });
+    expect(newerReplWithAppend).toEqual({
+      entries: [e1, e3TabA, e4TabB],
+      tombstones: [],
+      authoritative: true,
+      replacementId: "r2",
+    });
+
+    // Brand-new authoritative replacement with no newly appended entry in Tab A.
+    const newerReplNoAppend = reconcileConcurrentAuthoritativeFallback({
+      committedIdbLog: [e1, e2Stale],
+      appliedBefore: null,
+      concurrentLs: { entries: [e1], tombstones: [], authoritative: true },
+    });
+    expect(newerReplNoAppend).toEqual({
+      entries: [e1],
+      tombstones: [],
+      authoritative: true,
+    });
   });
 
   it("selects the right fallback base across idbSnapshot, lsRecord, cachedLog, and empty states", () => {
