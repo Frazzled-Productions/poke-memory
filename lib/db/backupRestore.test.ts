@@ -31,7 +31,7 @@ vi.mock("@/lib/idb/db", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/idb/db")>()),
   isIdbAvailable: () => false,
   idbGet: async () => null,
-  idbSet: async () => undefined,
+  idbSet: async () => "skipped" as const,
   idbDelete: async () => undefined,
   idbTrySet: async () => "unavailable",
 }));

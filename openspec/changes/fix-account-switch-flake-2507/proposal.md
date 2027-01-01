@@ -8,8 +8,9 @@ Two concrete async races caused the flake:
 
 ## What Changes
 
-- `lib/idb/db.ts`: track a monotonic `dbGeneration` counter incremented on `blocking()` close and `__resetForTests()`, and guard `offKeys.add(key)` (in `idbGet`, `idbSet`, `idbDelete`) and the `openAppDb` failure handler so errors from a closed connection generation never poison the fresh generation.
-- `lib/idb/db.test.ts`: add a regression test verifying that stale read/write/delete rejections after a `blocking` connection close do not disable keys on the new generation.
+- `lib/idb/db.ts`: track a monotonic `dbGeneration` counter incremented on `blocking()` close and `__resetForTests()`, guard `offKeys.add(key)` (in `idbGet`, `idbSet`, `idbDelete`) and the `openAppDb` failure handler so errors from a closed connection generation never poison the fresh generation, and return a per-write outcome (`"ok" | "stale" | "failed" | "skipped"`) from `idbSet` so a rejected stale-generation put is never mistaken for success.
+- `lib/review/persistence.ts`: check `idbSet`'s per-write outcome in `saveSession`, retrying once on `"stale"`, falling back to `localStorage` if the current generation disables IndexedDB, and returning explicit `{ ok: false, reason: "unknown" }` with no change event whenever neither store saved durably.
+- `lib/idb/db.test.ts` and `lib/review/persistence.test.ts`: add regression tests verifying that stale read/write/delete rejections after a `blocking` close do not disable keys on the new generation, that `idbSet` reports `"stale"`, and that `saveSession` only reports `{ ok: true }` after a durable write (retrying onto the new IDB generation, falling back to `localStorage` on retry failure, or failing explicitly with zero change events on repeated stale aborts).
 - `components/auth/accountSwitch.test.tsx`: track `AuthProvider` settlement (`useAuth().loading`) and `App`'s `loadSession()` completion (`pendingAppRead`) deterministically; replace all fixed `setTimeout` waits in `settle` and switch-failure tests with deterministic `waitFor` assertions; await `pendingAppRead` before closing IDB in `nextLoad` / `beforeEach` / `afterEach`; add a regression test slowing `authClient.listAccounts` to 50 ms (> the old 30 ms sleep).
 
 ## Capabilities

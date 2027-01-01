@@ -237,9 +237,9 @@ describe("server-side guard - window undefined", () => {
     expect(await idbGet("any-key")).toBeNull();
   });
 
-  it("idbSet returns undefined without throwing when window is undefined", async () => {
+  it("idbSet returns skipped without throwing when window is undefined", async () => {
     const { idbSet } = await import("./db");
-    await expect(idbSet("any-key", "any-val")).resolves.toBeUndefined();
+    await expect(idbSet("any-key", "any-val")).resolves.toBe("skipped");
   });
 
   it("idbDelete returns undefined without throwing when window is undefined", async () => {
@@ -358,9 +358,9 @@ describe("idbSet failure - error-flip on db.put throw", () => {
     vi.unstubAllGlobals();
   });
 
-  it("does not throw when db.put rejects", async () => {
+  it("does not throw and returns failed when db.put rejects", async () => {
     const { idbSet } = await import("./db");
-    await expect(idbSet("any-key", "any-val")).resolves.toBeUndefined();
+    await expect(idbSet("any-key", "any-val")).resolves.toBe("failed");
   });
 
   it("flips idbAvailable to false after db.put throws", async () => {
@@ -370,11 +370,11 @@ describe("idbSet failure - error-flip on db.put throw", () => {
     expect(isIdbAvailable()).toBe(false);
   });
 
-  it("subsequent idbSet calls are no-ops after the flag is flipped", async () => {
+  it("subsequent idbSet calls on the failed key are no-ops and return skipped after the flag is flipped", async () => {
     const { idbSet, isIdbAvailable } = await import("./db");
-    await idbSet("key1", "val1"); // triggers the error and flips the flag
+    await expect(idbSet("key1", "val1")).resolves.toBe("failed"); // triggers the error and flips the key off
     expect(isIdbAvailable()).toBe(false);
-    await expect(idbSet("key2", "val2")).resolves.toBeUndefined();
+    await expect(idbSet("key1", "val2")).resolves.toBe("skipped");
     expect(isIdbAvailable()).toBe(false);
   });
 });
@@ -1078,7 +1078,8 @@ describe("aborted IndexedDB transactions never emit unhandled rejections (#2498,
     rejectGet(new DOMException("db closing", "InvalidStateError"));
     rejectPut(new DOMException("db closing", "InvalidStateError"));
     rejectDelete(new DOMException("db closing", "InvalidStateError"));
-    await Promise.all([inflightGet, inflightSet, inflightDelete]);
+    const [, setOutcome] = await Promise.all([inflightGet, inflightSet, inflightDelete]);
+    expect(setOutcome).toBe("stale");
 
     // None of those keys should be disabled on the new generation.
     expect(isIdbAvailable("k-get")).toBe(true);

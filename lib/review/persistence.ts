@@ -510,12 +510,22 @@ export async function saveSession(session: SavedSession): Promise<SaveResult> {
     return result;
   }
 
-  await idbSet(STORAGE_KEY, json);
+  let outcome = await idbSet(STORAGE_KEY, json);
+  if (outcome === "stale") {
+    // A version-change blocking close superseded the connection mid-put (#2507).
+    // Retry once on the fresh generation; idbSet checks pageIsStale().
+    outcome = await idbSet(STORAGE_KEY, json);
+  }
 
-  // idbSet swallows internal errors without throwing - it just flips
-  // idbAvailable to false. Check after the await so a silently-failed write
-  // falls back to localStorage instead of returning a false-positive ok.
-  if (!isIdbAvailable(STORAGE_KEY)) {
+  const availableAfter = isIdbAvailable(STORAGE_KEY);
+  if (outcome === "ok" && availableAfter) {
+    dispatchStorageEvent(session);
+    return { ok: true };
+  }
+
+  // If the current generation disabled IDB, fall back to localStorage so the
+  // session is durably persisted. Never report ok when neither store saved.
+  if (!availableAfter && !pageIsStale()) {
     const result = saveSessionLS(session);
     if (result.ok) {
       dispatchStorageEvent(session);
@@ -523,8 +533,7 @@ export async function saveSession(session: SavedSession): Promise<SaveResult> {
     return result;
   }
 
-  dispatchStorageEvent(session);
-  return { ok: true };
+  return { ok: false, reason: "unknown" };
 }
 
 /**

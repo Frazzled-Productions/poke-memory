@@ -176,19 +176,33 @@ export function idbTurnOff(key: string): void {
   offKeys.add(key);
 }
 
+type IdbSetOutcome = "ok" | "stale" | "failed" | "skipped";
+
 /**
- * Puts a string value into the kv store. No-ops on failure, and in a page whose
- * device has passed to another account (deviceOwner.ts).
+ * Puts a string value into the kv store and returns the per-write outcome:
+ *   - `"ok"`: durably written to IndexedDB;
+ *   - `"stale"`: rejected after the connection generation advanced on a
+ *     `blocking` version-change close or reset (key availability left intact so
+ *     the caller can retry safely on the new generation or fail explicitly);
+ *   - `"failed"`: rejected on the current generation (`offKeys` updated);
+ *   - `"skipped"`: SSR, key already off, or page belongs to another account.
  */
-export async function idbSet(key: string, value: string): Promise<void> {
-  if (typeof window === "undefined" || !isIdbAvailable(key) || pageIsStale()) return;
+export async function idbSet(key: string, value: string): Promise<IdbSetOutcome> {
+  if (typeof window === "undefined" || !isIdbAvailable(key) || pageIsStale()) {
+    return "skipped";
+  }
   const gen = dbGeneration;
   try {
     const db = await openAppDb();
     await db.put(STORE_NAME, value, key);
+    return "ok";
   } catch (err) {
     console.warn("[poke-memory] idbSet failed:", err);
-    if (gen === dbGeneration) offKeys.add(key);
+    if (gen === dbGeneration) {
+      offKeys.add(key);
+      return "failed";
+    }
+    return "stale";
   }
 }
 

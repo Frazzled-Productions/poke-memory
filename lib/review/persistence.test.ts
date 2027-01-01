@@ -568,3 +568,118 @@ describe("saveSession (synthetic StorageEvent dispatch)", () => {
     expect(dispatched[1].type).toBe("poke-memory:session-changed");
   });
 });
+
+describe("saveSession - stale-generation blocking close requires durable write (#2507)", () => {
+  type BlockingOpts = {
+    blocking?: (cur: number, next: number, ev: { target: { close: () => void } }) => void;
+  };
+
+  function setupBlockingSaveEnv(
+    secondAttempt: "succeed" | "fail-current" | "fail-stale",
+  ) {
+    const lsStore = new Map<string, string>();
+    const idbWrites: Array<{ store: string; value: string; key: string }> = [];
+    const dispatched: Event[] = [];
+    let openCount = 0;
+
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const storageStub = {
+      getItem: (k: string) => lsStore.get(k) ?? null,
+      setItem: (k: string, v: string) => { lsStore.set(k, v); },
+      removeItem: (k: string) => { lsStore.delete(k); },
+    };
+    vi.stubGlobal("StorageEvent", class extends Event {
+      key: string | null = null;
+      storageArea: unknown = null;
+      newValue: string | null = null;
+    });
+    vi.stubGlobal("window", {
+      indexedDB: globalThis.indexedDB,
+      localStorage: storageStub,
+      dispatchEvent: (e: Event) => {
+        dispatched.push(e);
+        return true;
+      },
+    });
+
+    vi.doMock("idb", () => ({
+      openDB: vi.fn((_name: string, _version: number, opts?: BlockingOpts) => {
+        openCount += 1;
+        const call = openCount;
+        const fakeDb = {
+          objectStoreNames: { contains: () => true },
+          close: vi.fn(),
+          put: vi.fn((store: string, value: string, key: string) => {
+            if (call === 1 || secondAttempt === "fail-stale") {
+              // Simulate a version-change blocking close before put rejects.
+              opts?.blocking?.(1, 2, { target: fakeDb });
+              return Promise.reject(new DOMException("db closing", "InvalidStateError"));
+            }
+            if (secondAttempt === "fail-current") {
+              return Promise.reject(new DOMException("QuotaExceededError", "QuotaExceededError"));
+            }
+            idbWrites.push({ store, value, key });
+            return Promise.resolve(undefined);
+          }),
+        };
+        return Promise.resolve(fakeDb);
+      }),
+    }));
+
+    return { lsStore, idbWrites, dispatched };
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.doUnmock("idb");
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("retries onto the fresh IndexedDB generation and writes durably when blocking aborts the first put", async () => {
+    const { lsStore, idbWrites, dispatched } = setupBlockingSaveEnv("succeed");
+    const { saveSession: save } = await import("./persistence");
+    const { isIdbAvailable } = await import("@/lib/idb/db");
+
+    const result = await save({ cards: [makeReverseCard()], limits: DEFAULT_LIMITS });
+
+    expect(result).toEqual({ ok: true });
+    expect(idbWrites).toHaveLength(1);
+    expect(idbWrites[0].key).toBe("poke-memory:review-session:v1");
+    expect(lsStore.get("poke-memory:review-session:v1")).toBeUndefined();
+    expect(isIdbAvailable("poke-memory:review-session:v1")).toBe(true);
+    expect(dispatched).toHaveLength(2);
+  });
+
+  it("falls back to localStorage when blocking aborts the first put and the fresh-generation retry fails", async () => {
+    const { lsStore, idbWrites, dispatched } = setupBlockingSaveEnv("fail-current");
+    const { saveSession: save } = await import("./persistence");
+    const { isIdbAvailable } = await import("@/lib/idb/db");
+
+    const result = await save({ cards: [makeReverseCard()], limits: DEFAULT_LIMITS });
+
+    expect(result).toEqual({ ok: true });
+    expect(idbWrites).toHaveLength(0);
+    expect(lsStore.get("poke-memory:review-session:v1")).toBeDefined();
+    expect(isIdbAvailable("poke-memory:review-session:v1")).toBe(false);
+    expect(dispatched).toHaveLength(2);
+  });
+
+  it("returns explicit failure and emits no change events when neither store saves after repeated stale-generation aborts", async () => {
+    const { lsStore, idbWrites, dispatched } = setupBlockingSaveEnv("fail-stale");
+    const { saveSession: save } = await import("./persistence");
+    const { isIdbAvailable } = await import("@/lib/idb/db");
+
+    const result = await save({ cards: [makeReverseCard()], limits: DEFAULT_LIMITS });
+
+    expect(result).toEqual({ ok: false, reason: "unknown" });
+    expect(idbWrites).toHaveLength(0);
+    expect(lsStore.get("poke-memory:review-session:v1")).toBeUndefined();
+    expect(dispatched).toHaveLength(0);
+    expect(isIdbAvailable("poke-memory:review-session:v1")).toBe(true);
+  });
+});
