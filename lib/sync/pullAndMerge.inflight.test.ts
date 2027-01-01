@@ -7,7 +7,7 @@ import { _primeSeed, _resetSeedAsyncCache } from "@/lib/pokemon/seed-async";
 import { buildSession, DEFAULT_LIMITS, type ReviewableCard } from "@/lib/review/session";
 import { loadSession, saveSession } from "@/lib/review/persistence";
 import { loadSyncStatus, saveSyncStatus } from "@/lib/sync/persistence";
-import { __resetForTests } from "@/lib/idb/db";
+import { __resetForTests, idbTurnOff, isIdbAvailable, openAppDb, STORE_KV } from "@/lib/idb/db";
 import { createRng } from "@/lib/testing/property";
 import { addDaysToIsoDate } from "@/lib/utils/dates";
 
@@ -788,6 +788,270 @@ describe("pullAndMerge: in-flight local grades during cloud pull (#2481)", () =>
     expect(findCard(afterRecovery!.cards, String(SEED[0].id)).state.reps).toBe(4);
     expect(findCard(afterRecovery!.cards, String(SEED[1].id)).state.reps).toBe(2);
     expect(findCard(afterRecovery!.cards, String(SEED[2].id)).state.reps).toBe(5);
+    warn.mockRestore();
+  });
+
+  async function startSuspendedIncrementalPull(options?: { localStorageOnly?: boolean }) {
+    const initialCards = buildSession(SEED, EVO_SEED).map((c) =>
+      c.cardType === "name" && c.subjectKey === String(SEED[0].id)
+        ? { ...c, state: { ...c.state, reps: 3, stability: 12, firstSeen: "2026-12-01", lastReview: "2026-12-19" } }
+        : c,
+    );
+    if (options?.localStorageOnly) {
+      vi.stubGlobal("indexedDB", undefined);
+    }
+    await saveSession({ cards: initialCards, limits: DEFAULT_LIMITS });
+    const prevCursor = "2026-12-20T10:00:00.000Z";
+    saveSyncStatus({ ...loadSyncStatus(), lastPullAt: prevCursor, ownerUserId: "user-1" });
+
+    const gate = deferred<CloudRow[]>();
+    const cloudDelta = [
+      makeCloudRow(String(SEED[2].id), {
+        reps: 5,
+        stability: 22,
+        last_review: "2026-12-25",
+        updated_at: "2026-12-25T12:00:00.000Z",
+      }),
+    ];
+    const client = makeFakeClient({ cardRows: () => gate.promise });
+    const pullPromise = pullAndMerge(client, "user-1");
+    await new Promise((r) => setTimeout(r, 0));
+    return { prevCursor, gate, cloudDelta, pullPromise };
+  }
+
+  it("fails closed on malformed JSON in IDB during an incremental pull without overwriting progress or advancing cursor", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { prevCursor, gate, cloudDelta, pullPromise } = await startSuspendedIncrementalPull();
+
+    // Corrupt the stored IDB session JSON while the incremental pull is in flight.
+    const corruptRaw = '{"cards":[{"corrupt":';
+    const db = await openAppDb();
+    await db.put(STORE_KV, corruptRaw, "poke-memory:review-session:v1");
+
+    gate.resolve(cloudDelta);
+    expect(await pullPromise).toBe("error");
+
+    // Must preserve the raw stored record untouched and must NOT advance the cursor.
+    expect(loadSyncStatus().lastPullAt).toBe(prevCursor);
+    expect(await db.get(STORE_KV, "poke-memory:review-session:v1")).toBe(corruptRaw);
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+    expect(dispatched.some((e) => e.type === SYNC_PULL_APPLIED_EVENT)).toBe(false);
+    warn.mockRestore();
+  });
+
+  it("fails closed on stored undefined in IDB during an incremental pull without overwriting storage or advancing cursor", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { prevCursor, gate, cloudDelta, pullPromise } = await startSuspendedIncrementalPull();
+
+    // Store an explicit undefined value under the session key (count === 1, get === undefined).
+    const db = await openAppDb();
+    await db.put(STORE_KV, undefined, "poke-memory:review-session:v1");
+
+    gate.resolve(cloudDelta);
+    expect(await pullPromise).toBe("error");
+
+    expect(loadSyncStatus().lastPullAt).toBe(prevCursor);
+    expect(await db.count(STORE_KV, "poke-memory:review-session:v1")).toBe(1);
+    expect(await db.get(STORE_KV, "poke-memory:review-session:v1")).toBeUndefined();
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+    expect(dispatched.some((e) => e.type === SYNC_PULL_APPLIED_EVENT)).toBe(false);
+    warn.mockRestore();
+  });
+
+  it.each([
+    ["stored undefined", undefined],
+    ["malformed JSON", '{"cards":[{"corrupt":'],
+  ] as const)(
+    "fails closed after idbTurnOff when IDB holds %s during an incremental pull without writing localStorage or advancing cursor",
+    async (_label, corruptValue) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { prevCursor, gate, cloudDelta, pullPromise } = await startSuspendedIncrementalPull();
+      const setItemSpy = vi.spyOn(window.localStorage, "setItem");
+
+      const db = await openAppDb();
+      await db.put(STORE_KV, corruptValue, "poke-memory:review-session:v1");
+      idbTurnOff("poke-memory:review-session:v1");
+
+      gate.resolve(cloudDelta);
+      expect(await pullPromise).toBe("error");
+
+      expect(
+        setItemSpy.mock.calls.some(([key]) => key === "poke-memory:review-session:v1"),
+      ).toBe(false);
+      expect(loadSyncStatus().lastPullAt).toBe(prevCursor);
+      expect(await db.count(STORE_KV, "poke-memory:review-session:v1")).toBe(1);
+      expect(await db.get(STORE_KV, "poke-memory:review-session:v1")).toEqual(corruptValue);
+      expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+      expect(dispatched.some((e) => e.type === SYNC_PULL_APPLIED_EVENT)).toBe(false);
+      setItemSpy.mockRestore();
+      warn.mockRestore();
+    },
+  );
+
+  it.each([
+    ["stored undefined", undefined],
+    ["malformed JSON", '{"cards":[{"corrupt":'],
+  ] as const)(
+    "aborts pullAndMerge before writing or advancing cursor when idbTurnOff is already active and IDB holds %s",
+    async (_label, corruptValue) => {
+      const prevCursor = "2026-12-20T10:00:00.000Z";
+      saveSyncStatus({ ...loadSyncStatus(), lastPullAt: prevCursor, ownerUserId: "user-1" });
+      const db = await openAppDb();
+      await db.put(STORE_KV, corruptValue, "poke-memory:review-session:v1");
+      idbTurnOff("poke-memory:review-session:v1");
+
+      const setItemSpy = vi.spyOn(window.localStorage, "setItem");
+      const client = makeFakeClient({
+        cardRows: () =>
+          Promise.resolve([
+            makeCloudRow(String(SEED[2].id), {
+              reps: 5,
+              stability: 22,
+              last_review: "2026-12-25",
+              updated_at: "2026-12-25T12:00:00.000Z",
+            }),
+          ]),
+      });
+
+      expect(await pullAndMerge(client, "user-1")).toBe("error");
+      expect(
+        setItemSpy.mock.calls.some(([key]) => key === "poke-memory:review-session:v1"),
+      ).toBe(false);
+      expect(loadSyncStatus().lastPullAt).toBe(prevCursor);
+      expect(await db.count(STORE_KV, "poke-memory:review-session:v1")).toBe(1);
+      expect(await db.get(STORE_KV, "poke-memory:review-session:v1")).toEqual(corruptValue);
+      expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+      setItemSpy.mockRestore();
+    },
+  );
+
+  it("fails closed when localStorage.getItem throws during an incremental pull without overwriting progress or advancing cursor", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { prevCursor, gate, cloudDelta, pullPromise } = await startSuspendedIncrementalPull({
+      localStorageOnly: true,
+    });
+    const rawBefore = window.localStorage.getItem("poke-memory:review-session:v1");
+    expect(rawBefore).not.toBeNull();
+
+    // Make subsequent reads of the session key in localStorage throw.
+    const origGetItem = window.localStorage.getItem.bind(window.localStorage);
+    const getSpy = vi.spyOn(window.localStorage, "getItem").mockImplementation((key: string) => {
+      if (key === "poke-memory:review-session:v1") {
+        throw new DOMException("blocked", "SecurityError");
+      }
+      return origGetItem(key);
+    });
+
+    gate.resolve(cloudDelta);
+    expect(await pullPromise).toBe("error");
+
+    getSpy.mockRestore();
+    expect(loadSyncStatus().lastPullAt).toBe(prevCursor);
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBe(rawBefore);
+    expect(dispatched.some((e) => e.type === SYNC_PULL_APPLIED_EVENT)).toBe(false);
+    warn.mockRestore();
+  });
+
+  it("fails closed on a one-shot localStorage.getItem throw during an incremental pull without writing, resetting reps, or advancing cursor", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { prevCursor, gate, cloudDelta, pullPromise } = await startSuspendedIncrementalPull({
+      localStorageOnly: true,
+    });
+    const rawBefore = window.localStorage.getItem("poke-memory:review-session:v1");
+    expect(rawBefore).not.toBeNull();
+
+    // Only the FIRST read of the session key throws; any subsequent read succeeds.
+    // Using one strict fallback snapshot for both coverage and merge ensures the
+    // first failure aborts instead of merging against null and resetting reps 3 -> 0.
+    const origGetItem = window.localStorage.getItem.bind(window.localStorage);
+    const setItemSpy = vi.spyOn(window.localStorage, "setItem");
+    let threwOnce = false;
+    const getSpy = vi.spyOn(window.localStorage, "getItem").mockImplementation((key: string) => {
+      if (key === "poke-memory:review-session:v1" && !threwOnce) {
+        threwOnce = true;
+        throw new DOMException("transient blocked read", "SecurityError");
+      }
+      return origGetItem(key);
+    });
+
+    gate.resolve(cloudDelta);
+    expect(await pullPromise).toBe("error");
+
+    getSpy.mockRestore();
+    expect(threwOnce).toBe(true);
+    expect(
+      setItemSpy.mock.calls.some(([key]) => key === "poke-memory:review-session:v1"),
+    ).toBe(false);
+    expect(loadSyncStatus().lastPullAt).toBe(prevCursor);
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBe(rawBefore);
+    const afterAbort = await loadSession();
+    expect(afterAbort).not.toBeNull();
+    expect(findCard(afterAbort!.cards, String(SEED[0].id)).state.reps).toBe(3);
+    expect(dispatched.some((e) => e.type === SYNC_PULL_APPLIED_EVENT)).toBe(false);
+    setItemSpy.mockRestore();
+    warn.mockRestore();
+  });
+
+  it("aborts incremental pull without disabling IDB, hiding cards, or advancing cursor on an actual indexedDB.open rejection, then recovers", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const initialCards = buildSession(SEED, EVO_SEED).map((c) =>
+      c.cardType === "name" && c.subjectKey === String(SEED[0].id)
+        ? { ...c, state: { ...c.state, reps: 3, stability: 12, firstSeen: "2026-12-01", lastReview: "2026-12-19" } }
+        : c,
+    );
+    await saveSession({ cards: initialCards, limits: DEFAULT_LIMITS });
+    const prevCursor = "2026-12-20T10:00:00.000Z";
+    saveSyncStatus({ ...loadSyncStatus(), lastPullAt: prevCursor, ownerUserId: "user-1" });
+
+    const gate = deferred<CloudRow[]>();
+    const cloudDelta = [
+      makeCloudRow(String(SEED[2].id), {
+        reps: 6,
+        stability: 24,
+        last_review: "2026-12-26",
+        updated_at: "2026-12-26T12:00:00.000Z",
+      }),
+    ];
+    const client = makeFakeClient({
+      cardRows: (call) => (call === 1 ? gate.promise : Promise.resolve(cloudDelta)),
+    });
+
+    const pullPromise = pullAndMerge(client, "user-1");
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Save an in-flight IDB-only grade, then close the cached connection (simulating
+    // a blocking versionchange close) and fail the next actual indexedDB.open() call.
+    const gradedCards = initialCards.map((c) =>
+      c.cardType === "name" && c.subjectKey === String(SEED[0].id)
+        ? { ...c, state: { ...c.state, reps: 4, stability: 18, lastReview: "2026-12-25" } }
+        : c,
+    );
+    await saveSession({ cards: gradedCards, limits: DEFAULT_LIMITS });
+    await __resetForTests();
+
+    const origOpen = indexedDB.open.bind(indexedDB);
+    // Opening the existing v2 database at v1 produces a real async
+    // IDBOpenDBRequest VersionError rejection through openAppDb() (db.ts:77).
+    vi.spyOn(indexedDB, "open").mockImplementationOnce((name) => origOpen(name, 1));
+
+    gate.resolve(cloudDelta);
+    expect(await pullPromise).toBe("error");
+
+    expect(isIdbAvailable("poke-memory:review-session:v1")).toBe(true);
+    expect(loadSyncStatus().lastPullAt).toBe(prevCursor);
+    expect(window.localStorage.getItem("poke-memory:review-session:v1")).toBeNull();
+    expect(dispatched.some((e) => e.type === SYNC_PULL_APPLIED_EVENT)).toBe(false);
+
+    // Intact IDB-only progress must remain readable and the next pull must recover cleanly.
+    const intact = await loadSession();
+    expect(intact).not.toBeNull();
+    expect(findCard(intact!.cards, String(SEED[0].id)).state.reps).toBe(4);
+
+    expect(await pullAndMerge(client, "user-1")).toBe("ok");
+    expect(loadSyncStatus().lastPullAt).toBe("2026-12-26T12:00:00.000Z");
+    const recovered = await loadSession();
+    expect(findCard(recovered!.cards, String(SEED[0].id)).state.reps).toBe(4);
+    expect(findCard(recovered!.cards, String(SEED[2].id)).state.reps).toBe(6);
     warn.mockRestore();
   });
 });

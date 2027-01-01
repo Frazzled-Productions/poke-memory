@@ -107,6 +107,18 @@ async function idbReadKey(db: IDBPDatabase, key: string): Promise<unknown> {
   return value;
 }
 
+async function idbReadKeyWithPresence(
+  db: IDBPDatabase,
+  key: string,
+): Promise<{ value: unknown; exists: boolean }> {
+  const tx = db.transaction(STORE_NAME, "readonly");
+  const done = tx.done;
+  done.catch(() => {});
+  const [value, count] = await Promise.all([tx.store.get(key), tx.store.count(key)]);
+  await done;
+  return { value, exists: count > 0 };
+}
+
 /**
  * Atomically reads and optionally updates one key in the kv store inside a
  * single `readwrite` transaction whose `tx.done` promise is observed before
@@ -125,24 +137,25 @@ function abortTxQuietly(tx: { abort: () => void }): void {
   }
 }
 
+type IdbUpdateOutcome<T> =
+  | { action: "put"; value: string; result: T }
+  | { action: "keep"; result: T }
+  | { action: "abort"; result: T };
+
+type IdbUpdateCompute<T> = (raw: unknown, exists: boolean) => IdbUpdateOutcome<T>;
+
 export async function idbUpdateKey<T>(
   db: IDBPDatabase,
   key: string,
-  compute: (raw: unknown) =>
-    | { action: "put"; value: string; result: T }
-    | { action: "keep"; result: T }
-    | { action: "abort"; result: T },
+  compute: IdbUpdateCompute<T>,
 ): Promise<T> {
   const tx = db.transaction(STORE_NAME, "readwrite");
   const done = tx.done;
   done.catch(() => {});
-  const raw: unknown = await tx.store.get(key);
-  let outcome:
-    | { action: "put"; value: string; result: T }
-    | { action: "keep"; result: T }
-    | { action: "abort"; result: T };
+  const [raw, count] = await Promise.all([tx.store.get(key), tx.store.count(key)]);
+  let outcome: IdbUpdateOutcome<T>;
   try {
-    outcome = compute(raw);
+    outcome = compute(raw, count > 0);
   } catch (err) {
     abortTxQuietly(tx);
     throw err;
@@ -156,6 +169,27 @@ export async function idbUpdateKey<T>(
   }
   await done;
   return outcome.result;
+}
+
+/**
+ * Opens the app DB and runs `idbUpdateKey` without disabling `idbAvailable`
+ * if `openAppDb()` rejects transiently (e.g. during an atomic sync merge on an
+ * IndexedDB-capable browser, where flipping `idbAvailable = false` would hide
+ * existing IDB progress on subsequent reads and merges).
+ */
+export async function idbTryUpdateKey<T>(
+  key: string,
+  compute: IdbUpdateCompute<T>,
+): Promise<T> {
+  const wasAvailable = idbAvailable;
+  let db: IDBPDatabase;
+  try {
+    db = await openAppDb();
+  } catch (err) {
+    idbAvailable = wasAvailable;
+    throw err;
+  }
+  return idbUpdateKey(db, key, compute);
 }
 
 /** Gets a value from the kv store. Returns null when unavailable or missing. */
@@ -174,15 +208,20 @@ export async function idbGet(key: string): Promise<string | null> {
 
 /**
  * Gets a value from the kv store and says how it went, for a caller that must not
- * mistake a failed read for a missing value. Unlike `idbGet`, it tries even when
- * an earlier failure turned IndexedDB off, tries twice, and turns nothing off.
+ * mistake a failed read or a corrupt non-string entry for a missing value. Unlike
+ * `idbGet`, it tries even when an earlier failure turned IndexedDB off, tries
+ * twice, and turns nothing off.
  *
  * "unavailable" means the database could not be opened twice running, which is
- * how a browser with no IndexedDB answers.
+ * how a browser with no IndexedDB answers. "corrupt" means the key is present
+ * (`count > 0`) but its stored value is not a string (including stored `undefined`).
  */
 export async function idbTryGet(
   key: string,
-): Promise<{ status: "ok"; value: string | null } | { status: "failed" | "unavailable" }> {
+): Promise<
+  | { status: "ok"; value: string | null }
+  | { status: "corrupt" | "failed" | "unavailable" }
+> {
   let db: IDBPDatabase;
   const wasAvailable = idbAvailable;
   const open = async () => openAppDb();
@@ -192,10 +231,12 @@ export async function idbTryGet(
     return { status: "unavailable" };
   }
   idbAvailable = wasAvailable;
-  const read = async (): Promise<unknown> => idbReadKey(db, key);
+  const read = async () => idbReadKeyWithPresence(db, key);
   try {
-    const value = await read().catch(read);
-    return { status: "ok", value: typeof value === "string" ? value : null };
+    const { value, exists } = await read().catch(read);
+    if (!exists) return { status: "ok", value: null };
+    if (typeof value !== "string") return { status: "corrupt" };
+    return { status: "ok", value };
   } catch (err) {
     console.warn("[poke-memory] idbTryGet failed:", err);
     return { status: "failed" };

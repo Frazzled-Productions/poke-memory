@@ -122,9 +122,17 @@ export async function archiveUserData(userId: string): Promise<boolean> {
     );
     const idbData: Record<string, string> = {};
     for (const { key, read } of idbValues) {
-      // A database that does not open may still hold the cards. Only a browser with
-      // no IndexedDB has nothing there.
-      if (read.status === "failed" || (read.status === "unavailable" && typeof indexedDB !== "undefined")) return false;
+      // A database that does not open or holds a corrupt non-string record may
+      // still hold recoverable data. Refuse to create an incomplete archive so
+      // account switching never deletes originals. Only a browser with no
+      // IndexedDB has nothing there.
+      if (
+        read.status === "failed" ||
+        read.status === "corrupt" ||
+        (read.status === "unavailable" && typeof indexedDB !== "undefined")
+      ) {
+        return false;
+      }
       if (read.status === "ok" && read.value !== null) idbData[key] = read.value;
     }
 
