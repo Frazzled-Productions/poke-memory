@@ -6,7 +6,7 @@ When a user grades the last active card in a Practice session and `saveSession` 
 
 - Hoist the floating alert notices (`StorageQuotaBanner` and `GradeErrorBanner`) in `ReviewSession` above the `effectiveCard === null` branch so they render inside `<FloatingOverlay position="top">` on the countdown screen, the end-of-session summary screen, and the end-of-session Higher or Lower view, as well as active card screens.
 - Add `floatingNotices` rendering inside `<FloatingOverlay position="top">` for `ReviewCardLayout` when `variant === "countdown"`.
-- Extract a pure `reduceStorageQuota` state reducer in `lib/review/useStorageQuota.ts` with deterministic seeded property tests across all Practice screen variants.
+- Extract a pure `reduceStorageQuota` state reducer in `lib/review/useStorageQuota.ts` with deterministic seeded behavioral-oracle invariant tests in `lib/review/storageQuota.invariant.test.ts`, plus rendered `#floating-top-stack` visibility and dismissal tests across countdown, summary, and Higher or Lower screens in `components/review/ReviewSession.test.tsx`.
 
 ## Capabilities
 

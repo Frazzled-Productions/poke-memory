@@ -6,6 +6,6 @@
 
 ## 2. Verification
 
-- [x] 2.1 Add red-before-green regression tests in `components/review/ReviewSession.test.tsx` (end summary + dismiss, Higher or Lower end view, countdown screen, `ja`/`zh-Hans`/`zh-Hant` locales) and `components/review/ReviewCardLayout.test.tsx`.
-- [x] 2.2 Add 300-seed deterministic invariant tests in `lib/review/storageQuota.invariant.test.ts` and verify isolated local mutations are killed.
-- [x] 2.3 Run `openspec validate fix-storage-full-last-card --strict`, `npm run lint`, `npm run typecheck`, `gitleaks`, Knip, `jscpd`, Vitest, and diff coverage (100%).
+- [x] 2.1 Add red-before-green rendered visibility and dismissal tests in `components/review/ReviewSession.test.tsx` (end summary + dismiss, Higher or Lower end view + dismiss + back, countdown screen for `quota` and `unknown` + dismiss, `ja`/`zh-Hans`/`zh-Hant` locales, asserting portal placement inside `#floating-top-stack`) and `components/review/ReviewCardLayout.test.tsx`.
+- [x] 2.2 Add 300-seed independent behavioral-oracle invariant tests in `lib/review/storageQuota.invariant.test.ts` and verify local mutations (removing the banner on game, summary, and countdown screens) are killed.
+- [x] 2.3 Capture ordered live visual proof screenshots (countdown, summary, game, dismissal in light mode and dark + large text mode) and run `openspec validate fix-storage-full-last-card --strict`, `npm run lint`, `npm run typecheck`, `gitleaks`, Knip, `jscpd`, Vitest, and diff coverage (100%).
