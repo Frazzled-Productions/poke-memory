@@ -164,6 +164,30 @@ export default function PokedexFiltered({ enrichedPokemon }: Props) {
     dispatchUrlAction({ type: "syncExternal", filters, sort, urlSort });
   }, [dispatchUrlAction, filters, sort, urlSort]);
 
+  // Browser Back/Forward (`popstate`) preempts in-flight `router.replace` calls
+  // in Next.js's action queue. Dispatching an explicit restore clears superseded
+  // `pendingSelfUrls` before `useSearchParams` re-renders so a Back navigation
+  // to a URL colliding with an earlier pending write (e.g. Back to `gen=1`
+  // during pending `[gen=1, gen=2]`) is never mistaken for a self-echo (#2345).
+  useEffect(() => {
+    function handlePopState() {
+      const params = new URLSearchParams(window.location.search);
+      const restoredSortParam = params.get("sort");
+      const restoredUrlSort = parseSort(restoredSortParam);
+      dispatchUrlAction({
+        type: "syncExternal",
+        filters: parseFilters(params),
+        sort: restoredSortParam ? restoredUrlSort : readStoredSort(),
+        urlSort: restoredUrlSort,
+        isRestore: true,
+      });
+    }
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, [dispatchUrlAction]);
+
   // Locale names: loaded once per locale switch. Empty map until loaded.
   const [localeNames, setLocaleNames] = useState<ReadonlyMap<number, LocaleNameOverride>>(
     () => new Map(),

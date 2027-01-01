@@ -28,6 +28,11 @@ writes SHALL be serialised, genuine external updates SHALL apply, and unmounting
 - **WHEN** `q=b` fires, the player types `bu`, selects Fire, types `bul`, and the delayed `q=b` router rerender arrives before the debounce fires
 - **THEN** the stale `q=b` self-echo is ignored and the next debounced `router.replace` preserves `type=fire` alongside `q=bul`
 
+#### Scenario: Browser Back restore collides with an in-flight self-navigation
+
+- **WHEN** the player selects `gen=1` then `gen=2` before either `router.replace` echoes, and a browser Back (`popstate`) restores `/pokedex?gen=1` while `[gen=1, gen=2]` are pending, followed by typing `bul`
+- **THEN** the history restore clears the superseded pending self-navigations, commits `gen=1` rather than misclassifying it as a self-echo, and the debounced URL writes `/pokedex?q=bul&gen=1`
+
 #### Scenario: Genuine external URL change after self-navigations settle
 
 - **WHEN** a browser back/forward navigation or external link updates `searchParams` to a URL that is not an in-flight self-navigation echo

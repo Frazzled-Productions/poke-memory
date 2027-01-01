@@ -864,6 +864,63 @@ describe("PokedexFiltered - search debounce safety (#2345)", () => {
     typeAndDebounce("bul");
     expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&type=fire&gen=2", { scroll: false });
   });
+
+  it("distinguishes browser Back to gen=1 during pending [gen=1, gen=2] from a self-echo so typing bul writes ?q=bul&gen=1", () => {
+    const originalUrl = window.location.href;
+    try {
+      const { clickButtons, deliverParams, typeAndDebounce } = setupOpenPanel();
+
+      // Rapidly click Gen 1 then Gen 2 before either router.replace echoes.
+      clickButtons("Gen 1", "Gen 2");
+      expect(mockReplace).toHaveBeenCalledTimes(2);
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?gen=2", { scroll: false });
+
+      // Browser Back restores /pokedex?gen=1 while [gen=1, gen=2] are pending.
+      window.history.replaceState(null, "", "/pokedex?gen=1");
+      act(() => {
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      // Immediately typing before useSearchParams commits must already see gen=1
+      // (proving handlePopState dispatched isRestore: true rather than consuming gen=1 as an echo).
+      typeAndDebounce("b");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=b&gen=1", { scroll: false });
+
+      // Router delivers gen=1 after Back, then typing "bul" must still commit gen=1.
+      deliverParams({ gen: "1" });
+      typeAndDebounce("bul");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=1", { scroll: false });
+    } finally {
+      window.history.replaceState(null, "", originalUrl);
+    }
+  });
+
+  it("handles browser Back to the already-committed gen=1 and explicit sort when a pending gen=2 was cancelled", () => {
+    const originalUrl = window.location.href;
+    try {
+      setSearchParams({ gen: "1", sort: "alphabetical" });
+      window.history.replaceState(null, "", "/pokedex?gen=1&sort=alphabetical");
+      const { clickButtons, typeAndDebounce } = setupOpenPanel();
+
+      // Click Gen 2 (in flight; useSearchParams still holds gen=1&sort=alphabetical), then Back.
+      clickButtons("Gen 2");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?gen=2&sort=alphabetical", {
+        scroll: false,
+      });
+
+      window.history.replaceState(null, "", "/pokedex?gen=1&sort=alphabetical");
+      act(() => {
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+
+      // Even without a searchParams change rerender, typing "bul" must commit gen=1&sort=alphabetical.
+      typeAndDebounce("bul");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=1&sort=alphabetical", {
+        scroll: false,
+      });
+    } finally {
+      window.history.replaceState(null, "", originalUrl);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

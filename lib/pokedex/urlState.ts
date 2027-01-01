@@ -58,6 +58,13 @@ export type PokedexUrlAction =
       sort: PokedexSortOrder;
       /** Raw sort parsed directly from `searchParams` (without localStorage fallback). */
       urlSort?: PokedexSortOrder;
+      /**
+       * True for browser history restores (`popstate` Back/Forward). History
+       * restores preempt any in-flight `router.replace` calls and must never
+       * be misclassified as a delayed self-echo even when the restored URL
+       * matches an entry in `pendingSelfUrls`.
+       */
+      isRestore?: boolean;
     }
   | { type: "mount" }
   | { type: "unmount" };
@@ -164,7 +171,7 @@ export function reducePokedexUrlState(
 
   if (action.type === "syncExternal") {
     const incomingUrl = buildPokedexUrl(action.filters, action.urlSort ?? action.sort);
-    const matchIdx = state.pendingSelfUrls.indexOf(incomingUrl);
+    const matchIdx = action.isRestore ? -1 : state.pendingSelfUrls.indexOf(incomingUrl);
     if (matchIdx !== -1) {
       // Stale or current self-navigation echo from an earlier router.replace:
       // consume this entry (and any earlier coalesced entries) without
