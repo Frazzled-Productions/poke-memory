@@ -16,7 +16,9 @@ import type { UserSettings } from "@/lib/settings/persistence";
 import { saveSettings } from "@/lib/settings/persistence";
 import { loadSession, saveSession } from "@/lib/review/persistence";
 import { loadGradeLog, appendGradeEntry, removeGradeEntry } from "@/lib/gradelog/persistence";
-import { STORAGE_KEY as DAILY_SUMMARY_KEY } from "@/lib/review/dailySummaryPersistence";
+import { loadDailySummary, STORAGE_KEY as DAILY_SUMMARY_KEY } from "@/lib/review/dailySummaryPersistence";
+import { readMasteredCountCache } from "@/lib/profile/masteredCountCache";
+import { readDueCountCache, readHasHistoryCache } from "@/lib/profile/dueCountCache";
 import { DEFAULT_LIMITS } from "@/lib/review/session";
 import { CRY_ID_OFFSET } from "@/lib/pokemon/seed";
 import { LEARNING_STEPS_MS, RELEARNING_STEPS_MS } from "@/lib/srs/constants";
@@ -6704,5 +6706,372 @@ describe("undo hold wiring for signed-in users (#2052)", () => {
       await screen.findByRole("alert");
       expect(screen.queryByRole("button", { name: undoLabel })).not.toBeInTheDocument();
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Undo rewrites status-bar mastered count and due badges (#2343)
+// ---------------------------------------------------------------------------
+
+describe("Undo rewrites status-bar and due-badge caches (#2343)", () => {
+  const masteryCrossingDeck = () => {
+    const nameAboutToMaster: NameReviewCard = {
+      ...FIXTURE_CARD,
+      state: {
+        ...FIXTURE_CARD.state,
+        stability: 19,
+        difficulty: 5,
+        elapsedDays: 19,
+        scheduledDays: 19,
+        reps: 3,
+        lapses: 0,
+        fsrsState: "review",
+        dueDate: "2020-01-01",
+        lastReview: "2020-01-01",
+        firstSeen: "2019-12-01",
+        learningStep: null,
+        stepStartedAt: null,
+      },
+    };
+    const masteredReverse: ReverseReviewCard = {
+      ...GRADUATED_REVERSE_CARD,
+      id: 2_000_000 + FIXTURE_CARD.id,
+      pokemonId: FIXTURE_CARD.id,
+      speciesId: FIXTURE_CARD.id,
+      state: {
+        ...GRADUATED_REVERSE_CARD.state,
+        stability: 30,
+        reps: 4,
+        scheduledDays: 30,
+        dueDate: "2099-01-01",
+        lastReview: "2020-01-01",
+        firstSeen: "2019-12-01",
+        learningStep: null,
+      },
+    };
+    const secondCard: NameReviewCard = {
+      ...FIXTURE_CARDS_4[1],
+      state: {
+        ...FIXTURE_CARDS_4[1].state,
+        lastReview: null,
+        firstSeen: null,
+        learningStep: null,
+      },
+    };
+    return [nameAboutToMaster, masteredReverse, secondCard];
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    mockSeedPokemon.mockReturnValue(FIXTURE_CARDS_4.slice(0, 2));
+    mockLoadSettings.mockReturnValue({
+      masteryRepetitions: 3,
+      maxNewPerDay: 10,
+      maxReviewsPerDay: 100,
+      maxNewEvolutionPerDay: 0,
+      maxReviewsEvolutionPerDay: 0,
+      maxNewReversePerDay: 0,
+      maxReviewsReversePerDay: 0,
+      cryCardsEnabled: false,
+      maxNewCryPerDay: 0,
+      maxReviewsCryPerDay: 0,
+      evolutionCardsEnabled: false,
+      playCryOnReveal: false,
+      speakNameOnReveal: false,
+      waitForAudioOnGrade: false,
+      activePokemonNameLocale: "en",
+      learningLocales: ["en"],
+      timezone: "UTC",
+      practiceScope: { gens: [], types: [], presets: [] },
+      earnedBadges: [],
+      retentionTarget: 0.9,
+    });
+  });
+
+  it("restores mastered-count and due-count caches when clicking Undo after a mastery-crossing review", async () => {
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: masteryCrossingDeck(),
+      limits: DEFAULT_LIMITS,
+    });
+    const user = userEvent.setup();
+    renderWithIntl(<ReviewSession />);
+
+    // Mount populates caches: 0 mastered, 1 due review in en.
+    await screen.findByRole("button", { name: /reveal/i });
+    expect(readMasteredCountCache().en).toBe(0);
+    expect(readDueCountCache().en).toBe(1);
+
+    // Reveal and grade Good -> crosses mastery stability >= 21 and clears the due review.
+    await user.click(screen.getByRole("button", { name: /reveal/i }));
+    await user.click(screen.getByRole("button", { name: /good/i }));
+
+    await waitFor(() => {
+      expect(readMasteredCountCache().en).toBe(1);
+      expect(readDueCountCache().en).toBe(0);
+    });
+
+    // Click Undo -> both caches must immediately revert to pre-grade values.
+    await user.click(await screen.findByRole("button", { name: /undo last grade/i }));
+
+    await waitFor(() => {
+      expect(readMasteredCountCache().en).toBe(0);
+      expect(readDueCountCache().en).toBe(1);
+    });
+  });
+
+  it("restores mastered-count and due-count caches when using Cmd+Z undo", async () => {
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: masteryCrossingDeck(),
+      limits: DEFAULT_LIMITS,
+    });
+    const user = userEvent.setup();
+    renderWithIntl(<ReviewSession />);
+
+    await screen.findByRole("button", { name: /reveal/i });
+    await user.click(screen.getByRole("button", { name: /reveal/i }));
+    await user.click(screen.getByRole("button", { name: /good/i }));
+
+    await waitFor(() => {
+      expect(readMasteredCountCache().en).toBe(1);
+      expect(readDueCountCache().en).toBe(0);
+    });
+    await screen.findByRole("button", { name: /undo last grade/i });
+
+    // Trigger Cmd+Z keyboard undo.
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+
+    await waitFor(() => {
+      expect(readMasteredCountCache().en).toBe(0);
+      expect(readDueCountCache().en).toBe(1);
+    });
+  });
+
+  it("restores hasHistory back to false when undoing the first-ever graduated card", async () => {
+    const freshDeck = FIXTURE_CARDS_4.slice(0, 2).map((c) => ({
+      ...c,
+      state: { ...c.state, lastReview: null, firstSeen: null, learningStep: null },
+    }));
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: freshDeck,
+      limits: DEFAULT_LIMITS,
+    });
+    const user = userEvent.setup();
+    renderWithIntl(<ReviewSession />);
+
+    await screen.findByRole("button", { name: /reveal/i });
+    expect(readHasHistoryCache().en).toBe(false);
+
+    // Easy graduates a new card immediately, setting lastReview and flipping hasHistory to true.
+    await user.click(screen.getByRole("button", { name: /reveal/i }));
+    await user.click(screen.getByRole("button", { name: /easy/i }));
+
+    await waitFor(() => {
+      expect(readHasHistoryCache().en).toBe(true);
+    });
+
+    await user.click(await screen.findByRole("button", { name: /undo last grade/i }));
+
+    await waitFor(() => {
+      expect(readHasHistoryCache().en).toBe(false);
+    });
+  });
+
+  it("keeps newer caches, daily summary, card state and undo snapshot intact when a grade intervenes during delayed undo persistence", async () => {
+    const [card1, rev1] = masteryCrossingDeck();
+    const card2: NameReviewCard = {
+      ...FIXTURE_CARDS_4[1],
+      state: { ...card1.state },
+    };
+    const rev2: ReverseReviewCard = {
+      ...(rev1 as ReverseReviewCard),
+      id: 2_000_000 + card2.id,
+      pokemonId: card2.id,
+      speciesId: card2.id,
+    };
+    const card3: NameReviewCard = {
+      ...FIXTURE_CARDS_4[2],
+      state: {
+        ...FIXTURE_CARDS_4[2].state,
+        lastReview: null,
+        firstSeen: null,
+        learningStep: null,
+      },
+    };
+    mockSeedPokemon.mockReturnValue(FIXTURE_CARDS_4.slice(0, 3));
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: [card1, rev1, card2, rev2, card3],
+      limits: DEFAULT_LIMITS,
+    });
+    vi.mocked(saveSession).mockClear();
+    vi.mocked(appendGradeEntry).mockClear();
+    vi.mocked(removeGradeEntry).mockClear();
+
+    const user = userEvent.setup();
+    renderWithIntl(<ReviewSession />);
+
+    await screen.findByRole("button", { name: /reveal/i });
+    expect(readMasteredCountCache().en).toBe(0);
+    expect(readDueCountCache().en).toBe(2);
+
+    // Grade #1: crosses mastery on card 1 and arms the undo snapshot.
+    await user.click(screen.getByRole("button", { name: /reveal/i }));
+    await user.click(screen.getByRole("button", { name: /good/i }));
+    await waitFor(() => {
+      expect(readMasteredCountCache().en).toBe(1);
+      expect(readDueCountCache().en).toBe(1);
+    });
+    const undoBtn = await screen.findByRole("button", { name: /undo last grade/i });
+
+    // Hold Undo's saveSession open so an intervening grade lands mid-undo.
+    let resolveUndoSave!: (result: { ok: true }) => void;
+    const saveCallsBeforeUndo = vi.mocked(saveSession).mock.calls.length;
+    vi.mocked(saveSession).mockImplementationOnce(
+      () =>
+        new Promise<{ ok: true }>((resolve) => {
+          resolveUndoSave = resolve;
+        }),
+    );
+
+    await user.click(undoBtn);
+
+    await waitFor(() => {
+      expect(vi.mocked(saveSession).mock.calls.length).toBe(saveCallsBeforeUndo + 1);
+    });
+
+    // Intervening Grade #2 while Undo #1's saveSession is still pending.
+    const revealBtn = screen.queryByRole("button", { name: /reveal/i });
+    if (revealBtn) {
+      await user.click(revealBtn);
+    }
+    await user.click(screen.getByRole("button", { name: /good/i }));
+
+    expect(readMasteredCountCache().en).toBe(1);
+    expect(readDueCountCache().en).toBe(1);
+    // Undo's persistence is serialised on persistenceChainRef, so Grade #2's
+    // saveSession must wait until Undo's delayed saveSession resolves.
+    expect(vi.mocked(saveSession).mock.calls.length).toBe(saveCallsBeforeUndo + 1);
+
+    // Resolve the delayed Undo saveSession and let Grade #2's queued persistence finish.
+    await act(async () => {
+      resolveUndoSave({ ok: true });
+    });
+
+    await waitFor(() => {
+      expect(vi.mocked(saveSession).mock.calls.length).toBe(saveCallsBeforeUndo + 2);
+    });
+    await screen.findByRole("button", { name: /undo last grade/i });
+
+    // Grade #2's caches, daily summary, visible next card, and final persisted
+    // session must all survive Undo #1's delayed completion.
+    expect(readMasteredCountCache().en).toBe(1);
+    expect(readDueCountCache().en).toBe(1);
+    const today = todayInTimezone("UTC");
+    expect(loadDailySummary(today)?.reviewed).toBe(1);
+    expect(screen.getByRole("button", { name: /reveal/i })).toBeInTheDocument();
+
+    const lastSaved = vi.mocked(saveSession).mock.calls.at(-1)?.[0];
+    const masteredNameCount = lastSaved?.cards.filter(
+      (c) => c.cardType === "name" && c.state.stability >= 21,
+    ).length;
+    expect(masteredNameCount).toBe(1);
+  });
+
+  it("still persists and logs a regrade queued behind delayed undo when leaving Practice before undo resolves, surviving reload (#2343)", async () => {
+    const [card1, rev1] = masteryCrossingDeck();
+    const card2: NameReviewCard = {
+      ...FIXTURE_CARDS_4[1],
+      state: { ...card1.state },
+    };
+    const rev2: ReverseReviewCard = {
+      ...(rev1 as ReverseReviewCard),
+      id: 2_000_000 + card2.id,
+      pokemonId: card2.id,
+      speciesId: card2.id,
+    };
+    const card3: NameReviewCard = {
+      ...FIXTURE_CARDS_4[2],
+      state: {
+        ...FIXTURE_CARDS_4[2].state,
+        lastReview: null,
+        firstSeen: null,
+        learningStep: null,
+      },
+    };
+    mockSeedPokemon.mockReturnValue(FIXTURE_CARDS_4.slice(0, 3));
+    vi.mocked(loadSession).mockResolvedValueOnce({
+      cards: [card1, rev1, card2, rev2, card3],
+      limits: DEFAULT_LIMITS,
+    });
+    vi.mocked(saveSession).mockClear();
+    vi.mocked(appendGradeEntry).mockClear();
+    vi.mocked(removeGradeEntry).mockClear();
+    vi.mocked(appendGradeEntry)
+      .mockResolvedValueOnce({ occurredAt: 501 } as never)
+      .mockResolvedValueOnce({ occurredAt: 502 } as never);
+
+    const user = userEvent.setup();
+    const { unmount } = renderWithIntl(<ReviewSession />);
+
+    await screen.findByRole("button", { name: /reveal/i });
+
+    // Grade #1: crosses mastery on card 1 and arms Undo.
+    await user.click(screen.getByRole("button", { name: /reveal/i }));
+    await user.click(screen.getByRole("button", { name: /good/i }));
+    const undoBtn = await screen.findByRole("button", { name: /undo last grade/i });
+    expect(vi.mocked(appendGradeEntry)).toHaveBeenCalledTimes(1);
+
+    // Hold Undo's saveSession open so a re-grade queues behind Undo.
+    let resolveUndoSave!: (result: { ok: true }) => void;
+    const saveCallsBeforeUndo = vi.mocked(saveSession).mock.calls.length;
+    vi.mocked(saveSession).mockImplementationOnce(
+      () =>
+        new Promise<{ ok: true }>((resolve) => {
+          resolveUndoSave = resolve;
+        }),
+    );
+
+    await user.click(undoBtn);
+    await waitFor(() => {
+      expect(vi.mocked(saveSession).mock.calls.length).toBe(saveCallsBeforeUndo + 1);
+    });
+
+    // Queue a re-grade behind the in-flight Undo.
+    const revealBtn = screen.queryByRole("button", { name: /reveal/i });
+    if (revealBtn) {
+      await user.click(revealBtn);
+    }
+    await user.click(screen.getByRole("button", { name: /good/i }));
+    expect(vi.mocked(saveSession).mock.calls.length).toBe(saveCallsBeforeUndo + 1);
+
+    // Leave Practice (unmount) BEFORE Undo's delayed persistence resolves.
+    unmount();
+
+    // Now Undo's saveSession resolves; the queued re-grade MUST still save the
+    // session and append its grade-log entry rather than being skipped on unmount.
+    await act(async () => {
+      resolveUndoSave({ ok: true });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(vi.mocked(saveSession).mock.calls.length).toBe(saveCallsBeforeUndo + 2);
+      expect(vi.mocked(removeGradeEntry)).toHaveBeenCalledWith(501);
+      expect(vi.mocked(appendGradeEntry)).toHaveBeenCalledTimes(2);
+    });
+
+    const persistedSession = vi.mocked(saveSession).mock.calls.at(-1)?.[0];
+    expect(persistedSession).toBeDefined();
+    const persistedMasteredCount = persistedSession!.cards.filter(
+      (c) => c.cardType === "name" && c.state.stability >= 21,
+    ).length;
+    expect(persistedMasteredCount).toBe(1);
+
+    // Simulate reload: clear local caches and remount from the persisted session.
+    localStorage.clear();
+    vi.mocked(loadSession).mockResolvedValueOnce(persistedSession!);
+    renderWithIntl(<ReviewSession />);
+    await screen.findByRole("button", { name: /reveal/i });
+    expect(readMasteredCountCache().en).toBe(1);
+    expect(readDueCountCache().en).toBe(1);
   });
 });
