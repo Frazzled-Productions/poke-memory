@@ -58,4 +58,9 @@ storage, or advancing cursors. A throwing `merge` callback SHALL propagate witho
 - **WHEN** an actual `indexedDB.open` request rejects inside `openAppDb()` when `mergeSessionAtomic` runs after an IDB-only grade
 - **THEN** `idbTryUpdateKey` restores `idbAvailable`, `mergeSessionAtomic` aborts without writing `localStorage`, `pullAndMerge` returns `"error"` without advancing `lastPullAt`, existing IDB progress remains readable, and the next pull recovers cleanly
 
-Source: `lib/idb/db.ts` (`idbUpdateKey`, `idbTryUpdateKey`), `lib/review/persistence.ts` (`mergeSessionAtomic`, `saveSession`, `replaceSession`), `lib/sync/pullAndMerge.ts`, `lib/sync/pullAndMerge.inflight.test.ts`, `lib/review/persistence.test.ts`.
+#### Scenario: Corrupt IDB record stops account-switch archiving before deleting originals
+
+- **WHEN** `guardAccountSwitch` runs for a different user while an archived IndexedDB key holds a present non-string record (including stored `undefined`)
+- **THEN** `idbTryGet` reports `"corrupt"`, `archiveUserData` returns `false` without creating an incomplete archive, and `guardAccountSwitch` returns `false` leaving device ownership unchanged and deleting zero records
+
+Source: `lib/idb/db.ts` (`idbUpdateKey`, `idbTryUpdateKey`, `idbTryGet`), `lib/review/persistence.ts` (`mergeSessionAtomic`, `saveSession`, `replaceSession`, `readSession`), `lib/storage/userArchive.ts` (`archiveUserData`), `lib/sync/pullAndMerge.ts`, `lib/sync/pullAndMerge.inflight.test.ts`, `lib/review/persistence.test.ts`, `lib/sync/guardAccountSwitch.test.ts`.

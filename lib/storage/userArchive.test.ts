@@ -13,7 +13,9 @@ const mockIdbGet = vi.fn((_key: string): Promise<string | null> => Promise.resol
 const mockIdbSet = vi.fn((_key: string, _val: string): Promise<boolean> => Promise.resolve(true));
 const mockIdbDelete = vi.fn((_keys: readonly string[]): Promise<boolean> => Promise.resolve(true));
 
-const mockIdbStatus = vi.fn((): { status: "failed" | "unavailable" } | undefined => undefined);
+const mockIdbStatus = vi.fn(
+  (): { status: "corrupt" | "failed" | "unavailable" } | undefined => undefined,
+);
 
 vi.mock("@/lib/idb/db", () => ({
   idbTryGet: async (key: string) => mockIdbStatus() ?? { status: "ok", value: await mockIdbGet(key) },
@@ -165,6 +167,15 @@ describe("archiveUserData", () => {
 
     const blob = JSON.parse(storage.getItem(userArchiveKey(USER_A))!) as { idb: Record<string, string> };
     expect(Object.keys(blob.idb)).toHaveLength(0);
+  });
+
+  it("refuses to create an incomplete archive when idbTryGet reports corrupt (#2481)", async () => {
+    storage.setItem(KEY_STREAK, "[]");
+    mockIdbStatus.mockReturnValueOnce({ status: "corrupt" });
+
+    await expect(archiveUserData(USER_A)).resolves.toBe(false);
+    expect(storage.getItem(userArchiveKey(USER_A))).toBeNull();
+    expect(mockIdbSet).not.toHaveBeenCalled();
   });
 
   it("goes to IndexedDB on a quota error, and says so when that fails too (#2208, #2214)", async () => {

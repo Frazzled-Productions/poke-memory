@@ -300,3 +300,58 @@ describe("when the outgoing user's cards cannot be archived or deleted", () => {
     expect(loadSyncStatus().ownerUserId).toBe("user-A");
   });
 });
+
+describe("account switch with real archiveUserData and IndexedDB (#2481)", () => {
+  it.each([
+    ["stored undefined", undefined],
+    ["non-string object", { corrupt: true }],
+  ] as const)(
+    "returns false, keeps ownership unchanged, and deletes nothing when IDB holds %s",
+    async (_label, corruptValue) => {
+      vi.resetModules();
+      vi.doUnmock("@/lib/storage/userArchive");
+
+      const realStorage = makeMockStorage();
+      vi.stubGlobal("localStorage", realStorage);
+      vi.stubGlobal("window", {
+        localStorage: realStorage,
+        indexedDB: globalThis.indexedDB,
+        dispatchEvent: vi.fn(),
+      });
+
+      const idbDb = await import("@/lib/idb/db");
+      const { KEY_REVIEW_SESSION, KEY_GRADE_LOG, userArchiveKey } = await import("@/lib/storage/keys");
+      const syncPersistence = await import("./persistence");
+      const realGuard = await import("./guardAccountSwitch");
+
+      await idbDb.__resetForTests();
+      const db = await idbDb.openAppDb();
+      await db.clear(idbDb.STORE_KV);
+      await db.put(idbDb.STORE_KV, corruptValue, KEY_REVIEW_SESSION);
+      await db.put(idbDb.STORE_KV, '[{"grade":4}]', KEY_GRADE_LOG);
+
+      syncPersistence.saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
+      realStorage.setItem(KEY_STREAK, '["2026-05-01"]');
+
+      const deleteSpy = vi.spyOn(IDBObjectStore.prototype, "delete");
+      const removeSpy = vi.spyOn(realStorage, "removeItem");
+
+      expect(await realGuard.guardAccountSwitch("user-B")).toBe(false);
+
+      expect(syncPersistence.loadSyncStatus().ownerUserId).toBe("user-A");
+      expect(deleteSpy).not.toHaveBeenCalled();
+      expect(
+        removeSpy.mock.calls.some(([key]) => key === KEY_STREAK || key === KEY_SYNC_STATUS),
+      ).toBe(false);
+      expect(realStorage.getItem(KEY_STREAK)).toBe('["2026-05-01"]');
+      expect(realStorage.getItem(userArchiveKey("user-A"))).toBeNull();
+      expect(await db.count(idbDb.STORE_KV, KEY_REVIEW_SESSION)).toBe(1);
+      expect(await db.get(idbDb.STORE_KV, KEY_REVIEW_SESSION)).toEqual(corruptValue);
+      expect(await db.get(idbDb.STORE_KV, KEY_GRADE_LOG)).toBe('[{"grade":4}]');
+
+      deleteSpy.mockRestore();
+      removeSpy.mockRestore();
+      await idbDb.__resetForTests();
+    },
+  );
+});
