@@ -11,7 +11,7 @@
 
 #### Scenario: First cloud read fails
 
-- **WHEN** the `card_reviews` count query returns an error, throws, or yields no finite count
+- **WHEN** the `card_reviews` count query returns an error, throws, or yields anything other than a non-negative safe integer count (for example `null`, `-1`, `0.5`, `1.5`, `NaN`, `Infinity`, or an unsafe integer)
 - **THEN** `hasCloudData` returns `null`, "Could not reach the cloud" with Retry shows, nothing is pushed, `ownerUserId` is not stamped, and Retry runs the check again
 
 #### Scenario: Full pull fails

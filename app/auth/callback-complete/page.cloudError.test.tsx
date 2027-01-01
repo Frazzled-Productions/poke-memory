@@ -274,4 +274,28 @@ describe("CallbackCompletePage - failed first cloud check (#2335)", () => {
     expect(mockSaveSyncStatus).not.toHaveBeenCalled();
     expect(mockRouterReplace).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["negative (-1)", -1],
+    ["fractional (0.5)", 0.5],
+    ["fractional (1.5)", 1.5],
+  ])("shows Retry without pushing or stamping ownerUserId when the cloud count query returns %s", async (_label, badCount) => {
+    const malformedDb = makeClient(async () => ({
+      count: badCount,
+      error: null,
+    }));
+    mockUseAuth.mockReturnValue({ user: FAKE_USER, loading: false, db: malformedDb });
+    mockReadSession.mockResolvedValue({
+      ok: true,
+      session: { cards: [makeReviewedCard()], limits: { maxNewPerDay: 10, maxReviewsPerDay: 100 } },
+    });
+
+    renderWithIntl(<CallbackCompletePage />);
+
+    expect(await screen.findByText("Could not reach the cloud")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(mockPushSession).not.toHaveBeenCalled();
+    expect(mockSaveSyncStatus).not.toHaveBeenCalled();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+  });
 });

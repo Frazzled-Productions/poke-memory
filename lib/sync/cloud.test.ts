@@ -1393,10 +1393,51 @@ describe("hasCloudData (#2335)", () => {
     expect(await hasCloudData(throwing, "u1")).toBeNull();
   });
 
-  it("never misclassifies any error, exception, or non-finite count as an empty cloud across 1,000 seeded responses", async () => {
+  it("returns null (never false) for negative, fractional, non-finite, and unsafe-integer counts (#2335)", async () => {
+    for (const invalidCount of [
+      -1,
+      -42,
+      -0.5,
+      0.5,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+      Number.MIN_SAFE_INTEGER - 1,
+    ]) {
+      const client = makeCountClient(async () => ({ count: invalidCount, error: null }));
+      expect(await hasCloudData(client, "u1")).toBeNull();
+    }
+
+    const maxSafe = makeCountClient(async () => ({ count: Number.MAX_SAFE_INTEGER, error: null }));
+    expect(await hasCloudData(maxSafe, "u1")).toBe(true);
+  });
+
+  it("never misclassifies any error, exception, or invalid count as an empty cloud across 1,000 seeded responses", async () => {
     const rng = createRng(2335_2026);
     const ERROR_CODES = ["NETWORK_ERROR", "HTTP_500", "HTTP_502", "HTTP_401", "PGRST301", "42P01"] as const;
-    const COUNTS: readonly unknown[] = [null, undefined, NaN, Infinity, -Infinity, "1", 0, 1, 2, 50, 1025];
+    const COUNTS: readonly unknown[] = [
+      null,
+      undefined,
+      NaN,
+      Infinity,
+      -Infinity,
+      "1",
+      -1,
+      -5,
+      -0.5,
+      0.5,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1,
+      Number.MIN_SAFE_INTEGER - 1,
+      0,
+      1,
+      2,
+      50,
+      1025,
+      Number.MAX_SAFE_INTEGER,
+    ];
 
     for (let i = 0; i < 1000; i++) {
       const shouldThrow = rng.bool();
@@ -1413,8 +1454,9 @@ describe("hasCloudData (#2335)", () => {
       });
 
       const result = await hasCloudData(client, "u1");
-      const validNumericCount = typeof count === "number" && Number.isFinite(count);
-      if (shouldThrow || hasError || !validNumericCount) {
+      const validNonNegativeSafeInt =
+        typeof count === "number" && Number.isSafeInteger(count) && count >= 0;
+      if (shouldThrow || hasError || !validNonNegativeSafeInt) {
         expect(result).toBeNull();
       } else {
         expect(result).toBe(count > 0);

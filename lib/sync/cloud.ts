@@ -152,8 +152,9 @@ export type CloudRow = {
  * Returns:
  *   - `true` when the query succeeded and at least one row exists;
  *   - `false` when the query succeeded and confirmed zero rows;
- *   - `null` when the query failed, threw, or returned no finite numeric count
- *     (so callers never mistake an unreachable cloud for an empty one, #2335).
+ *   - `null` when the query failed, threw, or returned anything other than a
+ *     non-negative safe integer count (so callers never mistake an unreachable
+ *     or malformed response for an empty cloud, #2335).
  */
 export async function hasCloudData(
   client: DataClient,
@@ -165,7 +166,7 @@ export async function hasCloudData(
       .select("card_type", { count: "exact", head: true })
       .eq("user_id", userId)
       .limit(1);
-    if (error || typeof count !== "number" || !Number.isFinite(count)) {
+    if (error || typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
       return null;
     }
     return count > 0;

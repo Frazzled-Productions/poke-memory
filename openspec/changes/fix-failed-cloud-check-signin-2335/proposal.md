@@ -4,9 +4,9 @@
 
 ## What Changes
 
-- Change `hasCloudData` (`lib/sync/cloud.ts`) to return `Promise<boolean | null>`, returning `null` when the query returns an error, throws, or yields a non-numeric/non-finite count, so callers can distinguish an unreachable cloud from a confirmed empty cloud.
+- Change `hasCloudData` (`lib/sync/cloud.ts`) to return `Promise<boolean | null>`, returning `null` when the query returns an error, throws, or yields anything other than a non-negative safe integer count (`Number.isSafeInteger(count) && count >= 0`), so callers can distinguish an unreachable or malformed cloud response from a confirmed empty cloud.
 - Handle `hasCloud === null` in `app/auth/callback-complete/page.tsx` by showing the existing "Could not reach the cloud" error screen with `Retry`, without pushing local cards, stamping `ownerUserId`, or navigating away.
-- Add unit tests and a 1,000-iteration seeded invariant test in `lib/sync/cloud.test.ts`, plus an unmocked `hasCloudData` integration suite in `app/auth/callback-complete/page.cloudError.test.tsx` covering error display and `Retry` recovery.
+- Add unit tests and a 1,000-iteration seeded invariant test in `lib/sync/cloud.test.ts` (including negative, fractional, non-finite, and unsafe-integer counts), plus an unmocked `hasCloudData` integration suite in `app/auth/callback-complete/page.cloudError.test.tsx` covering error display, negative/fractional counts reaching `Retry` without writes, and `Retry` recovery.
 
 ## Capabilities
 
