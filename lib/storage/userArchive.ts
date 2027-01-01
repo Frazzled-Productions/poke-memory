@@ -306,11 +306,8 @@ export async function restoreUserData(userId: string): Promise<boolean> {
         return false;
       }
     };
-    let lsQueueWritten = false;
     for (const [key, val] of Object.entries(blob.ls)) {
-      if (toLocalStorage(key, val) && key === KEY_PENDING_GRADE_QUEUE) {
-        lsQueueWritten = true;
-      }
+      toLocalStorage(key, val);
     }
 
     await Promise.all(
@@ -327,18 +324,29 @@ export async function restoreUserData(userId: string): Promise<boolean> {
       }),
     );
 
-    // Reconcile IDB-only pending-queue rows into localStorage on the initial
-    // switch restore when localStorage had no restored queue copy: otherwise
-    // dropping the archive leaves A only in IDB where a later
-    // savePendingQueue([B]) call would overwrite it. If writing to localStorage
-    // fails (quota), `toLocalStorage` marks `complete = false` so the initial
-    // switch archive is preserved (#2479).
+    // Reconcile IDB-archived pending-queue rows with any localStorage-restored
+    // queue copy on the initial switch restore: otherwise dropping the archive
+    // leaves IDB-only row A missing from localStorage (where loadPendingQueue
+    // or a later savePendingQueue([B]) only sees B) and LS-only row B missing
+    // from IDB. If writing either store fails, mark `complete = false` so the
+    // initial switch archive is preserved and retried (#2479).
     const idbQueueRaw = blob.idb[KEY_PENDING_GRADE_QUEUE];
-    if (idbQueueRaw !== undefined && !lsQueueWritten) {
+    if (idbQueueRaw !== undefined) {
       const idbQueueCards = extractQueueCardsFromCloudRows(idbQueueRaw, userId);
       if (idbQueueCards.length > 0) {
         const mergedQueue = mergePendingQueueCards(idbQueueCards, loadPendingQueue());
         toLocalStorage(KEY_PENDING_GRADE_QUEUE, JSON.stringify(mergedQueue));
+        if (blob.ls[KEY_PENDING_GRADE_QUEUE] !== undefined) {
+          const mergedIdbRaw = mergeArchiveValue(
+            KEY_PENDING_GRADE_QUEUE,
+            "idb",
+            JSON.stringify(toCloudRows(mergedQueue).map((row) => ({ ...row, user_id: userId }))),
+            idbQueueRaw,
+          );
+          if (!(await idbTryPut(KEY_PENDING_GRADE_QUEUE, mergedIdbRaw))) {
+            complete = false;
+          }
+        }
       }
     }
 

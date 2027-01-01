@@ -60,8 +60,8 @@ even without a hint and abort on read errors.
 
 #### Scenario: IDB-only pending row and ahead session card reconciled before archive deletion
 
-- **WHEN** a leftover archive holds pending row A only in IndexedDB and an ahead session card B in `KEY_REVIEW_SESSION`
-- **THEN** `retryPendingArchiveRestore` reconciles both row A and card B into both `localStorage` and IndexedDB pending queues atomically before calling `dropArchive`, so both survive reload and push to cloud
+- **WHEN** a leftover archive holds pending row A only in IndexedDB and an ahead session card B in `KEY_REVIEW_SESSION`, or an initial-switch archive holds row A in IndexedDB and row B in `localStorage` `KEY_PENDING_GRADE_QUEUE`
+- **THEN** both row A and row B are reconciled into both `localStorage` and IndexedDB pending queues before `dropArchive` runs (retaining the archive if either write fails), so both survive reload and push to cloud
 
 #### Scenario: Seeded archive merge invariants
 

@@ -1378,4 +1378,65 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     expect(idbRows.map((r) => r.subject_key).sort()).toEqual(["10", "12"]);
     expect(await idbGet(userArchiveKey(USER_A))).toBeNull();
   });
+
+  it("initial switch merges both IDB row A (10) and localStorage row B (12) before dropping archive (#2479)", async () => {
+    const ls = getLs();
+    const cardA = makeCard(10, 5, "2026-05-10", { scheduledDays: 15 });
+    const cardB = makeCard(12, 3, "2026-05-11", { scheduledDays: 7 });
+    const rowA = { ...toCloudRows([cardA])[0], user_id: USER_A };
+    const archiveWithBothStores: ArchiveBlob = {
+      v: 1,
+      ls: {
+        [KEY_SYNC_STATUS]: JSON.stringify({ ...loadSyncStatus(), ownerUserId: USER_A }),
+        [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([cardB]),
+      },
+      idb: {
+        [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([rowA]),
+        [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [cardA, cardB], limits: DEFAULT_LIMITS }),
+      },
+    };
+
+    // Case 1: Both stores writable -> both [10, 12] survive in LS and IDB before archive drop.
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B });
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(archiveWithBothStores));
+
+    expect(await guardAccountSwitch(USER_A)).toBe(true);
+    expect(loadPendingQueue().map((c) => c.subjectKey).sort()).toEqual(["10", "12"]);
+    const idbRaw = await idbGet(KEY_PENDING_GRADE_QUEUE);
+    const idbRows = JSON.parse(idbRaw!) as Array<{ subject_key: string }>;
+    expect(idbRows.map((r) => r.subject_key).sort()).toEqual(["10", "12"]);
+    expect(await idbGet(userArchiveKey(USER_A))).toBeNull();
+
+    // Case 2: Merged IDB mirror write fails -> archive MUST stay intact (not dropped).
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B });
+    ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+    ls.removeItem(userArchiveKey(USER_A));
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(archiveWithBothStores));
+
+    const origPut = IDBObjectStore.prototype.put;
+    let queuePuts = 0;
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (key === KEY_PENDING_GRADE_QUEUE) {
+        queuePuts += 1;
+        // Let the initial blob.idb put succeed, then fail both attempts of the merged IDB mirror put.
+        if (queuePuts >= 2) {
+          throw new DOMException("Simulated IDB mirror failure", "UnknownError");
+        }
+      }
+      return origPut.call(this, value, key);
+    });
+
+    try {
+      expect(await guardAccountSwitch(USER_A)).toBe(true);
+    } finally {
+      putSpy.mockRestore();
+    }
+    expect(queuePuts).toBeGreaterThanOrEqual(2);
+    expect(await idbGet(userArchiveKey(USER_A))).not.toBeNull();
+    expect(loadSyncStatus().archiveRestorePending).toBe(true);
+  });
 });
