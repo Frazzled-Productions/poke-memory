@@ -45,9 +45,9 @@ const GRADE_KEY_MAP: Readonly<Record<string, Grade>> = {
 };
 
 /**
- * True when Cmd, Ctrl, or Alt is held. Shift is excluded because Shift+/ is
- * required to type `?` on US keyboards and Shift+digit is required to type
- * digits on layouts such as French AZERTY.
+ * True when Cmd, Ctrl, or Alt is held. Shift is excluded here so Shift+/ can
+ * still produce `?` on layouts that require Shift for `?`; digit grading
+ * rejects Shift separately so grade keys require no modifiers (#2349).
  */
 export function hasPrimaryModifier(
   event: Pick<KeyEventSnapshot, "metaKey" | "ctrlKey" | "altKey">,
@@ -63,9 +63,11 @@ export function hasPrimaryModifier(
  * - Never acts on Cmd/Ctrl/Alt chords (browser tab shortcuts like Cmd+1 must
  *   pass through untouched).
  * - Escape closes the shortcut overlay.
- * - `?` opens the shortcut overlay ONLY when the active Practice view mounts it.
+ * - `?` opens the shortcut overlay ONLY when the active Practice view mounts it
+ *   (Shift is permitted so Shift+/ works).
  * - Space / Enter reveal when unrevealed, not revealing, and no button/link has focus.
- * - Digits 1-5 grade only when revealed and not mid-grade.
+ * - Digits 1-5 grade only when revealed, not mid-grade, and no modifier
+ *   (including Shift) is held.
  */
 export function decidePracticeShortcut(
   event: KeyEventSnapshot,
@@ -96,7 +98,7 @@ export function decidePracticeShortcut(
     return { kind: "reveal" };
   }
 
-  if (ctx.revealed && !ctx.grading) {
+  if (ctx.revealed && !ctx.grading && !event.shiftKey) {
     const grade = GRADE_KEY_MAP[event.key];
     if (grade !== undefined) {
       return { kind: "grade", grade };

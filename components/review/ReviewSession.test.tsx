@@ -4192,6 +4192,36 @@ describe("Keyboard shortcut guards (#2349)", () => {
     expect(screen.getByRole("group", { name: /grade your answer/i })).toBeInTheDocument();
   });
 
+  it("Shift+digit on a digit-producing layout (e.g. AZERTY) does not grade a revealed card, while Shift+? still opens help", async () => {
+    renderWithIntl(<ReviewSession />);
+    await screen.findByRole("button", { name: /reveal/i });
+
+    act(() => {
+      dispatchKey(document, " ");
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("group", { name: /grade your answer/i })).toBeInTheDocument();
+    });
+
+    for (const digit of ["1", "2", "3", "4", "5"]) {
+      let ev!: KeyboardEvent;
+      act(() => {
+        ev = dispatchKey(document, digit, { shiftKey: true });
+      });
+      expect(ev.defaultPrevented).toBe(false);
+      expect(screen.getByRole("group", { name: /grade your answer/i })).toBeInTheDocument();
+    }
+
+    let helpEv!: KeyboardEvent;
+    act(() => {
+      helpEv = dispatchKey(document, "?", { shiftKey: true });
+    });
+    expect(helpEv.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: /keyboard shortcuts/i })).toBeInTheDocument();
+    });
+  });
+
   it.each([
     ["<input>", () => document.createElement("input")],
     ["<textarea>", () => document.createElement("textarea")],

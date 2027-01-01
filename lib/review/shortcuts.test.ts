@@ -52,6 +52,29 @@ describe("lib/review/shortcuts (#2349)", () => {
       expect(decidePracticeShortcut(key(digit, { ctrlKey: true }), revealedCtx)).toEqual({ kind: "none" });
       expect(decidePracticeShortcut(key(digit, { altKey: true }), revealedCtx)).toEqual({ kind: "none" });
     }
+    expect(hasPrimaryModifier(key("1"))).toBe(false);
+    expect(hasPrimaryModifier(key("1", { shiftKey: true }))).toBe(false);
+    expect(hasPrimaryModifier(key("1", { metaKey: true }))).toBe(true);
+    expect(hasPrimaryModifier(key("1", { ctrlKey: true }))).toBe(true);
+    expect(hasPrimaryModifier(key("1", { altKey: true }))).toBe(true);
+  });
+
+  it("rejects Shift+digit (including digit-producing layouts like AZERTY) while preserving Shift+? for help", () => {
+    const revealedCtx = { ...baseCtx, revealed: true };
+    for (const digit of ["1", "2", "3", "4", "5"]) {
+      expect(decidePracticeShortcut(key(digit, { shiftKey: true }), revealedCtx)).toEqual({
+        kind: "none",
+      });
+    }
+    expect(decidePracticeShortcut(key("?", { shiftKey: true }), revealedCtx)).toEqual({
+      kind: "open-shortcuts",
+    });
+    expect(
+      decidePracticeShortcut(key("?", { shiftKey: true }), {
+        ...revealedCtx,
+        canShowShortcutsOverlay: false,
+      }),
+    ).toEqual({ kind: "none" });
   });
 
   it("maps unmodified 1/2/3/4/5 to Again/Hard/Good/Good/Easy after reveal", () => {
@@ -156,7 +179,8 @@ describe("lib/review/shortcuts (#2349)", () => {
       },
       ({ event, ctx, undoCtx }) => {
         const action = decidePracticeShortcut(event, ctx);
-        const primaryMod = hasPrimaryModifier(event);
+        const primaryMod = event.metaKey || event.ctrlKey || event.altKey;
+        const anyMod = primaryMod || event.shiftKey;
 
         // Invariant 1: Primary modifiers (Cmd/Ctrl/Alt), focused text inputs, or open
         // language switcher ALWAYS suppress every Practice shortcut action.
@@ -164,15 +188,16 @@ describe("lib/review/shortcuts (#2349)", () => {
           expect(action).toEqual({ kind: "none" });
         }
 
-        // Invariant 2: Grading occurs ONLY for unmodified digits 1-5 on a revealed non-grading card.
+        // Invariant 2: Grading occurs ONLY for completely unmodified digits 1-5
+        // (no Cmd/Ctrl/Alt/Shift) on a revealed non-grading card.
         if (action.kind === "grade") {
-          expect(primaryMod).toBe(false);
+          expect(anyMod).toBe(false);
           expect(GRADE_KEYS.has(event.key)).toBe(true);
           expect(ctx.revealed).toBe(true);
           expect(ctx.grading).toBe(false);
           expect([1, 2, 4, 5]).toContain(action.grade);
         } else if (
-          !primaryMod &&
+          !anyMod &&
           !ctx.isTextInputFocused &&
           !ctx.isLanguagePanelOpen &&
           ctx.revealed &&
@@ -181,12 +206,25 @@ describe("lib/review/shortcuts (#2349)", () => {
         ) {
           throw new Error(`Expected grade action for unmodified digit ${event.key}`);
         }
+        if (event.shiftKey && GRADE_KEYS.has(event.key)) {
+          expect(action).toEqual({ kind: "none" });
+        }
 
-        // Invariant 3: `?` opens shortcuts iff the active view mounts the overlay.
+        // Invariant 3: `?` opens shortcuts iff the active view mounts the overlay
+        // and no primary modifier / text focus / language panel blocks it (Shift is allowed).
         if (action.kind === "open-shortcuts") {
           expect(event.key).toBe("?");
           expect(ctx.canShowShortcutsOverlay).toBe(true);
           expect(primaryMod).toBe(false);
+        }
+        if (
+          event.key === "?" &&
+          !primaryMod &&
+          !ctx.isTextInputFocused &&
+          !ctx.isLanguagePanelOpen &&
+          ctx.canShowShortcutsOverlay
+        ) {
+          expect(action).toEqual({ kind: "open-shortcuts" });
         }
         if (event.key === "?" && !ctx.canShowShortcutsOverlay) {
           expect(action).toEqual({ kind: "none" });
