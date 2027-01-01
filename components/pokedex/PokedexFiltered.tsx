@@ -95,9 +95,10 @@ export default function PokedexFiltered({ enrichedPokemon }: Props) {
   // If the URL has a sort param, use it. Otherwise fall back to the localStorage
   // sticky preference so back-navigation restores the last chosen order.
   const sortParam = searchParams.get("sort");
+  const urlSort: PokedexSortOrder = useMemo(() => parseSort(sortParam), [sortParam]);
   const sort: PokedexSortOrder = useMemo(
-    () => (sortParam ? parseSort(sortParam) : readStoredSort()),
-    [sortParam],
+    () => (sortParam ? urlSort : readStoredSort()),
+    [sortParam, urlSort],
   );
 
   // Disclosure state - collapsed by default so the grid is visible first.
@@ -108,7 +109,9 @@ export default function PokedexFiltered({ enrichedPokemon }: Props) {
   // are debounced so we don't push a new history entry on every keystroke.
   const [localQuery, setLocalQuery] = useState(filters.query);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const urlStateRef = useRef<PokedexUrlState>(createPokedexUrlState(filters, sort));
+  const urlStateRef = useRef<PokedexUrlState>(
+    createPokedexUrlState(filters, sort, urlSort),
+  );
   const routerRef = useLatestRef(router);
 
   const cancelDebounce = useCallback(() => {
@@ -154,9 +157,12 @@ export default function PokedexFiltered({ enrichedPokemon }: Props) {
   }, [dispatchUrlAction]);
 
   // Keep the URL state machine aligned with external search-param / sort updates.
+  // Passing `urlSort` (parsed strictly from `searchParams`, without the
+  // localStorage sticky-sort fallback) lets `reducePokedexUrlState` match
+  // delayed self-navigation echoes even when localStorage sort changed later.
   useEffect(() => {
-    dispatchUrlAction({ type: "syncExternal", filters, sort });
-  }, [dispatchUrlAction, filters, sort]);
+    dispatchUrlAction({ type: "syncExternal", filters, sort, urlSort });
+  }, [dispatchUrlAction, filters, sort, urlSort]);
 
   // Locale names: loaded once per locale switch. Empty map until loaded.
   const [localeNames, setLocaleNames] = useState<ReadonlyMap<number, LocaleNameOverride>>(

@@ -25,6 +25,14 @@ export type PokedexUrlState = {
   sort: PokedexSortOrder;
   pendingQuery: boolean;
   mounted: boolean;
+  /** Canonical URL most recently observed from the router (`searchParams`). */
+  syncedUrl: string;
+  /**
+   * Ordered FIFO queue of URLs emitted by our own `router.replace` calls that
+   * have not yet echoed back via `syncExternal`. Distinguishes stale
+   * self-navigation echoes from genuine external URL changes.
+   */
+  pendingSelfUrls: readonly string[];
 };
 
 export type PokedexUrlAction =
@@ -35,7 +43,13 @@ export type PokedexUrlAction =
   | { type: "mastery"; masteryStatus: MasteryStatus }
   | { type: "sort"; sort: PokedexSortOrder }
   | { type: "debounceFire" }
-  | { type: "syncExternal"; filters: PokedexFilters; sort: PokedexSortOrder }
+  | {
+      type: "syncExternal";
+      filters: PokedexFilters;
+      sort: PokedexSortOrder;
+      /** Raw sort parsed directly from `searchParams` (without localStorage fallback). */
+      urlSort?: PokedexSortOrder;
+    }
   | { type: "mount" }
   | { type: "unmount" };
 
@@ -45,15 +59,27 @@ export type PokedexUrlTransition = {
   timer: "schedule" | "cancel" | "none";
 };
 
+function enqueueSelfUrl(state: PokedexUrlState, nextUrl: string): readonly string[] {
+  const lastExpected =
+    state.pendingSelfUrls.length > 0
+      ? state.pendingSelfUrls[state.pendingSelfUrls.length - 1]
+      : state.syncedUrl;
+  if (nextUrl === lastExpected) return state.pendingSelfUrls;
+  return [...state.pendingSelfUrls, nextUrl];
+}
+
 export function createPokedexUrlState(
   filters: PokedexFilters,
   sort: PokedexSortOrder,
+  urlSort: PokedexSortOrder = sort,
 ): PokedexUrlState {
   return {
     filters: { ...filters, types: [...filters.types] },
     sort,
     pendingQuery: false,
     mounted: true,
+    syncedUrl: buildPokedexUrl(filters, urlSort),
+    pendingSelfUrls: [],
   };
 }
 
@@ -64,8 +90,11 @@ export function createPokedexUrlState(
  *   - Typing updates `filters.query` and schedules a 150 ms debounce.
  *   - Any immediate filter or sort action cancels a pending debounce and commits
  *     the latest typed query together with the new filter/sort in one URL replace.
+ *   - Delayed echoes of our own earlier `router.replace` calls (tracked in
+ *     `pendingSelfUrls`) are consumed without overwriting newer local state,
+ *     while genuine external URL changes still synchronise cleanly.
  *   - When the debounce fires, it builds the URL from the latest state (including
- *     any external URL updates that arrived mid-debounce).
+ *     any genuine external URL updates that arrived mid-debounce).
  *   - Unmounting cancels any pending debounce and suppresses all further navigations.
  */
 export function reducePokedexUrlState(
@@ -82,13 +111,30 @@ export function reducePokedexUrlState(
 
   if (action.type === "unmount") {
     return {
-      state: { ...state, mounted: false, pendingQuery: false },
+      state: { ...state, mounted: false, pendingQuery: false, pendingSelfUrls: [] },
       navigateTo: null,
       timer: "cancel",
     };
   }
 
   if (action.type === "syncExternal") {
+    const incomingUrl = buildPokedexUrl(action.filters, action.urlSort ?? action.sort);
+    const matchIdx = state.pendingSelfUrls.indexOf(incomingUrl);
+    if (matchIdx !== -1) {
+      // Stale or current self-navigation echo from an earlier router.replace:
+      // consume this entry (and any earlier coalesced entries) without
+      // overwriting newer local filter/sort/query state.
+      return {
+        state: {
+          ...state,
+          syncedUrl: incomingUrl,
+          pendingSelfUrls: state.pendingSelfUrls.slice(matchIdx + 1),
+        },
+        navigateTo: null,
+        timer: "none",
+      };
+    }
+
     return {
       state: {
         ...state,
@@ -100,6 +146,8 @@ export function reducePokedexUrlState(
           query: state.filters.query,
         },
         sort: action.sort,
+        syncedUrl: incomingUrl,
+        pendingSelfUrls: [],
       },
       navigateTo: null,
       timer: "none",
@@ -126,10 +174,15 @@ export function reducePokedexUrlState(
     if (!state.pendingQuery) {
       return { state, navigateTo: null, timer: "none" };
     }
-    const next: PokedexUrlState = { ...state, pendingQuery: false };
+    const navigateTo = buildPokedexUrl(state.filters, state.sort);
+    const next: PokedexUrlState = {
+      ...state,
+      pendingQuery: false,
+      pendingSelfUrls: enqueueSelfUrl(state, navigateTo),
+    };
     return {
       state: next,
-      navigateTo: buildPokedexUrl(next.filters, next.sort),
+      navigateTo,
       timer: "none",
     };
   }
@@ -160,16 +213,18 @@ export function reducePokedexUrlState(
       break;
   }
 
+  const navigateTo = buildPokedexUrl(nextFilters, nextSort);
   const next: PokedexUrlState = {
     ...state,
     filters: nextFilters,
     sort: nextSort,
     pendingQuery: false,
+    pendingSelfUrls: enqueueSelfUrl(state, navigateTo),
   };
 
   return {
     state: next,
-    navigateTo: buildPokedexUrl(next.filters, next.sort),
+    navigateTo,
     timer: "cancel",
   };
 }

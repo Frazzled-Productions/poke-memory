@@ -692,6 +692,103 @@ describe("PokedexFiltered - search debounce safety (#2345)", () => {
 
     expect(mockReplace).not.toHaveBeenCalled();
   });
+
+  it("ignores a delayed stale router rerender (q=b) after Fire is selected and preserves type=fire on the next debounce", () => {
+    const { rerender } = renderWithIntl(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    act(() => {
+      screen.getByRole("button", { name: /Filters/i }).click();
+    });
+    const input = screen.getByLabelText("filter-query") as HTMLInputElement;
+
+    // 1. Type "b" and let debounce fire (router has not rerendered yet).
+    act(() => {
+      fireEvent.change(input, { target: { value: "b" } });
+      vi.advanceTimersByTime(150);
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=b", { scroll: false });
+
+    // 2. Before q=b echoes, type "bu", select Fire, then type "bul".
+    act(() => {
+      fireEvent.change(input, { target: { value: "bu" } });
+      screen.getByRole("button", { name: "Toggle Fire" }).click();
+      fireEvent.change(input, { target: { value: "bul" } });
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bu&type=fire", { scroll: false });
+
+    // 3. Delayed router finally delivers the stale q=b URL before "bul" debounce fires.
+    setSearchParams({ q: "b" });
+    rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    // 4. Advance past debounce: emitted URL must keep type=fire alongside q=bul.
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&type=fire", { scroll: false });
+  });
+
+  it("still applies genuine external URL changes after self-navigations settle", () => {
+    const { rerender } = renderWithIntl(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    act(() => {
+      screen.getByRole("button", { name: /Filters/i }).click();
+    });
+    const input = screen.getByLabelText("filter-query") as HTMLInputElement;
+
+    // Type "b", debounce fires, and its own echo arrives cleanly.
+    act(() => {
+      fireEvent.change(input, { target: { value: "b" } });
+      vi.advanceTimersByTime(150);
+    });
+    setSearchParams({ q: "b" });
+    rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    // Genuine external navigation (e.g. external link / browser back to gen=2).
+    setSearchParams({ gen: "2" });
+    rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    act(() => {
+      fireEvent.change(input, { target: { value: "bul" } });
+      vi.advanceTimersByTime(150);
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=2", { scroll: false });
+  });
+
+  it("ignores delayed stale q=b echo even after sticky localStorage sort changed to alphabetical", () => {
+    const { rerender } = renderWithIntl(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    act(() => {
+      screen.getByRole("button", { name: /Filters/i }).click();
+    });
+    const input = screen.getByLabelText("filter-query") as HTMLInputElement;
+
+    act(() => {
+      fireEvent.change(input, { target: { value: "b" } });
+      vi.advanceTimersByTime(150);
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=b", { scroll: false });
+
+    act(() => {
+      fireEvent.change(input, { target: { value: "bu" } });
+      screen.getByRole("button", { name: "Toggle Fire" }).click();
+      screen.getByRole("button", { name: "Sort Alphabetical" }).click();
+      fireEvent.change(input, { target: { value: "bul" } });
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bu&type=fire&sort=alphabetical", {
+      scroll: false,
+    });
+
+    // Delayed q=b arrives with no sort param while localStorage holds "alphabetical".
+    setSearchParams({ q: "b" });
+    rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&type=fire&sort=alphabetical", {
+      scroll: false,
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
