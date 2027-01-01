@@ -34,16 +34,17 @@ import { idbTryDelete, idbTryGet, idbTryPut, idbTryUpdate } from "@/lib/idb/db";
 import { storedOwner, switchUnderWay } from "@/lib/sync/deviceOwner";
 import {
   extractAheadArchivedCards,
+  extractQueueCardsFromCloudRows,
   isArchiveBlob,
   mergeArchiveBlobs,
   mergeArchiveValue,
   mergePendingQueueCards,
   type ArchiveBlob,
 } from "@/lib/storage/archiveMerge";
+import { toCloudRows } from "@/lib/sync/cloud";
 import {
   loadPendingQueue,
   loadSyncStatus,
-  savePendingQueue,
 } from "@/lib/sync/persistence";
 import {
   KEY_REVIEW_SESSION,
@@ -122,13 +123,25 @@ function isStillOwner(userId: string): boolean {
   return switchUnderWay() === null && storedOwner() === userId;
 }
 
-export function hasPendingArchiveHint(userId: string): boolean {
+function hasPendingArchiveHint(userId: string): boolean {
   try {
     if (window.localStorage.getItem(userArchiveKey(userId)) !== null) return true;
   } catch {
     // Fall through to status flag.
   }
   return loadSyncStatus().archiveRestorePending === true;
+}
+
+/**
+ * Checks whether `userId` has an un-restored archive in either localStorage
+ * (fast sync path via archive key or `archiveRestorePending`) OR IndexedDB
+ * directly (fallback independent of localStorage when quota prevented saving
+ * both the queue and the hint, #2479).
+ */
+export async function hasPendingArchive(userId: string): Promise<boolean> {
+  if (hasPendingArchiveHint(userId)) return true;
+  const read = await idbTryGet(userArchiveKey(userId));
+  return read.status === "ok" && read.value !== null;
 }
 
 type ArchiveReadResult =
@@ -341,7 +354,6 @@ export async function restoreUserData(userId: string): Promise<boolean> {
  */
 export async function retryPendingArchiveRestore(userId: string): Promise<boolean> {
   if (typeof window === "undefined") return true;
-  if (!hasPendingArchiveHint(userId)) return true;
   if (!isStillOwner(userId)) return false;
 
   try {
@@ -400,6 +412,9 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
 
         if (updated.status === "ok") {
           aheadCards.push(...localAhead);
+          if (key === KEY_PENDING_GRADE_QUEUE) {
+            aheadCards.push(...extractQueueCardsFromCloudRows(archivedVal, userId));
+          }
           anyWritten = true;
           return;
         }
@@ -442,7 +457,6 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
       const mergedJson = JSON.stringify(mergedQueue);
       try {
         ls.setItem(KEY_PENDING_GRADE_QUEUE, mergedJson);
-        savePendingQueue(mergedQueue);
         anyWritten = true;
       } catch {
         failedLs[KEY_PENDING_GRADE_QUEUE] = mergeArchiveValue(
@@ -452,7 +466,41 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
           failedLs[KEY_PENDING_GRADE_QUEUE] ?? null,
         );
       }
+
+      // Atomically reconcile the IndexedDB pending-queue mirror BEFORE dropping
+      // the archive (never fire-and-forget savePendingQueue, which would
+      // overwrite IDB-only rows with an incomplete localStorage snapshot, #2479).
+      const mirroredRowsJson = JSON.stringify(
+        toCloudRows(mergedQueue).map((row) => ({ ...row, user_id: userId })),
+      );
+      const idbMirror = await idbTryUpdate<void>(KEY_PENDING_GRADE_QUEUE, (currentIdb) => {
+        if (!isStillOwner(userId)) {
+          ownerLost = true;
+          return { action: "abort", result: undefined };
+        }
+        const mergedIdbQueue = mergeArchiveValue(
+          KEY_PENDING_GRADE_QUEUE,
+          "idb",
+          mirroredRowsJson,
+          currentIdb,
+        );
+        return { action: "put", value: mergedIdbQueue, result: undefined };
+      });
+      if (idbMirror.status === "aborted") {
+        ownerLost = true;
+      } else if (idbMirror.status === "ok") {
+        anyWritten = true;
+      } else if (idbMirror.status === "failed" || typeof indexedDB !== "undefined") {
+        failedIdb[KEY_PENDING_GRADE_QUEUE] = mergeArchiveValue(
+          KEY_PENDING_GRADE_QUEUE,
+          "idb",
+          mirroredRowsJson,
+          failedIdb[KEY_PENDING_GRADE_QUEUE] ?? null,
+        );
+      }
     }
+
+    if (ownerLost || !isStillOwner(userId)) return false;
 
     if (anyWritten) {
       try {

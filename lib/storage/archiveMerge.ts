@@ -1,5 +1,6 @@
 import type { ReviewableCard, DailyLimits } from "@/lib/review/session";
 import { DEFAULT_LIMITS } from "@/lib/review/session";
+import { dbTypeToAppType } from "@/lib/cards/subjectKey";
 import {
   KEY_GRADE_LOG,
   KEY_PENDING_GRADE_QUEUE,
@@ -32,17 +33,32 @@ export function isArchiveBlob(value: unknown): value is ArchiveBlob {
   return obj.v === 1 && isStringRecord(obj.ls) && isStringRecord(obj.idb);
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isIsoDateString(value: unknown): value is string {
+  if (typeof value !== "string" || !ISO_DATE_RE.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
 function isCardStateShaped(value: unknown): boolean {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const s = value as Record<string, unknown>;
   return (
     typeof s.reps === "number" &&
     Number.isFinite(s.reps) &&
+    s.reps >= 0 &&
     typeof s.lapses === "number" &&
     Number.isFinite(s.lapses) &&
-    (s.lastReview === null || typeof s.lastReview === "string") &&
-    (s.firstSeen === null || typeof s.firstSeen === "string") &&
-    typeof s.dueDate === "string"
+    s.lapses >= 0 &&
+    (s.lastReview === null || isIsoDateString(s.lastReview)) &&
+    (s.firstSeen === null || isIsoDateString(s.firstSeen)) &&
+    isIsoDateString(s.dueDate)
   );
 }
 
@@ -70,13 +86,20 @@ function parseCardList(raw: string): ReviewableCard[] | null {
 }
 
 function isOwnedCloudRow(item: unknown): item is OwnedCloudRow {
-  if (typeof item !== "object" || item === null) return false;
+  if (typeof item !== "object" || item === null || Array.isArray(item)) return false;
   const r = item as Record<string, unknown>;
   return (
     typeof r.card_type === "string" &&
     typeof r.subject_key === "string" &&
     typeof r.reps === "number" &&
-    typeof r.lapses === "number"
+    Number.isFinite(r.reps) &&
+    r.reps >= 0 &&
+    typeof r.lapses === "number" &&
+    Number.isFinite(r.lapses) &&
+    r.lapses >= 0 &&
+    (r.last_review === null || r.last_review === undefined || isIsoDateString(r.last_review)) &&
+    (r.first_seen === null || r.first_seen === undefined || isIsoDateString(r.first_seen)) &&
+    (r.due_date === undefined || isIsoDateString(r.due_date))
   );
 }
 
@@ -162,6 +185,8 @@ function toSingleCloudRow(card: ReviewableCard): CloudRow | null {
 }
 
 export function isCardFurtherOn(next: ReviewableCard, base: ReviewableCard): boolean {
+  if (!isCardStateShaped(next.state)) return false;
+  if (!isCardStateShaped(base.state)) return true;
   const nextReviewed = typeof next.state.lastReview === "string";
   const baseReviewed = typeof base.state.lastReview === "string";
   if (nextReviewed && baseReviewed) {
@@ -239,29 +264,32 @@ export function mergeArchiveValue(
   archivedRaw: string,
   currentRaw: string | null,
 ): string {
-  if (currentRaw === null) return archivedRaw;
-  if (archivedRaw === currentRaw) return currentRaw;
+  if (currentRaw !== null && archivedRaw === currentRaw) return currentRaw;
 
   if (key === KEY_PENDING_GRADE_QUEUE) {
     if (store === "ls") {
       const archived = parseCardList(archivedRaw);
-      const current = parseCardList(currentRaw);
-      if (archived === null) return currentRaw;
-      if (current === null) return archivedRaw;
+      const current = currentRaw === null ? null : parseCardList(currentRaw);
+      if (archived === null) return current === null ? "[]" : currentRaw!;
+      if (current === null) return JSON.stringify(mergePendingQueueCards(archived, []));
       return JSON.stringify(mergePendingQueueCards(archived, current));
     }
     const archived = parseCloudRowList(archivedRaw);
-    const current = parseCloudRowList(currentRaw);
-    if (archived === null) return currentRaw;
-    if (current === null) return archivedRaw;
+    const current = currentRaw === null ? null : parseCloudRowList(currentRaw);
+    if (archived === null) return current === null ? "[]" : currentRaw!;
+    if (current === null) return JSON.stringify(mergePendingQueueCloudRows(archived, []));
     return JSON.stringify(mergePendingQueueCloudRows(archived, current));
   }
 
   if (key === KEY_REVIEW_SESSION) {
     const archived = parseSessionBlob(archivedRaw);
-    const current = parseSessionBlob(currentRaw);
-    if (archived === null) return currentRaw;
-    if (current === null) return archivedRaw;
+    const current = currentRaw === null ? null : parseSessionBlob(currentRaw);
+    if (archived === null) {
+      return current === null ? JSON.stringify({ cards: [], limits: DEFAULT_LIMITS }) : currentRaw!;
+    }
+    if (current === null) {
+      return JSON.stringify({ cards: archived.cards, limits: archived.limits });
+    }
 
     const byKey = new Map<string, ReviewableCard>();
     for (const card of current.cards) {
@@ -282,21 +310,21 @@ export function mergeArchiveValue(
 
   if (key === KEY_GRADE_LOG) {
     const archived = parseGradeLogArray(archivedRaw);
-    const current = parseGradeLogArray(currentRaw);
-    if (archived === null) return currentRaw;
-    if (current === null) return archivedRaw;
+    const current = currentRaw === null ? null : parseGradeLogArray(currentRaw);
+    if (archived === null) return current === null ? "[]" : currentRaw!;
+    if (current === null) return JSON.stringify(mergeGradeLog([], archived));
     return JSON.stringify(mergeGradeLog(current, archived));
   }
 
   if (key === KEY_STREAK) {
     const archived = parseStringArray(archivedRaw);
-    const current = parseStringArray(currentRaw);
-    if (archived === null) return currentRaw;
-    if (current === null) return archivedRaw;
+    const current = currentRaw === null ? null : parseStringArray(currentRaw);
+    if (archived === null) return current === null ? "[]" : currentRaw!;
+    if (current === null) return JSON.stringify(mergeStreak([], archived));
     return JSON.stringify(mergeStreak(current, archived));
   }
 
-  return currentRaw;
+  return currentRaw ?? archivedRaw;
 }
 
 /**
@@ -347,6 +375,63 @@ export function extractAheadArchivedCards(
     }
   }
   return ahead;
+}
+
+function isValidFsrsState(value: unknown): value is "new" | "learning" | "review" | "relearning" {
+  return value === "new" || value === "learning" || value === "review" || value === "relearning";
+}
+
+function cloudRowToQueueCard(row: OwnedCloudRow): ReviewableCard | null {
+  const cardType = dbTypeToAppType(row.card_type);
+  if (cardType === null || row.subject_key === null || !isIsoDateString(row.due_date)) return null;
+  const lastReview = row.last_review ?? null;
+  const firstSeen = row.first_seen ?? null;
+  if (lastReview === null && firstSeen !== null) return null;
+  const numericId = Number(row.subject_key);
+  const id = Number.isInteger(numericId) && numericId > 0 ? numericId : row.subject_key;
+  return {
+    id,
+    cardType,
+    subjectKey: row.subject_key,
+    locale: (row.locale ?? "en") as ReviewableCard["locale"],
+    state: {
+      stability: typeof row.stability === "number" && Number.isFinite(row.stability) ? row.stability : 0,
+      difficulty: typeof row.difficulty === "number" && Number.isFinite(row.difficulty) ? row.difficulty : 0,
+      elapsedDays: typeof row.elapsed_days === "number" && Number.isFinite(row.elapsed_days) ? row.elapsed_days : 0,
+      scheduledDays: typeof row.scheduled_days === "number" && Number.isFinite(row.scheduled_days) ? row.scheduled_days : 0,
+      reps: row.reps,
+      lapses: row.lapses,
+      fsrsState: isValidFsrsState(row.fsrs_state) ? row.fsrs_state : "review",
+      dueDate: row.due_date,
+      lastReview,
+      firstSeen,
+      hiddenSince: row.hidden_since ?? null,
+      seenInPasture: row.seen_in_pasture === true,
+      learningStep: null,
+      stepStartedAt: null,
+    },
+  } as ReviewableCard;
+}
+
+/**
+ * Projects valid `OwnedCloudRow[]` entries (from IndexedDB's pending-grade
+ * queue) for `userId` into pushable `ReviewableCard[]` entries so localStorage
+ * and IndexedDB pending queues stay reconciled without overwriting IDB-only
+ * rows (#2479).
+ */
+export function extractQueueCardsFromCloudRows(
+  raw: string,
+  userId: string,
+): ReviewableCard[] {
+  const rows = parseCloudRowList(raw);
+  if (rows === null) return [];
+  const cards: ReviewableCard[] = [];
+  for (const row of rows) {
+    if (row.user_id !== undefined && row.user_id !== userId) continue;
+    const card = cloudRowToQueueCard(row);
+    if (card !== null) cards.push(card);
+  }
+  return cards;
 }
 
 /**

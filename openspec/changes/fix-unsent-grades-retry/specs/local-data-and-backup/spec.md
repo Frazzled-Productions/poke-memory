@@ -50,8 +50,18 @@ even without a hint and abort on read errors.
 
 #### Scenario: Malformed card state objects in archived queue or session
 
-- **WHEN** `mergeArchiveValue` or `extractAheadArchivedCards` encounters a card whose `state` is `{}` or has non-numeric `reps`/`lapses` or invalid `lastReview`/`firstSeen`/`dueDate`
-- **THEN** the malformed entry is rejected so it never beats a valid unreviewed card or enters the pending queue
+- **WHEN** `mergeArchiveValue` or `extractAheadArchivedCards` encounters a card whose `state` is `{}` or has non-numeric `reps`/`lapses` or invalid non-ISO `lastReview`/`firstSeen`/`dueDate`, or when an archived monotonic key is `"{}"` with no live value present
+- **THEN** the malformed entry is rejected before early return and comparison so it never returns `"{}"` verbatim, never beats a valid unreviewed card, and never enters the pending queue
+
+#### Scenario: IndexedDB-only archive survives exhausted localStorage across reload
+
+- **WHEN** an IndexedDB-only archive fails to restore because exhausted `localStorage` rejects both the pending-queue write and the `archiveRestorePending` hint write, and `guardAccountSwitch` runs on the next reload
+- **THEN** `hasPendingArchive` detects the archive directly in IndexedDB independent of `localStorage`, retries and restores the queue and session, and drops the archive
+
+#### Scenario: IDB-only pending row and ahead session card reconciled before archive deletion
+
+- **WHEN** a leftover archive holds pending row A only in IndexedDB and an ahead session card B in `KEY_REVIEW_SESSION`
+- **THEN** `retryPendingArchiveRestore` reconciles both row A and card B into both `localStorage` and IndexedDB pending queues atomically before calling `dropArchive`, so both survive reload and push to cloud
 
 #### Scenario: Seeded archive merge invariants
 

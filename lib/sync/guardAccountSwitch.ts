@@ -38,7 +38,7 @@ import {
 import {
   archiveUserData,
   dropArchive,
-  hasPendingArchiveHint,
+  hasPendingArchive,
   restoreUserData,
   retryPendingArchiveRestore,
   clearIdbPendingQueue,
@@ -144,7 +144,7 @@ export async function guardAccountSwitch(incomingUserId: string): Promise<boolea
   // archive retries with account switches so another tab switching away cannot
   // interleave with writes (#2479).
   if (switchUnderWay() === null && storedOwner() === incomingUserId) {
-    if (!hasPendingArchiveHint(incomingUserId)) return true;
+    if (!(await hasPendingArchive(incomingUserId))) return true;
     return guarded(async () => {
       if (switchUnderWay() !== null || storedOwner() !== incomingUserId) {
         return switchTo(incomingUserId);

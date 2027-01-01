@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const mockArchive = vi.fn((_userId: string): Promise<boolean> => Promise.resolve(true));
 const mockRestore = vi.fn((_userId: string): Promise<boolean> => Promise.resolve(true));
-const mockHasPendingHint = vi.fn<(userId: string) => boolean>(() => false);
+const mockHasPendingArchive = vi.fn<(userId: string) => Promise<boolean>>(() => Promise.resolve(false));
 const mockRetryArchive = vi.fn<(userId: string) => Promise<boolean>>(() => Promise.resolve(true));
 const mockDrop = vi.fn((_userId: string): Promise<void> => Promise.resolve());
 const mockClearIdb = vi.fn((): Promise<boolean> => Promise.resolve(true));
@@ -21,7 +21,7 @@ const mockClearIdbUserData = vi.fn((): Promise<boolean> => Promise.resolve(true)
 vi.mock("@/lib/storage/userArchive", () => ({
   archiveUserData: (...args: [string]) => mockArchive(...args),
   restoreUserData: (...args: [string]) => mockRestore(...args),
-  hasPendingArchiveHint: (...args: [string]) => mockHasPendingHint(...args),
+  hasPendingArchive: (...args: [string]) => mockHasPendingArchive(...args),
   retryPendingArchiveRestore: (...args: [string]) => mockRetryArchive(...args),
   dropArchive: (...args: [string]) => mockDrop(...args),
   clearIdbPendingQueue: () => mockClearIdb(),
@@ -78,7 +78,7 @@ beforeEach(() => {
 
   mockArchive.mockClear();
   mockRestore.mockClear();
-  mockHasPendingHint.mockReset().mockReturnValue(false);
+  mockHasPendingArchive.mockReset().mockResolvedValue(false);
   mockRetryArchive.mockClear();
   mockClearIdb.mockClear();
   mockClearIdbUserData.mockClear();
@@ -128,14 +128,14 @@ describe("same-user path (ownerUserId === incomingUserId)", () => {
 
     expect(mockArchive).not.toHaveBeenCalled();
     expect(mockRestore).not.toHaveBeenCalled();
-    expect(mockHasPendingHint).toHaveBeenCalledWith("user-A");
+    expect(mockHasPendingArchive).toHaveBeenCalledWith("user-A");
     expect(mockRetryArchive).not.toHaveBeenCalled();
     expect(mockClearIdb).not.toHaveBeenCalled();
     expect(mockClearIdbUserData).not.toHaveBeenCalled();
   });
 
-  it("retries a pending archive inside the switch guard when hinted", async () => {
-    mockHasPendingHint.mockReturnValue(true);
+  it("retries a pending archive inside the switch guard when pending", async () => {
+    mockHasPendingArchive.mockResolvedValue(true);
     saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
 
     await guardAccountSwitch("user-A");

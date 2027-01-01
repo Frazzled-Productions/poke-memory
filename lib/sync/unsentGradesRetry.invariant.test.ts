@@ -438,11 +438,11 @@ describe("issue #2479 - partly restored archive and refused beacon retry", () =>
     );
     expect(await retryPendingArchiveRestore(USER_A)).toBe(false);
 
-    // Unexpected localStorage throw is non-fatal (when archiveRestorePending hints retry).
+    // Unexpected localStorage throw fails closed (ownership cannot be verified).
     vi.stubGlobal("window", {
       localStorage: { getItem: () => { throw new Error("SecurityError"); } },
     });
-    expect(await retryPendingArchiveRestore(USER_A)).toBe(true);
+    expect(await retryPendingArchiveRestore(USER_A)).toBe(false);
 
     // SSR guard returns true.
     vi.stubGlobal("window", undefined);
@@ -861,6 +861,7 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     await saveSession({ cards: [], limits: DEFAULT_LIMITS });
     ls.removeItem(KEY_PENDING_GRADE_QUEUE);
 
+    const readStarted = makeDeferred<void>();
     const readGate = makeDeferred<void>();
     const origGet = IDBObjectStore.prototype.get;
     let paused = false;
@@ -877,6 +878,7 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
         ) {
           if (type === "success") {
             return origAdd("success", (ev) => {
+              readStarted.resolve();
               void readGate.promise.then(() => {
                 if (typeof listener === "function") listener.call(req, ev);
                 else listener.handleEvent(ev);
@@ -890,7 +892,7 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     });
 
     const retryPromise = retryPendingArchiveRestore(USER_A);
-    await new Promise((r) => setTimeout(r, 10));
+    await readStarted.promise;
 
     // Switch device to USER_B while A is paused after reading its archive.
     getSpy.mockRestore();
@@ -941,13 +943,22 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A });
     await saveSession({ cards: [card1Old, card2], limits: DEFAULT_LIMITS });
     savePendingQueue([card1Old, card2]);
+    const push1Started = makeDeferred<void>();
+    const push2Started = makeDeferred<void>();
     const push1Gate = makeDeferred<"ok" | "failed">();
     const push2Gate = makeDeferred<"ok" | "failed">();
-    mockPushImpl.current = (card) => (card.id === 1 ? push1Gate.promise : push2Gate.promise);
+    mockPushImpl.current = (card) => {
+      if (card.id === 1) {
+        push1Started.resolve();
+        return push1Gate.promise;
+      }
+      push2Started.resolve();
+      return push2Gate.promise;
+    };
 
     const pull1 = pullAndMerge({} as DataClient, USER_A);
-    await new Promise((r) => setTimeout(r, 15));
-    // Enqueue card9 while pushes are pending.
+    await Promise.all([push1Started.promise, push2Started.promise]);
+    // Enqueue card9 while pushes are deterministically in flight.
     savePendingQueue([card1Old, card2, card9New]);
     push1Gate.resolve("ok");
     push2Gate.resolve("failed");
@@ -960,12 +971,16 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     //    but live queue now holds card1Lapse -> must NOT drop card1Lapse!
     const card1Lapse = makeCard(1, 3, "2026-05-10", { scheduledDays: 1, lapses: 1 });
     savePendingQueue([card1Old]);
+    const lapseStarted = makeDeferred<void>();
     const lapseGate = makeDeferred<"ok" | "failed">();
-    mockPushImpl.current = () => lapseGate.promise;
+    mockPushImpl.current = () => {
+      lapseStarted.resolve();
+      return lapseGate.promise;
+    };
 
     const pull2 = pullAndMerge({} as DataClient, USER_A);
-    await new Promise((r) => setTimeout(r, 15));
-    // User re-grades card 1 to Again (lapse) while card1Old push is pending.
+    await lapseStarted.promise;
+    // User re-grades card 1 to Again (lapse) while card1Old push is deterministically in flight.
     savePendingQueue([card1Lapse]);
     lapseGate.resolve("ok");
     expect(await pull2).toBe("ok");
@@ -978,11 +993,15 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     // 3. Account switch A->B while push is pending must not clear/overwrite B's queue.
     const cardB = makeCard(50, 5);
     savePendingQueue([card1Old]);
+    const switchStarted = makeDeferred<void>();
     const switchGate = makeDeferred<"ok" | "failed">();
-    mockPushImpl.current = () => switchGate.promise;
+    mockPushImpl.current = () => {
+      switchStarted.resolve();
+      return switchGate.promise;
+    };
 
     const pull3 = pullAndMerge({} as DataClient, USER_A);
-    await new Promise((r) => setTimeout(r, 15));
+    await switchStarted.promise;
     saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B });
     savePendingQueue([cardB]);
     switchGate.resolve("ok");
@@ -1142,5 +1161,160 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     expect(mixedMerged.map((c) => c.id).sort((a, b) => a - b)).toEqual([1, 2]);
     expect(mixedMerged.find((c) => c.id === 1)?.state.reps).toBe(0);
     expect(mixedMerged.find((c) => c.id === 2)?.state.reps).toBe(4);
+
+    // Validation before early return when live value is absent (currentRaw === null):
+    // "{}" must never be returned verbatim for structured monotonic keys.
+    expect(mergeArchiveValue(KEY_PENDING_GRADE_QUEUE, "ls", "{}", null)).toBe("[]");
+    expect(mergeArchiveValue(KEY_PENDING_GRADE_QUEUE, "idb", "{}", null)).toBe("[]");
+    expect(mergeArchiveValue(KEY_REVIEW_SESSION, "idb", "{}", null)).toBe(
+      JSON.stringify({ cards: [], limits: DEFAULT_LIMITS }),
+    );
+    expect(mergeArchiveValue(KEY_GRADE_LOG, "idb", "{}", null)).toBe("[]");
+    expect(mergeArchiveValue(KEY_STREAK, "ls", "{}", null)).toBe("[]");
+
+    // Mixed array with absent live queue must drop malformed entries and keep valid ones.
+    const absentMixed = JSON.parse(
+      mergeArchiveValue(
+        KEY_PENDING_GRADE_QUEUE,
+        "ls",
+        JSON.stringify([malformedCards[0], validReviewed]),
+        null,
+      ),
+    ) as NameReviewCard[];
+    expect(absentMixed.map((c) => c.id)).toEqual([2]);
+    expect(absentMixed[0].state.reps).toBe(4);
+
+    // Invalid date strings must NEVER beat a valid unreviewed card in either
+    // mergeArchiveValue, extractAheadArchivedCards, or direct isCardFurtherOn.
+    const badDateCards = [
+      {
+        ...validUnreviewed,
+        state: { ...validUnreviewed.state, lastReview: "not-a-date", firstSeen: null, dueDate: "2026-05-15" },
+      },
+      {
+        ...validUnreviewed,
+        state: { ...validUnreviewed.state, reps: 2, lastReview: "2026-02-31", firstSeen: "2026-02-31", dueDate: "2026-05-15" },
+      },
+      {
+        ...validUnreviewed,
+        state: { ...validUnreviewed.state, lastReview: null, firstSeen: "garbage-date", dueDate: "2026-05-15" },
+      },
+      {
+        ...validUnreviewed,
+        state: { ...validUnreviewed.state, reps: 3, lastReview: "2026-05-10", firstSeen: "2026-05-01", dueDate: "invalid" },
+      },
+    ];
+
+    for (const badDate of badDateCards) {
+      expect(isCardFurtherOn(badDate, validUnreviewed)).toBe(false);
+      const q = JSON.parse(
+        mergeArchiveValue(KEY_PENDING_GRADE_QUEUE, "ls", JSON.stringify([badDate]), currentQueueRaw),
+      ) as NameReviewCard[];
+      expect(q).toHaveLength(1);
+      expect(q[0].state.reps).toBe(0);
+      expect(q[0].state.lastReview).toBeNull();
+      expect(q[0].state.firstSeen).toBeNull();
+      expect(
+        extractAheadArchivedCards(
+          JSON.stringify({ cards: [badDate], limits: DEFAULT_LIMITS }),
+          currentSessionRaw,
+        ),
+      ).toEqual([]);
+    }
+  });
+
+  it("recovers an IndexedDB-only archive on reload even when exhausted localStorage prevented both queue and hint writes", async () => {
+    const ls = getLs();
+    const unsentCard = makeCard(11, 5, "2026-05-10", { scheduledDays: 14 });
+    const idbOnlyArchive: ArchiveBlob = {
+      v: 1,
+      ls: {
+        [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([unsentCard]),
+      },
+      idb: {
+        [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [unsentCard], limits: DEFAULT_LIMITS }),
+      },
+    };
+    // Place the archive ONLY in IndexedDB (no localStorage archive copy).
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(idbOnlyArchive));
+    ls.removeItem(userArchiveKey(USER_A));
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: undefined });
+
+    // Exhaust localStorage during restoreUserData so BOTH the queue write AND
+    // setArchiveRestorePending(true) throw QuotaExceededError.
+    const origSetItem = ls.setItem.bind(ls);
+    const quotaSpy = vi.spyOn(ls, "setItem").mockImplementation((k: string, v: string) => {
+      if (k === KEY_PENDING_GRADE_QUEUE || k === KEY_SYNC_STATUS) {
+        throw new DOMException("QuotaExceededError", "QuotaExceededError");
+      }
+      origSetItem(k, v);
+    });
+
+    expect(await restoreUserData(USER_A)).toBe(false);
+    quotaSpy.mockRestore();
+
+    // Verify neither localStorage archive nor archiveRestorePending hint exists.
+    expect(ls.getItem(userArchiveKey(USER_A))).toBeNull();
+    expect(loadSyncStatus().archiveRestorePending).toBeUndefined();
+    expect(loadPendingQueue()).toEqual([]);
+
+    // Next reload after storage frees up: guardAccountSwitch must detect the
+    // IDB-only archive directly, recover the queue + session, and drop the archive.
+    expect(await guardAccountSwitch(USER_A)).toBe(true);
+    expect(loadPendingQueue().map((c) => c.id)).toEqual([11]);
+    expect(loadPendingQueue()[0].state.reps).toBe(5);
+    expect(await idbGet(userArchiveKey(USER_A))).toBeNull();
+  });
+
+  it("reconciles IDB-only pending row A and ahead session card B into both IDB and localStorage queues before deleting the archive so both survive reload", async () => {
+    const ls = getLs();
+    const cardA = makeCard(10, 5, "2026-05-10", { scheduledDays: 15 });
+    const cardBOld = makeCard(7, 1, "2026-05-08", { scheduledDays: 1 });
+    const cardBAhead = makeCard(7, 6, "2026-05-11", { scheduledDays: 20 });
+
+    // Live device has older card B in session and an empty pending queue.
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
+    await saveSession({ cards: [cardBOld], limits: DEFAULT_LIMITS });
+    ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+
+    // Archive holds pending row A ONLY in IndexedDB (not in blob.ls) AND ahead session card B.
+    const rowA = { ...toCloudRows([cardA])[0], user_id: USER_A };
+    const archive: ArchiveBlob = {
+      v: 1,
+      ls: {},
+      idb: {
+        [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([rowA]),
+        [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [cardBAhead], limits: DEFAULT_LIMITS }),
+      },
+    };
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(archive));
+
+    expect(await retryPendingArchiveRestore(USER_A)).toBe(true);
+    // Flush any stray fire-and-forget microtasks/macrotasks to ensure nothing overwrites IDB after return.
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Archive must be deleted only after BOTH stores hold BOTH row A (10) and row B (7).
+    expect(await idbGet(userArchiveKey(USER_A))).toBeNull();
+    expect(ls.getItem(userArchiveKey(USER_A))).toBeNull();
+
+    const lsQueue = loadPendingQueue();
+    expect(lsQueue.map((c) => c.subjectKey).sort()).toEqual(["10", "7"]);
+    expect(lsQueue.find((c) => c.subjectKey === "10")?.state.reps).toBe(5);
+    expect(lsQueue.find((c) => c.subjectKey === "7")?.state.reps).toBe(6);
+
+    const idbQueueRaw = await idbGet(KEY_PENDING_GRADE_QUEUE);
+    expect(idbQueueRaw).not.toBeNull();
+    const idbQueue = JSON.parse(idbQueueRaw!) as Array<{ subject_key: string; reps: number }>;
+    expect(idbQueue.map((r) => r.subject_key).sort()).toEqual(["10", "7"]);
+    expect(idbQueue.find((r) => r.subject_key === "10")?.reps).toBe(5);
+    expect(idbQueue.find((r) => r.subject_key === "7")?.reps).toBe(6);
+
+    // Simulated reload: pullAndMerge pushes BOTH card 10 and card 7 to cloud.
+    mockPushedCards.current = [];
+    mockPushResult.current = "ok";
+    mockPushImpl.current = null;
+    expect(await pullAndMerge({} as DataClient, USER_A)).toBe("ok");
+    expect((mockPushedCards.current as NameReviewCard[]).map((c) => c.subjectKey).sort()).toEqual(["10", "7"]);
+    expect(loadPendingQueue()).toEqual([]);
   });
 });
