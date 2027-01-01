@@ -538,10 +538,10 @@ saved per grade, even if the device save fails, unless a superuser flag is on, a
 ### Requirement: Undo reverts one grade while it is still on the device (baseline)
 
 Undo SHALL be one step, armed only after the save succeeds and the log entry exists, and SHALL expire when a held
-grade commits. A guest has no hold, so a guest's armed snapshot stays until a later save succeeds, and after a failed
-save Undo reverts two grades (looks like a bug, #2347). Undo by button or shortcut SHALL wait for pending saves, drop
-the held grade, restore cards, tallies and the learning queue, save, remove the log entry, roll back the summary and
-return to the card revealed.
+grade commits or when a subsequent grade starts for any user (including guests). Stale in-flight saves from earlier
+grades SHALL NOT re-arm Undo. Undo by button or shortcut SHALL wait for pending saves, drop any held grade, restore
+cards, tallies and the learning queue, save, remove the log entry, roll back the summary and return to the card
+revealed.
 
 #### Scenario: Signed in, undo in time
 - **WHEN** a signed-in player undoes before the hold commits
@@ -552,10 +552,8 @@ return to the card revealed.
 - **THEN** there is no hold, and undo reverts the device state
 
 #### Scenario: Guest, next save fails
-- **WHEN** a guest grades A, then grades B with a failing save, then presses Undo
-- **THEN** Undo is still on beside the banner and the session returns to before A (#2347)
-
-<!-- source: lib/sync/usePerGradeSync.ts:539-553; RS:147-166; RS:1128-1137; RS:1556-1614; RS:2650-2665; RS:2957-2999; RS:3068-3119; components/review/ReviewSession.test.tsx:449; components/review/ReviewSession.test.tsx:4171; components/review/ReviewSession.test.tsx:4191; components/review/ReviewSession.test.tsx:4704; components/review/ReviewSession.test.tsx:4746; components/review/ReviewSession.test.tsx:6105 -->
+- **WHEN** a guest grades A, then grades B with a failing save
+- **THEN** Undo is cleared when B starts and stays off after the failed save so neither the Undo button nor Cmd/Ctrl+Z reverts A
 
 ### Requirement: Undo offers and leaves some things (baseline)
 
