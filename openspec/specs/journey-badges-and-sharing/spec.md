@@ -12,11 +12,11 @@ belong to stats-and-streaks; the pull and merge belong to cloud-sync.
 
 ### Requirement: Journey page load order (baseline)
 
-The Journey page SHALL wait for the seed, then read settings, load the saved session or build a fresh
-one, persist any healed cards, read streak and grade log, and show a loading skeleton until both the
-mastery snapshot and the current streak exist. The load SHALL re-run when the stored session, any-flag
-state, data client, user or seed changes, and not on a settings save, which looks wrong (#2339).
-Metadata SHALL title the route "Journey - Poké Memory".
+The Journey page SHALL wait for the seed, then read settings, session (saving healed cards), streak
+and grade log before committing local state, showing a skeleton until ready. It SHALL re-run on
+session, flag, client, user, seed, or Journey settings changes, cancelling stale loads, ignoring
+self-emitted badge saves, and hiding stale progress from locale change through local reads and
+delayed cloud pulls. Metadata SHALL title the route "Journey - Poké Memory".
 
 #### Scenario: Seed not ready
 
@@ -31,9 +31,12 @@ Metadata SHALL title the route "Journey - Poké Memory".
 #### Scenario: Language switched on the page
 
 - **WHEN** the player switches language in the status bar while on Journey
-- **THEN** the status bar, language breakdown and Pokémon names change, and the snapshot, timeline, close-to-mastery list, next-badge hint and records stay on the old language until the page remounts (#2339)
+- **THEN** the status bar, language breakdown, Pokémon names, mastery snapshot, collection timeline, close-to-mastery list, next-badge hint, and records all update live to the selected language without remounting the page
 
-Source: `app/journey/layout.tsx:3`, `app/journey/page.tsx:424`, `app/journey/page.tsx:427`, `app/journey/page.tsx:435`, `app/journey/page.tsx:443`, `app/journey/page.tsx:560`, `app/journey/page.tsx:627`; planned `lib/db/client.ts`.
+#### Scenario: Delayed grade-log read or cloud pull after language switch
+
+- **WHEN** the player switches language after initial load while `loadSession`, `loadGradeLog`, or `pullSession` is still in flight
+- **THEN** stale progress sections are hidden behind the loading skeleton from the instant the locale changes through `loadSession` and `loadGradeLog` so newly switched Pokémon names never render on stale progress, and while `pullSession` is pending the deferred timeline, evolution wall, and close-to-mastery list remain hidden behind their per-section skeletons until the pull settles
 
 ### Requirement: Journey reads the cloud for signed-in players (baseline)
 
