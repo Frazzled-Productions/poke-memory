@@ -27,8 +27,9 @@ describe("createAsyncCache - single-flight, reset safety, and retry invariants (
 
     const p1 = cache.load();
     const p2 = cache.load();
-    expect(fetchCalls).toBe(1);
     expect(p1).toBe(p2);
+    await Promise.resolve();
+    expect(fetchCalls).toBe(1);
 
     rejectNext(new Error("boom"));
     await expect(p1).rejects.toThrow("boom");
@@ -37,8 +38,9 @@ describe("createAsyncCache - single-flight, reset safety, and retry invariants (
 
     const p3 = cache.load();
     const p4 = cache.load();
-    expect(fetchCalls).toBe(2);
     expect(p3).toBe(p4);
+    await Promise.resolve();
+    expect(fetchCalls).toBe(2);
 
     resolveNext("recovered");
     expect(await p3).toBe("recovered");
@@ -48,6 +50,46 @@ describe("createAsyncCache - single-flight, reset safety, and retry invariants (
     // Cached permanently once succeeded.
     expect(await cache.load()).toBe("recovered");
     expect(fetchCalls).toBe(2);
+  });
+
+  it("clears in-flight state after a synchronous loader throw so a subsequent retry succeeds (hard-fail and soft-fallback)", async () => {
+    let hardCalls = 0;
+    const hardCache = createAsyncCache<string>(() => {
+      hardCalls += 1;
+      if (hardCalls === 1) {
+        throw new Error("sync boom");
+      }
+      return Promise.resolve("recovered-hard");
+    });
+
+    await expect(hardCache.load()).rejects.toThrow("sync boom");
+    expect(hardCache.getIfLoaded()).toBeNull();
+    expect(hardCalls).toBe(1);
+
+    // Retry must invoke the loader again instead of returning the stuck rejection.
+    expect(await hardCache.load()).toBe("recovered-hard");
+    expect(hardCache.getIfLoaded()).toBe("recovered-hard");
+    expect(hardCalls).toBe(2);
+
+    let softCalls = 0;
+    const softCache = createAsyncCache<string>(
+      () => {
+        softCalls += 1;
+        if (softCalls === 1) {
+          throw new Error("sync soft boom");
+        }
+        return Promise.resolve("recovered-soft");
+      },
+      { onError: () => "fallback" },
+    );
+
+    expect(await softCache.load()).toBe("fallback");
+    expect(softCache.getIfLoaded()).toBeNull();
+    expect(softCalls).toBe(1);
+
+    expect(await softCache.load()).toBe("recovered-soft");
+    expect(softCache.getIfLoaded()).toBe("recovered-soft");
+    expect(softCalls).toBe(2);
   });
 
   it("ignores a stale in-flight resolution or rejection after reset() or prime()", async () => {
@@ -66,6 +108,7 @@ describe("createAsyncCache - single-flight, reset safety, and retry invariants (
     const first = cache.load();
     cache.reset();
     const second = cache.load();
+    await Promise.resolve();
     expect(calls).toBe(2);
 
     // Stale first fetch resolves before second: must NOT populate cache or clear second inFlight.
@@ -95,16 +138,19 @@ describe("createAsyncCache - single-flight, reset safety, and retry invariants (
     for (let seed = 1; seed <= SEEDS; seed += 1) {
       const rand = mulberry32(seed);
       const softFallback = seed % 2 === 0;
-      let shouldFail = false;
+      let failureMode: "none" | "async" | "sync" = "none";
       let fetchCalls = 0;
       let nextValue = 0;
 
       const cache = createAsyncCache<number>(
-        async () => {
+        () => {
           fetchCalls += 1;
-          if (shouldFail) throw new Error(`fail-${fetchCalls}`);
+          if (failureMode === "sync") throw new Error(`sync-fail-${fetchCalls}`);
+          if (failureMode === "async") {
+            return Promise.reject(new Error(`async-fail-${fetchCalls}`));
+          }
           nextValue += 1;
-          return nextValue;
+          return Promise.resolve(nextValue);
         },
         softFallback ? { onError: () => -1 } : undefined,
       );
@@ -125,7 +171,9 @@ describe("createAsyncCache - single-flight, reset safety, and retry invariants (
           expectedCached = val;
           expect(cache.getIfLoaded()).toBe(val);
         } else {
-          shouldFail = rand() < 0.5;
+          const failRoll = rand();
+          failureMode = failRoll < 0.25 ? "sync" : failRoll < 0.5 ? "async" : "none";
+          const shouldFail = failureMode !== "none";
           const concurrency = 1 + Math.floor(rand() * 3);
 
           if (expectedCached !== null) {

@@ -28,24 +28,29 @@ export function createAsyncCache<T>(
     if (inFlight !== null) return inFlight;
 
     let current: Promise<T> | null = null;
-    const promise = (async () => {
-      try {
-        const value = await fetcher();
-        if (inFlight === current) {
-          cache = value;
-        }
-        return value;
-      } catch (err) {
-        if (options?.onError !== undefined) {
-          return options.onError(err);
-        }
-        throw err;
-      } finally {
+    // Defer fetcher() by one microtask so `current` and `inFlight` are always
+    // assigned before a synchronous throw inside fetcher() can trigger finally.
+    const promise = Promise.resolve()
+      .then(() => fetcher())
+      .then(
+        (value) => {
+          if (inFlight === current) {
+            cache = value;
+          }
+          return value;
+        },
+        (err: unknown) => {
+          if (options?.onError !== undefined) {
+            return options.onError(err);
+          }
+          throw err;
+        },
+      )
+      .finally(() => {
         if (inFlight === current) {
           inFlight = null;
         }
-      }
-    })();
+      });
 
     current = promise;
     inFlight = promise;
