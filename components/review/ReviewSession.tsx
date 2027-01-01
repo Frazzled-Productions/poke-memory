@@ -47,6 +47,13 @@ import {
 } from "@/lib/review/session";
 import { loadSession, saveSession } from "@/lib/review/persistence";
 import { useStorageQuota } from "@/lib/review/useStorageQuota";
+import {
+  createUndoSlot,
+  clearUndoSlot,
+  armUndoSnapshot,
+  takeUndoSnapshot,
+  type UndoSlot,
+} from "@/lib/review/undoSlot";
 import { StorageQuotaBanner } from "@/components/review/StorageQuotaBanner";
 import { GradeErrorBanner } from "@/components/review/GradeErrorBanner";
 import { recordReview } from "@/lib/streak";
@@ -1041,12 +1048,12 @@ export function ReviewSession() {
   // reappears via a learning-step replay or within-session review (#496).
   const [cardPresentationCount, setCardPresentationCount] = useState(0);
 
-  // Single-step undo: snapshot of pre-grade state. Captured in handleGrade
-  // and consumed by handleUndo. Cleared when the next grade fires. Held in a
-  // ref because it is only read by the undo handler, never by render - moving
-  // to a ref avoids forcing React to retain two full card-list copies in state
-  // and re-rendering undo-snapshot consumers on every grade (#1191).
-  const undoSnapshotRef = useRef<UndoSnapshot | null>(null);
+  // Single-step undo: generation-tracked snapshot of pre-grade state. Captured
+  // in handleGrade and consumed by handleUndo. Cleared immediately whenever the
+  // next grade fires or a hold commits so a failed save never leaves an earlier
+  // grade armed (#1191, #2347). Held in a ref so render does not retain two
+  // full card-list copies in state.
+  const undoSlotRef = useRef<UndoSlot<UndoSnapshot>>(createUndoSlot());
   // Separate boolean state so the undo-button visibility can trigger a render
   // when the snapshot changes, without passing the full snapshot into state.
   const [hasUndoSnap, setHasUndoSnap] = useState(false);
@@ -1181,7 +1188,7 @@ export function ReviewSession() {
     syncUserId,
     {
       onCommitted: () => {
-        undoSnapshotRef.current = null;
+        undoSlotRef.current = clearUndoSlot(undoSlotRef.current);
         if (isMountedRef.current) setHasUndoSnap(false);
       },
     },
@@ -1615,68 +1622,71 @@ export function ReviewSession() {
     playCry(card.cryUrl ?? null);
   }, [displayedCardId, revealed]);
 
+  async function handleUndo() {
+    if (undoSlotRef.current.snapshot === null || grading) return;
+    // Drain in-flight persistence first so the grade-log entry exists (and is
+    // attached to the hold) before we remove it (#2052 fast-undo race).
+    await persistenceChainRef.current;
+    const { snapshot, next } = takeUndoSnapshot(undoSlotRef.current);
+    // Null here means the grade was committed or superseded meanwhile.
+    if (snapshot === null) return;
+    undoSlotRef.current = next;
+    setHasUndoSnap(false);
+    // Drop the held grade so it is never pushed to the cloud (#2052).
+    discardHeld();
+    // Revert local state to the pre-grade snapshot.
+    setCards(snapshot.cards);
+    // MULTI-LOCALE: restore the full array and save it; never the filtered view.
+    fullSessionRef.current = snapshot.fullCards;
+    setSessionGrades(snapshot.sessionGrades);
+    setSessionGradeSeq(snapshot.sessionGradeSeq);
+    setSessionDirectionGrades(snapshot.sessionDirectionGrades);
+    setNewCardsThisSession(snapshot.newCardsThisSession);
+    setMasteredThisSession(snapshot.masteredThisSession);
+    setLearningQueue(snapshot.learningQueue);
+    notifySaveResult(await saveSession({ cards: snapshot.fullCards, limits }));
+    if (snapshot.gradeLogOccurredAt !== null) {
+      await removeGradeEntry(snapshot.gradeLogOccurredAt);
+    }
+    // Roll back the persisted daily summary to match the reverted state (#685).
+    // Skipped while a superuser flag is on so QA grade sequences never reach
+    // localStorage - consistent with the cloud write-guard.
+    if (!superuserGuarded) {
+      const seq = snapshot.sessionGradeSeq;
+      saveDailySummary({
+        date: todayString(new Date(), timezone),
+        gradeSequence: seq,
+        reviewed: seq.length,
+        newCards: snapshot.newCardsThisSession,
+        mastered: snapshot.masteredThisSession,
+      });
+    }
+    // Make the undone card the current revealed card so the user lands
+    // back on the prompt they just graded. Also reset the display lock so
+    // the undo card is locked in from this point (#839).
+    setDisplayedCardId(snapshot.cardId);
+    revealedCardId.current = snapshot.cardId;
+    setRevealed(true);
+    // Undo re-reveals the card, so set the flag accordingly (#1562).
+    markCardRevealed(true);
+    // Bump the presentation counter so SpritePicker remounts with a fresh
+    // shuffle if the user re-grades this reverse card (#496).
+    setCardPresentationCount((n) => n + 1);
+  }
+
   // Cmd/Ctrl+Z triggers undo while an undo snapshot is live. Listener is
   // attached unconditionally so the hook order stays stable across early
   // returns; the body short-circuits when there is nothing to undo.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (undoSnapshotRef.current === null || grading) return;
+      if (undoSlotRef.current.snapshot === null || grading) return;
       if (
         (e.key === "z" || e.key === "Z") &&
         (e.metaKey || e.ctrlKey) &&
         !e.shiftKey
       ) {
         e.preventDefault();
-        // Inline async undo: mirrors handleUndo below. The keyboard handler
-        // cannot be async itself, so we call void on an immediately-invoked
-        // async arrow that awaits saveSession and removeGradeEntry.
-        void (async () => {
-          // Drain in-flight persistence first so the grade-log entry exists
-          // (and is attached to the hold) before we remove it (#2052 race).
-          await persistenceChainRef.current;
-          const snapshot = undoSnapshotRef.current;
-          // Null here means the grade was committed meanwhile (undo expired).
-          if (snapshot === null) return;
-          undoSnapshotRef.current = null;
-          // Drop the held grade so it is never pushed to the cloud (#2052).
-          discardHeld();
-          setCards(snapshot.cards);
-          setSessionGrades(snapshot.sessionGrades);
-          setSessionGradeSeq(snapshot.sessionGradeSeq);
-          setSessionDirectionGrades(snapshot.sessionDirectionGrades);
-          setNewCardsThisSession(snapshot.newCardsThisSession);
-          setMasteredThisSession(snapshot.masteredThisSession);
-          setLearningQueue(snapshot.learningQueue);
-          // MULTI-LOCALE: save the full array, never the filtered view.
-          fullSessionRef.current = snapshot.fullCards;
-          notifySaveResult(await saveSession({ cards: snapshot.fullCards, limits }));
-          if (snapshot.gradeLogOccurredAt !== null) {
-            await removeGradeEntry(snapshot.gradeLogOccurredAt);
-          }
-          // Roll back persisted daily summary to match reverted state (#685).
-          // Skipped while a superuser flag is on so QA grade sequences never
-          // reach localStorage - consistent with the cloud write-guard.
-          if (!superuserGuarded) {
-            const kbSeq = snapshot.sessionGradeSeq;
-            saveDailySummary({
-              date: todayString(new Date(), timezone),
-              gradeSequence: kbSeq,
-              reviewed: kbSeq.length,
-              newCards: snapshot.newCardsThisSession,
-              mastered: snapshot.masteredThisSession,
-            });
-          }
-          setDisplayedCardId(snapshot.cardId);
-          revealedCardId.current = snapshot.cardId;
-          setRevealed(true);
-          // Undo re-reveals the card, so set the flag accordingly (#1562).
-          markCardRevealed(true);
-          // Bump presentation counter so SpritePicker remounts with fresh
-          // shuffle if the user re-grades this reverse card (#496).
-          setCardPresentationCount((n) => n + 1);
-          undoSnapshotRef.current = null;
-          setHasUndoSnap(false);
-        })();
+        void handleUndo();
       }
     }
     window.addEventListener("keydown", onKey);
@@ -1685,9 +1695,9 @@ export function ReviewSession() {
     // timezone starts as "UTC" and is set once on mount, so including it
     // causes exactly one extra registration (UTC → real tz) and is otherwise
     // stable - the dep is needed so the persist call sees the real timezone.
-    // undoSnapshotRef is a stable ref object - its identity never changes, so
+    // undoSlotRef is a stable ref object - its identity never changes, so
     // it is intentionally omitted from deps. The closure reads .current at
-    // call time, which is always the latest snapshot.
+    // call time, which is always the latest slot.
     // superuserGuarded is included so the undo handler always reads the
     // current guard value: the superuser chord fires on the Practice page,
     // and flags also sync cross-tab via the storage listener, so the guard
@@ -2916,6 +2926,15 @@ export function ReviewSession() {
     // signed out, or a superuser write-guard).
     const holdToken = enqueueGrade({ ...effectiveCard, state: nextState }, { hold: true });
 
+    // Close the previous grade's undo window immediately for all users
+    // (including guests and superuser-guarded sessions with no cloud hold) and
+    // capture the generation so an older in-flight save cannot re-arm a stale
+    // snapshot if this grade's save fails (#2347).
+    const nextUndoSlot = clearUndoSlot(undoSlotRef.current);
+    undoSlotRef.current = nextUndoSlot;
+    const gradeGeneration = nextUndoSlot.generation;
+    setHasUndoSnap(false);
+
     // Persist the MC-card onboarding flag after the first grade from an MC
     // learning card (#1271). Runs once per user, then never again. Compute
     // the MC-active check inline (mirrors the render-time `isMcLearningActive`).
@@ -3106,11 +3125,13 @@ export function ReviewSession() {
       const stillUndoable =
         holdToken === null || attachHeldGradeLog(holdToken, appended);
       if (stillUndoable) {
-        // Session persisted and the entry exists - arm the undo snapshot so
-        // the button is only active when there is a durable write to revert
-        // (#1209).
-        undoSnapshotRef.current = snapshot;
-        setHasUndoSnap(true);
+        // Session persisted and the entry exists - arm the undo snapshot only
+        // if this grade is still the latest generation (#1209, #2347).
+        const result = armUndoSnapshot(undoSlotRef.current, gradeGeneration, snapshot);
+        undoSlotRef.current = result.slot;
+        if (result.armed) {
+          setHasUndoSnap(true);
+        }
       }
     });
 
@@ -3167,59 +3188,6 @@ export function ReviewSession() {
         }
       }, 0);
     }
-  }
-
-  async function handleUndo() {
-    if (undoSnapshotRef.current === null || grading) return;
-    // Drain in-flight persistence first so the grade-log entry exists (and is
-    // attached to the hold) before we remove it (#2052 fast-undo race).
-    await persistenceChainRef.current;
-    const snapshot = undoSnapshotRef.current;
-    // Null here means the grade was committed meanwhile (undo expired).
-    if (snapshot === null) return;
-    undoSnapshotRef.current = null;
-    // Drop the held grade so it is never pushed to the cloud (#2052).
-    discardHeld();
-    // Revert local state to the pre-grade snapshot.
-    setCards(snapshot.cards);
-    // MULTI-LOCALE: restore the full array and save it; never the filtered view.
-    fullSessionRef.current = snapshot.fullCards;
-    setSessionGrades(snapshot.sessionGrades);
-    setSessionGradeSeq(snapshot.sessionGradeSeq);
-    setSessionDirectionGrades(snapshot.sessionDirectionGrades);
-    setNewCardsThisSession(snapshot.newCardsThisSession);
-    setMasteredThisSession(snapshot.masteredThisSession);
-    setLearningQueue(snapshot.learningQueue);
-    notifySaveResult(await saveSession({ cards: snapshot.fullCards, limits }));
-    if (snapshot.gradeLogOccurredAt !== null) {
-      await removeGradeEntry(snapshot.gradeLogOccurredAt);
-    }
-    // Roll back the persisted daily summary to match the reverted state (#685).
-    // Skipped while a superuser flag is on so QA grade sequences never reach
-    // localStorage - consistent with the cloud write-guard.
-    if (!superuserGuarded) {
-      const seq = snapshot.sessionGradeSeq;
-      saveDailySummary({
-        date: todayString(new Date(), timezone),
-        gradeSequence: seq,
-        reviewed: seq.length,
-        newCards: snapshot.newCardsThisSession,
-        mastered: snapshot.masteredThisSession,
-      });
-    }
-    // Make the undone card the current revealed card so the user lands
-    // back on the prompt they just graded. Also reset the display lock so
-    // the undo card is locked in from this point (#839).
-    setDisplayedCardId(snapshot.cardId);
-    revealedCardId.current = snapshot.cardId;
-    setRevealed(true);
-    // Undo re-reveals the card, so set the flag accordingly (#1562).
-    markCardRevealed(true);
-    // Bump the presentation counter so SpritePicker remounts with a fresh
-    // shuffle if the user re-grades this reverse card (#496).
-    setCardPresentationCount((n) => n + 1);
-    undoSnapshotRef.current = null;
-    setHasUndoSnap(false);
   }
 
   // --- Active review UI ---

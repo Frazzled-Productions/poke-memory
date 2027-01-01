@@ -6352,4 +6352,148 @@ describe("undo hold wiring for signed-in users (#2052)", () => {
     expect(vi.mocked(removeGradeEntry)).toHaveBeenCalledWith(555);
     expect(upserts).toEqual([]);
   });
+
+  describe("guest undo after a failed save (#2347)", () => {
+    beforeEach(() => {
+      mockAuthValue.current = { user: null, db: null, loading: false };
+      vi.mocked(saveSession).mockReset();
+      vi.mocked(saveSession).mockResolvedValue({ ok: true });
+      vi.mocked(appendGradeEntry).mockReset();
+      vi.mocked(appendGradeEntry).mockResolvedValue({ occurredAt: 100 } as never);
+      vi.mocked(removeGradeEntry).mockClear();
+    });
+
+    it("clears Undo button and keyboard shortcut when the second grade save fails with quota", async () => {
+      // Mount save (seed) + grade A save succeed; grade B save fails with quota.
+      vi.mocked(saveSession)
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: false, reason: "quota" });
+      vi.mocked(appendGradeEntry).mockResolvedValueOnce({ occurredAt: 101 } as never);
+      const user = userEvent.setup();
+      renderWithIntl(<ReviewSession />);
+
+      // Grade A succeeds -> Undo button arms.
+      await gradeAgain(user);
+      await screen.findByRole("button", { name: /undo last grade/i });
+
+      // Grade B fails to save -> storage banner shows, Undo must be cleared.
+      await gradeAgain(user);
+      await screen.findByRole("alert");
+      expect(
+        screen.queryByRole("button", { name: /undo last grade/i }),
+      ).not.toBeInTheDocument();
+
+      // Keyboard shortcut (Cmd/Ctrl+Z) must NOT revert grade A either.
+      fireEvent.keyDown(window, { key: "z", metaKey: true });
+      await act(async () => { await sleep(50); });
+      expect(vi.mocked(removeGradeEntry)).not.toHaveBeenCalled();
+    });
+
+    it("clears Undo when the second grade save fails with unknown reason", async () => {
+      vi.mocked(saveSession)
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: false, reason: "unknown" });
+      vi.mocked(appendGradeEntry).mockResolvedValueOnce({ occurredAt: 102 } as never);
+      const user = userEvent.setup();
+      renderWithIntl(<ReviewSession />);
+
+      await gradeAgain(user);
+      await screen.findByRole("button", { name: /undo last grade/i });
+
+      await gradeAgain(user);
+      await screen.findByRole("alert");
+      expect(
+        screen.queryByRole("button", { name: /undo last grade/i }),
+      ).not.toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+      await act(async () => { await sleep(50); });
+      expect(vi.mocked(removeGradeEntry)).not.toHaveBeenCalled();
+    });
+
+    it("does not re-arm grade A's Undo when grade A finishes saving after rapid grade B fails", async () => {
+      let resolveGradeASave: (v: { ok: true }) => void = () => {};
+      vi.mocked(saveSession)
+        .mockResolvedValueOnce({ ok: true })
+        .mockReturnValueOnce(new Promise((r) => { resolveGradeASave = r; }))
+        .mockResolvedValueOnce({ ok: false, reason: "quota" });
+      vi.mocked(appendGradeEntry).mockResolvedValueOnce({ occurredAt: 201 } as never);
+      const user = userEvent.setup();
+      renderWithIntl(<ReviewSession />);
+
+      // Grade A starts saving (in-flight).
+      await gradeAgain(user);
+      // Grade B fires before grade A's save completes.
+      await gradeAgain(user);
+
+      // Now grade A's save resolves, followed by grade B's failing save.
+      await act(async () => { resolveGradeASave({ ok: true }); });
+      await screen.findByRole("alert");
+
+      expect(
+        screen.queryByRole("button", { name: /undo last grade/i }),
+      ).not.toBeInTheDocument();
+      fireEvent.keyDown(window, { key: "z", metaKey: true });
+      await act(async () => { await sleep(50); });
+      expect(vi.mocked(removeGradeEntry)).not.toHaveBeenCalled();
+    });
+
+    it("re-arms Undo on a subsequent successful grade C and reverts only grade C", async () => {
+      vi.mocked(saveSession)
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: false, reason: "quota" })
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: true });
+      vi.mocked(appendGradeEntry)
+        .mockResolvedValueOnce({ occurredAt: 301 } as never)
+        .mockResolvedValueOnce({ occurredAt: 303 } as never);
+      const user = userEvent.setup();
+      renderWithIntl(<ReviewSession />);
+
+      // Grade A (ok), Grade B (fail), Grade C (ok).
+      await gradeAgain(user);
+      await screen.findByRole("button", { name: /undo last grade/i });
+
+      await gradeAgain(user);
+      await screen.findByRole("alert");
+      expect(
+        screen.queryByRole("button", { name: /undo last grade/i }),
+      ).not.toBeInTheDocument();
+
+      await gradeAgain(user);
+      const undoBtn = await screen.findByRole("button", { name: /undo last grade/i });
+      await user.click(undoBtn);
+
+      await waitFor(() =>
+        expect(vi.mocked(removeGradeEntry)).toHaveBeenCalledWith(303),
+      );
+      expect(vi.mocked(removeGradeEntry)).not.toHaveBeenCalledWith(301);
+    });
+
+    it.each([
+      { name: "ja", renderFn: renderJa, reveal: /めくる/, again: /もう一度/, undoLabel: /最後の採点を取り消す/ },
+      { name: "zh-Hans", renderFn: renderZhHans, reveal: /翻牌/, again: /再来一次/, undoLabel: /撤销上次评分/ },
+      { name: "zh-Hant", renderFn: renderZhHant, reveal: /翻牌/, again: /再來一次/, undoLabel: /撤銷上次評分/ },
+    ])("clears Undo after a failed second save in $name locale", async ({ renderFn, reveal, again, undoLabel }) => {
+      vi.mocked(saveSession)
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: false, reason: "quota" });
+      vi.mocked(appendGradeEntry).mockResolvedValueOnce({ occurredAt: 401 } as never);
+      const user = userEvent.setup();
+      renderFn(<ReviewSession />);
+
+      await user.click(await screen.findByRole("button", { name: reveal }));
+      await user.click(screen.getByRole("button", { name: again }));
+      await screen.findByRole("button", { name: undoLabel });
+
+      await user.click(await screen.findByRole("button", { name: reveal }));
+      await user.click(screen.getByRole("button", { name: again }));
+      await screen.findByRole("alert");
+      expect(screen.queryByRole("button", { name: undoLabel })).not.toBeInTheDocument();
+    });
+  });
 });
