@@ -9,8 +9,10 @@
  * purely on the i18n wiring.
  */
 
-import { renderWithIntl, renderJa, screen, waitFor } from "@/components/test-utils/renderWithIntl";
+import { act, renderWithIntl, renderJa, screen, waitFor } from "@/components/test-utils/renderWithIntl";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { KEY_SETTINGS } from "@/lib/storage/keys";
+import type { AppLocale } from "@/i18n/locales";
 
 // ---------------------------------------------------------------------------
 // Module mocks - declared before component imports.
@@ -28,7 +30,7 @@ vi.mock("next/link", () => ({
 
 const { mockLoadSession, mockUseAuth, STABLE_SEED } = vi.hoisted(() => ({
   mockLoadSession: vi.fn(),
-  mockUseAuth: vi.fn(() => ({ user: null as unknown, db: null, loading: false })),
+  mockUseAuth: vi.fn(() => ({ user: null as unknown, db: null as unknown, loading: false })),
   STABLE_SEED: { seedPokemon: [] as unknown[], seedEvolutionCards: [] as unknown[], seedReverseEvolutionCards: [] as unknown[] },
 }));
 
@@ -166,10 +168,11 @@ vi.mock("@/lib/evolution/chains", () => ({
 }));
 
 vi.mock("@/lib/timeline/reconstruct", () => ({
-  buildCollectionTimeline: vi.fn(() => ({
+  buildCollectionTimeline: vi.fn((args?: { locale?: AppLocale }) => ({
     events: [],
     masteredCount: 0,
     totalSpecies: 0,
+    locale: args?.locale ?? "en",
   })),
 }));
 
@@ -209,7 +212,9 @@ vi.mock("@/components/stats/RecordsCard", () => ({
 }));
 
 vi.mock("@/components/journey/CollectionTimeline", () => ({
-  CollectionTimeline: () => <div data-testid="collection-timeline" />,
+  CollectionTimeline: ({ timeline }: { timeline?: { locale?: string } }) => (
+    <div data-testid="collection-timeline" data-locale={timeline?.locale ?? ""} />
+  ),
 }));
 
 vi.mock("@/components/journey/EvolutionWall", () => ({
@@ -496,6 +501,460 @@ describe("JourneyPage - retroactive badge save", () => {
       vi.mocked(checkBadges).mockReset();
       vi.mocked(checkBadges).mockReturnValue([]);
       mockLoadSession.mockReset();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Live language switching on Journey (#2339)
+// ---------------------------------------------------------------------------
+
+describe("JourneyPage - live language switching (#2339)", () => {
+  async function setupLocaleTestHarness() {
+    const settingsModule = await import("@/lib/settings/persistence");
+    const snapshotModule = await import("@/components/stats/DashboardSnapshotContext");
+    const timelineModule = await import("@/lib/timeline/reconstruct");
+    const ctmModule = await import("@/lib/journey/closeToMastery");
+    const badgesDeriveModule = await import("@/lib/badges/derive");
+    const recordsModule = await import("@/lib/stats/records");
+    const sessionModule = await import("@/lib/review/session");
+    const gradeLogModule = await import("@/lib/gradelog/persistence");
+    const cloudModule = await import("@/lib/sync/cloud");
+    const { checkBadges } = await import("@/lib/badges/check");
+
+    const originalSettings = settingsModule.loadSettings();
+    let storedSettings = {
+      ...originalSettings,
+      pokemonNameLocale: "en" as AppLocale,
+      activePokemonNameLocale: "en" as AppLocale,
+    };
+
+    const enCard = {
+      id: 1,
+      speciesId: 1,
+      cardType: "name" as const,
+      subjectKey: "1",
+      locale: "en" as AppLocale,
+      state: { stability: 30, reps: 4, lastReview: "2026-01-01" },
+    };
+    const jaCard = {
+      id: 2,
+      speciesId: 2,
+      cardType: "name" as const,
+      subjectKey: "2",
+      locale: "ja" as AppLocale,
+      state: { stability: 25, reps: 3, lastReview: "2026-01-02" },
+    };
+    const zhHansCard = {
+      id: 3,
+      speciesId: 3,
+      cardType: "name" as const,
+      subjectKey: "3",
+      locale: "zh-Hans" as AppLocale,
+      state: { stability: 22, reps: 3, lastReview: "2026-01-03" },
+    };
+    const zhHantCard = {
+      id: 4,
+      speciesId: 4,
+      cardType: "name" as const,
+      subjectKey: "4",
+      locale: "zh-Hant" as AppLocale,
+      state: { stability: 28, reps: 5, lastReview: "2026-01-04" },
+    };
+    const allCards = [enCard, jaCard, zhHansCard, zhHantCard];
+
+    vi.mocked(settingsModule.loadSettings).mockImplementation(
+      () => storedSettings as never,
+    );
+    vi.mocked(sessionModule.buildSession).mockReturnValue(allCards as never);
+    vi.mocked(snapshotModule.useProvideDashboardSnapshotInput).mockClear();
+    vi.mocked(timelineModule.buildCollectionTimeline).mockClear();
+    vi.mocked(ctmModule.deriveCloseToMastery).mockClear();
+    vi.mocked(badgesDeriveModule.masteredSpeciesIds).mockClear();
+    vi.mocked(recordsModule.computeRecords).mockClear();
+    vi.mocked(gradeLogModule.loadGradeLog).mockReset();
+    vi.mocked(gradeLogModule.loadGradeLog).mockResolvedValue([]);
+    vi.mocked(cloudModule.pullSession).mockReset();
+    vi.mocked(cloudModule.pullSession).mockResolvedValue(null);
+    vi.mocked(cloudModule.applyCloudAuthoritative).mockReset();
+    vi.mocked(cloudModule.applyCloudAuthoritative).mockReturnValue(allCards as never);
+    mockLoadSession.mockClear();
+    mockLoadSession.mockResolvedValue(null);
+
+    function setLocale(next: AppLocale) {
+      storedSettings = {
+        ...storedSettings,
+        activePokemonNameLocale: next,
+        pokemonNameLocale: next,
+      };
+    }
+
+    function setStored(patch: Record<string, unknown>) {
+      storedSettings = { ...storedSettings, ...patch };
+    }
+
+    function getStored() {
+      return storedSettings;
+    }
+
+    function latestSnapshotLocale(): AppLocale | undefined {
+      const calls = vi.mocked(snapshotModule.useProvideDashboardSnapshotInput).mock.calls;
+      for (let i = calls.length - 1; i >= 0; i -= 1) {
+        const arg = calls[i]?.[0] as { options?: { locale?: AppLocale } } | null;
+        if (arg?.options?.locale) return arg.options.locale;
+      }
+      return undefined;
+    }
+
+    function latestTimelineArg() {
+      const calls = vi.mocked(timelineModule.buildCollectionTimeline).mock.calls;
+      return calls[calls.length - 1]?.[0];
+    }
+
+    function latestCloseToMasteryLocale() {
+      const calls = vi.mocked(ctmModule.deriveCloseToMastery).mock.calls;
+      return calls[calls.length - 1]?.[2];
+    }
+
+    function latestMasteredIdsLocale() {
+      const calls = vi.mocked(badgesDeriveModule.masteredSpeciesIds).mock.calls;
+      return calls[calls.length - 1]?.[2];
+    }
+
+    function latestRecordsLocale() {
+      const calls = vi.mocked(recordsModule.computeRecords).mock.calls;
+      return calls[calls.length - 1]?.[4];
+    }
+
+    function cleanup() {
+      vi.mocked(settingsModule.loadSettings).mockImplementation(() => originalSettings);
+      vi.mocked(settingsModule.saveSettings).mockReset();
+      vi.mocked(sessionModule.buildSession).mockReturnValue([]);
+      vi.mocked(checkBadges).mockReset();
+      vi.mocked(checkBadges).mockReturnValue([]);
+      vi.mocked(gradeLogModule.loadGradeLog).mockReset();
+      vi.mocked(gradeLogModule.loadGradeLog).mockResolvedValue([]);
+      vi.mocked(cloudModule.pullSession).mockReset();
+      vi.mocked(cloudModule.pullSession).mockResolvedValue(null);
+      vi.mocked(cloudModule.applyCloudAuthoritative).mockReset();
+      vi.mocked(cloudModule.applyCloudAuthoritative).mockReturnValue([]);
+      mockLoadSession.mockReset();
+      mockLoadSession.mockResolvedValue(null);
+    }
+
+    async function expectAllSurfacesOnLocale(locale: AppLocale, expectedKey?: string) {
+      await waitFor(() => {
+        expect(latestTimelineArg()?.locale).toBe(locale);
+      });
+      expect(latestSnapshotLocale()).toBe(locale);
+      expect(latestCloseToMasteryLocale()).toBe(locale);
+      expect(latestMasteredIdsLocale()).toBe(locale);
+      expect(latestRecordsLocale()).toBe(locale);
+      if (expectedKey !== undefined) {
+        expect(Array.from(latestTimelineArg()!.currentNameCards.keys())).toEqual([expectedKey]);
+      }
+    }
+
+    return {
+      settingsModule,
+      snapshotModule,
+      timelineModule,
+      ctmModule,
+      badgesDeriveModule,
+      recordsModule,
+      gradeLogModule,
+      cloudModule,
+      checkBadges,
+      setLocale,
+      setStored,
+      getStored,
+      latestSnapshotLocale,
+      latestTimelineArg,
+      latestCloseToMasteryLocale,
+      latestMasteredIdsLocale,
+      latestRecordsLocale,
+      expectAllSurfacesOnLocale,
+      cleanup,
+    };
+  }
+
+  it("reloads snapshot, timeline, close-to-mastery, next-badge hint and records when SETTINGS_SAVED_EVENT switches language", async () => {
+    const h = await setupLocaleTestHarness();
+    try {
+      renderWithIntl(<JourneyPage />);
+      await h.expectAllSurfacesOnLocale("en", "1");
+
+      // Switch language in the status bar while staying on Journey.
+      h.setLocale("ja");
+      await act(async () => {
+        window.dispatchEvent(new Event(h.settingsModule.SETTINGS_SAVED_EVENT));
+      });
+      await h.expectAllSurfacesOnLocale("ja", "2");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("updates all 5 surfaces across all supported locales (en -> ja -> zh-Hans -> zh-Hant -> en)", async () => {
+    const h = await setupLocaleTestHarness();
+    try {
+      renderWithIntl(<JourneyPage />);
+      await h.expectAllSurfacesOnLocale("en", "1");
+
+      const sequence: Array<{ locale: AppLocale; expectedKey: string }> = [
+        { locale: "ja", expectedKey: "2" },
+        { locale: "zh-Hans", expectedKey: "3" },
+        { locale: "zh-Hant", expectedKey: "4" },
+        { locale: "en", expectedKey: "1" },
+      ];
+
+      for (const { locale, expectedKey } of sequence) {
+        h.setLocale(locale);
+        await act(async () => {
+          window.dispatchEvent(new Event(h.settingsModule.SETTINGS_SAVED_EVENT));
+        });
+        await h.expectAllSurfacesOnLocale(locale, expectedKey);
+      }
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("reloads on cross-tab KEY_SETTINGS storage event and ignores unrelated storage keys", async () => {
+    const h = await setupLocaleTestHarness();
+    try {
+      renderWithIntl(<JourneyPage />);
+      await h.expectAllSurfacesOnLocale("en");
+      const timelineCallsBefore = vi.mocked(h.timelineModule.buildCollectionTimeline).mock.calls.length;
+
+      // Unrelated storage key must not trigger a reload.
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent("storage", { key: "poke-memory:unrelated" }));
+      });
+      expect(vi.mocked(h.timelineModule.buildCollectionTimeline).mock.calls.length).toBe(timelineCallsBefore);
+
+      // Cross-tab KEY_SETTINGS change updates all surfaces.
+      h.setLocale("zh-Hans");
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent("storage", { key: KEY_SETTINGS }));
+      });
+      await h.expectAllSurfacesOnLocale("zh-Hans");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("does not trigger a redundant full reload for unrelated settings saves (e.g. dismissing a hint)", async () => {
+    const h = await setupLocaleTestHarness();
+    try {
+      renderWithIntl(<JourneyPage />);
+      await waitFor(() => {
+        expect(h.latestTimelineArg()?.locale).toBe("en");
+      });
+      const sessionCallsBefore = mockLoadSession.mock.calls.length;
+      const timelineCallsBefore = vi.mocked(h.timelineModule.buildCollectionTimeline).mock.calls.length;
+
+      h.setStored({
+        onboarding: {
+          practiceSessionsCount: 0,
+          guestSignUpNudgeDismissed: true,
+        },
+      });
+      await act(async () => {
+        window.dispatchEvent(new Event(h.settingsModule.SETTINGS_SAVED_EVENT));
+      });
+
+      expect(mockLoadSession.mock.calls.length).toBe(sessionCallsBefore);
+      expect(vi.mocked(h.timelineModule.buildCollectionTimeline).mock.calls.length).toBe(timelineCallsBefore);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("does not self-trigger a duplicate reload when retroactive awardNewBadges saves settings", async () => {
+    const h = await setupLocaleTestHarness();
+    try {
+      vi.mocked(h.checkBadges).mockReturnValueOnce([{ id: "badge-x" }] as never);
+      vi.mocked(h.settingsModule.saveSettings).mockImplementation((next) => {
+        h.setStored(next as unknown as Record<string, unknown>);
+        // Real saveSettings synchronously dispatches SETTINGS_SAVED_EVENT.
+        window.dispatchEvent(new CustomEvent(h.settingsModule.SETTINGS_SAVED_EVENT, { detail: next }));
+      });
+
+      renderWithIntl(<JourneyPage />);
+      await waitFor(() => {
+        expect(h.latestTimelineArg()?.locale).toBe("en");
+      });
+
+      expect(h.settingsModule.saveSettings).toHaveBeenCalledTimes(1);
+      expect(mockLoadSession).toHaveBeenCalledTimes(1);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("cancels stale in-flight loads when rapid language switches overlap", async () => {
+    const h = await setupLocaleTestHarness();
+    try {
+      const resolvers: Array<(value: null) => void> = [];
+      mockLoadSession.mockImplementation(
+        () =>
+          new Promise<null>((resolve) => {
+            resolvers.push(resolve);
+          }),
+      );
+
+      renderWithIntl(<JourneyPage />);
+      await waitFor(() => {
+        expect(resolvers.length).toBe(1);
+      });
+
+      // Switch en -> ja before en finishes.
+      h.setLocale("ja");
+      await act(async () => {
+        window.dispatchEvent(new Event(h.settingsModule.SETTINGS_SAVED_EVENT));
+      });
+      await waitFor(() => {
+        expect(resolvers.length).toBe(2);
+      });
+
+      // Switch ja -> zh-Hant before ja finishes.
+      h.setLocale("zh-Hant");
+      await act(async () => {
+        window.dispatchEvent(new Event(h.settingsModule.SETTINGS_SAVED_EVENT));
+      });
+      await waitFor(() => {
+        expect(resolvers.length).toBe(3);
+      });
+
+      // Resolve newest load first, then stale loads out of order.
+      await act(async () => {
+        resolvers[2]!(null);
+      });
+      await waitFor(() => {
+        expect(h.latestTimelineArg()?.locale).toBe("zh-Hant");
+      });
+
+      await act(async () => {
+        resolvers[0]!(null);
+        resolvers[1]!(null);
+      });
+
+      // Stale loads must not overwrite the newest locale.
+      expect(h.latestTimelineArg()?.locale).toBe("zh-Hant");
+      expect(h.latestSnapshotLocale()).toBe("zh-Hant");
+      expect(h.latestCloseToMasteryLocale()).toBe("zh-Hant");
+      expect(h.latestMasteredIdsLocale()).toBe("zh-Hant");
+      expect(h.latestRecordsLocale()).toBe("zh-Hant");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("does not commit new locale/cards ahead of a delayed grade-log read after initial load", async () => {
+    const h = await setupLocaleTestHarness();
+    try {
+      renderWithIntl(<JourneyPage />);
+      await h.expectAllSurfacesOnLocale("en", "1");
+      expect(screen.getByTestId("collection-timeline")).toHaveAttribute("data-locale", "en");
+
+      // Hold the next loadGradeLog() call open so we can inspect the in-flight state.
+      let resolveLog!: (value: never[]) => void;
+      vi.mocked(h.gradeLogModule.loadGradeLog).mockImplementationOnce(
+        () =>
+          new Promise<never[]>((resolve) => {
+            resolveLog = resolve;
+          }),
+      );
+
+      h.setLocale("ja");
+      await act(async () => {
+        window.dispatchEvent(new Event(h.settingsModule.SETTINGS_SAVED_EVENT));
+      });
+
+      await waitFor(() => {
+        expect(h.gradeLogModule.loadGradeLog).toHaveBeenCalledTimes(2);
+      });
+
+      // While loadGradeLog is pending, stale en sections MUST be hidden behind
+      // the loading skeleton and locale/cards must not commit ahead of the log.
+      expect(h.latestSnapshotLocale()).toBe("en");
+      expect(h.latestRecordsLocale()).toBe("en");
+      expect(screen.queryByTestId("collection-timeline")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("close-to-mastery")).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Loading journey")).toBeInTheDocument();
+
+      await act(async () => {
+        resolveLog([]);
+      });
+      await h.expectAllSurfacesOnLocale("ja", "2");
+      expect(screen.getByTestId("collection-timeline")).toHaveAttribute("data-locale", "ja");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("hides stale timeline, evolution wall and close-to-mastery content during a delayed cloud pull after initial load", async () => {
+    const h = await setupLocaleTestHarness();
+    try {
+      localStorage.clear();
+      mockUseAuth.mockReturnValue({
+        user: { id: "u1" },
+        db: { auth: {} },
+        loading: false,
+      });
+
+      // First pull (initial load on en) resolves immediately; second pull
+      // (after en -> ja switch) stays pending so we can inspect the UI mid-pull.
+      let resolveSecondPull!: (value: unknown[] | null) => void;
+      vi.mocked(h.cloudModule.pullSession)
+        .mockResolvedValueOnce([] as never)
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveSecondPull = resolve as (value: unknown[] | null) => void;
+            }) as never,
+        );
+
+      renderWithIntl(<JourneyPage />);
+      await h.expectAllSurfacesOnLocale("en", "1");
+      expect(screen.getByTestId("collection-timeline")).toHaveAttribute("data-locale", "en");
+      expect(screen.getByTestId("evolution-wall")).toBeInTheDocument();
+      expect(screen.getByTestId("close-to-mastery")).toBeInTheDocument();
+
+      h.setLocale("ja");
+      await act(async () => {
+        window.dispatchEvent(new Event(h.settingsModule.SETTINGS_SAVED_EVENT));
+      });
+
+      await waitFor(() => {
+        expect(h.cloudModule.pullSession).toHaveBeenCalledTimes(2);
+      });
+
+      // Stale en timeline, evolution wall, and close-to-mastery must NOT remain
+      // visible while the delayed ja cloud pull is in flight.
+      expect(screen.queryByTestId("collection-timeline")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("evolution-wall")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("close-to-mastery")).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { name: "Collection timeline" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { name: "Evolution wall" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { name: "Close to mastery" }),
+      ).toBeInTheDocument();
+
+      await act(async () => {
+        resolveSecondPull([]);
+      });
+      await h.expectAllSurfacesOnLocale("ja", "2");
+      expect(screen.getByTestId("collection-timeline")).toHaveAttribute("data-locale", "ja");
+      expect(screen.getByTestId("evolution-wall")).toBeInTheDocument();
+      expect(screen.getByTestId("close-to-mastery")).toBeInTheDocument();
+    } finally {
+      h.cleanup();
     }
   });
 });
