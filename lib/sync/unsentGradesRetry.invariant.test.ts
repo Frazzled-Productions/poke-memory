@@ -2168,4 +2168,77 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     expect(loadPendingQueue()).toEqual([]);
     expect(await readIdbKeys()).toBeNull();
   });
+
+  it("rechecks ownership and switch state after mirrorActiveOwnerToIdb and retryPendingArchiveRestore so guardAccountSwitch(A) returns false when B takes over mid-await on both !pending and pending paths (#2479)", async () => {
+    const ls = getLs();
+
+    // Path 1 (!pending, guardAccountSwitch.ts:160-161): flip KEY_SYNC_STATUS A -> B at IDBObjectStore.get(KEY_ACTIVE_OWNER).
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A });
+    await idbTryPut(KEY_ACTIVE_OWNER, USER_B);
+    const origGet = IDBObjectStore.prototype.get;
+    let flipped = false;
+    const getSpy1 = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+      this: IDBObjectStore,
+      key: IDBValidKey | IDBKeyRange,
+    ) {
+      if (key === KEY_ACTIVE_OWNER && !flipped) {
+        flipped = true;
+        ls.setItem(KEY_SYNC_STATUS, JSON.stringify({ ...loadSyncStatus(), ownerUserId: USER_B }));
+      }
+      return origGet.call(this, key);
+    });
+    try {
+      expect(await guardAccountSwitch(USER_A)).toBe(false);
+    } finally {
+      getSpy1.mockRestore();
+    }
+    expect(flipped).toBe(true);
+    expect(await idbGet(KEY_ACTIVE_OWNER)).toBe(USER_B);
+
+    // Path 2a (pending, guardAccountSwitch.ts:167-171): flip A -> B at IDBObjectStore.get(KEY_ACTIVE_OWNER) after retryPendingArchiveRestore.
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
+    ls.setItem(userArchiveKey(USER_A), JSON.stringify({ v: 1, ls: {}, idb: {} } satisfies ArchiveBlob));
+    await idbTryPut(KEY_ACTIVE_OWNER, USER_B);
+    flipped = false;
+    const getSpy2 = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+      this: IDBObjectStore,
+      key: IDBValidKey | IDBKeyRange,
+    ) {
+      if (key === KEY_ACTIVE_OWNER && !flipped) {
+        flipped = true;
+        ls.setItem(KEY_SYNC_STATUS, JSON.stringify({ ...loadSyncStatus(), ownerUserId: USER_B }));
+      }
+      return origGet.call(this, key);
+    });
+    try {
+      expect(await guardAccountSwitch(USER_A)).toBe(false);
+    } finally {
+      getSpy2.mockRestore();
+    }
+    expect(flipped).toBe(true);
+    expect(await idbGet(KEY_ACTIVE_OWNER)).toBe(USER_B);
+
+    // Path 2b (pending, guardAccountSwitch.ts:167-171): flip A -> B during retryPendingArchiveRestore itself before mirrorActiveOwnerToIdb.
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify({ v: 1, ls: {}, idb: {} } satisfies ArchiveBlob));
+    await idbTryPut(KEY_ACTIVE_OWNER, USER_B);
+    flipped = false;
+    const getSpy3 = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+      this: IDBObjectStore,
+      key: IDBValidKey | IDBKeyRange,
+    ) {
+      if (key === userArchiveKey(USER_A) && !flipped) {
+        flipped = true;
+        ls.setItem(KEY_SYNC_STATUS, JSON.stringify({ ...loadSyncStatus(), ownerUserId: USER_B }));
+      }
+      return origGet.call(this, key);
+    });
+    try {
+      expect(await guardAccountSwitch(USER_A)).toBe(false);
+    } finally {
+      getSpy3.mockRestore();
+    }
+    expect(flipped).toBe(true);
+    expect(await idbGet(KEY_ACTIVE_OWNER)).toBe(USER_B);
+  });
 });

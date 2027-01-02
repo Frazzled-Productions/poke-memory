@@ -134,6 +134,10 @@ function mark(state: SwitchUnderWay | null): void {
   else ls.setItem(KEY_ACCOUNT_SWITCH, JSON.stringify(state));
 }
 
+function isOwnerReady(userId: string): boolean {
+  return switchUnderWay() === null && storedOwner() === userId;
+}
+
 /**
  * Returns true once local storage is in the correct state for `incomingUserId`
  * to merge from cloud. Returns false, with nothing cleared from localStorage and
@@ -143,9 +147,9 @@ function mark(state: SwitchUnderWay | null): void {
  */
 export async function guardAccountSwitch(incomingUserId: string): Promise<boolean> {
   // Already theirs: skip locking when nothing is pending, but recheck
-  // ownership and switch state AFTER the async archive probe completes so
-  // another tab switching the device mid-probe cannot bypass the switch (#2479).
-  if (switchUnderWay() === null && storedOwner() === incomingUserId) {
+  // ownership and switch state AFTER each async step completes so another tab
+  // switching the device mid-await cannot publish a stale session (#2479).
+  if (isOwnerReady(incomingUserId)) {
     let pending = true;
     try {
       pending = await hasPendingArchive(incomingUserId);
@@ -155,20 +159,19 @@ export async function guardAccountSwitch(incomingUserId: string): Promise<boolea
       setUnreadIdbQueueOwner(incomingUserId);
       pending = true;
     }
-    if (switchUnderWay() === null && storedOwner() === incomingUserId) {
+    if (isOwnerReady(incomingUserId)) {
       if (!pending) {
         await mirrorActiveOwnerToIdb(incomingUserId);
-        return true;
+        return isOwnerReady(incomingUserId);
       }
       return guarded(async () => {
-        if (switchUnderWay() !== null || storedOwner() !== incomingUserId) {
+        if (!isOwnerReady(incomingUserId)) {
           return switchTo(incomingUserId);
         }
         await retryPendingArchiveRestore(incomingUserId);
-        if (switchUnderWay() === null && storedOwner() === incomingUserId) {
-          await mirrorActiveOwnerToIdb(incomingUserId);
-        }
-        return true;
+        if (!isOwnerReady(incomingUserId)) return false;
+        await mirrorActiveOwnerToIdb(incomingUserId);
+        return isOwnerReady(incomingUserId);
       });
     }
   }
@@ -211,7 +214,7 @@ async function switchTo(incomingUserId: string): Promise<boolean> {
         saveSyncStatus({ ...loadSyncStatus(), ownerUserId: incomingUserId, claimPending: true });
       }
       await mirrorActiveOwnerToIdb(incomingUserId);
-      return true;
+      return isOwnerReady(incomingUserId);
     }
 
     // Different user: archive → clear → fresh SyncStatus → restore. From here on no
@@ -279,5 +282,5 @@ async function switchTo(incomingUserId: string): Promise<boolean> {
   mark(null);
   await mirrorActiveOwnerToIdb(incomingUserId);
   if (restored) await dropArchive(incomingUserId);
-  return true;
+  return isOwnerReady(incomingUserId);
 }
