@@ -2441,4 +2441,267 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     expect(await idbGet(userArchiveKey(USER_B))).toBeNull();
     expect(ls.getItem(userArchiveKey(USER_B))).toBeNull();
   });
+
+  it("rechecks ownership and consumed snapshot across awaits during partial retry replacement and cleanup so a newer localStorage archive with B10 is never wiped (#2479)", async () => {
+    const ls = getLs();
+    vi.stubGlobal("navigator", {}); // No Web Locks.
+
+    const cardB10 = makeCard(10, 4, "2026-05-11", { scheduledDays: 12 });
+    const newerBArchiveJson = JSON.stringify({
+      v: 1,
+      ls: {
+        [KEY_SYNC_STATUS]: JSON.stringify({ ...loadSyncStatus(), ownerUserId: USER_B }),
+        [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([cardB10]),
+      },
+      idb: {
+        [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([
+          { ...toCloudRows([cardB10])[0], user_id: USER_B },
+        ]),
+      },
+    } satisfies ArchiveBlob);
+
+    const origPut = IDBObjectStore.prototype.put;
+    const origTx = IDBDatabase.prototype.transaction;
+
+    // -----------------------------------------------------------------------
+    // Case 1 (Karasu exact scenario): partial retry hits KEY_SETTINGS + archive
+    // quota failures, falls back to IDB, pauses right after the IDB write
+    // commits while Tab 2 frees quota and switches B -> A (writing B10 into the
+    // new localStorage archive), then resumes cleanup.
+    // -----------------------------------------------------------------------
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B, archiveRestorePending: true });
+    const initialArchiveJson = JSON.stringify({
+      v: 1,
+      ls: {
+        [KEY_STREAK]: JSON.stringify(["2026-05-10"]),
+        [KEY_SETTINGS]: JSON.stringify({ maxNewPerDay: 14 }),
+      },
+      idb: {},
+    } satisfies ArchiveBlob);
+    ls.setItem(userArchiveKey(USER_B), initialArchiveJson);
+    ls.quotaFailKeys.add(KEY_SETTINGS);
+    ls.quotaFailKeys.add(userArchiveKey(USER_B));
+
+    let tab2SwitchedAfterIdbCommit = false;
+    const putSpy1 = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      const req = origPut.call(this, value, key);
+      if (key === userArchiveKey(USER_B) && !tab2SwitchedAfterIdbCommit) {
+        this.transaction.addEventListener("complete", () => {
+          tab2SwitchedAfterIdbCommit = true;
+          // Free quota and simulate Tab 2 enqueuing B10 and switching B -> A.
+          ls.quotaFailKeys.clear();
+          ls.setItem(userArchiveKey(USER_B), newerBArchiveJson);
+          ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+          ls.setItem(KEY_SYNC_STATUS, JSON.stringify({ ...loadSyncStatus(), ownerUserId: USER_A }));
+          // Verify B10 is present in the new localStorage archive before Tab 1 resumes.
+          expect(ls.getItem(userArchiveKey(USER_B))).toBe(newerBArchiveJson);
+          expect(
+            (JSON.parse(
+              (JSON.parse(ls.getItem(userArchiveKey(USER_B))!) as ArchiveBlob).ls[
+                KEY_PENDING_GRADE_QUEUE
+              ],
+            ) as NameReviewCard[]).map((c) => c.subjectKey),
+          ).toEqual(["10"]);
+        });
+      }
+      return req;
+    });
+
+    try {
+      expect(await retryPendingArchiveRestore(USER_B)).toBe(false);
+    } finally {
+      putSpy1.mockRestore();
+      ls.quotaFailKeys.clear();
+    }
+    expect(tab2SwitchedAfterIdbCommit).toBe(true);
+    // Cleanup MUST NOT wipe Tab 2's newer localStorage archive, and must roll back
+    // the stale fallback IDB copy so next B sign-in recovers ["10"] cleanly.
+    expect(ls.getItem(userArchiveKey(USER_B))).toBe(newerBArchiveJson);
+    expect(await idbGet(userArchiveKey(USER_B))).toBeNull();
+    expect(await guardAccountSwitch(USER_B)).toBe(true);
+    expect(loadPendingQueue().map((c) => c.subjectKey)).toEqual(["10"]);
+
+    // -----------------------------------------------------------------------
+    // Case 2: same-owner snapshot change right after fallback IDB write commits
+    // (ownership still USER_B, but localStorage archive was concurrently updated).
+    // -----------------------------------------------------------------------
+    await resetIdb();
+    ls.clear();
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B, archiveRestorePending: true });
+    ls.setItem(userArchiveKey(USER_B), initialArchiveJson);
+    ls.quotaFailKeys.add(KEY_SETTINGS);
+    ls.quotaFailKeys.add(userArchiveKey(USER_B));
+
+    let sameOwnerReplacedAfterIdbCommit = false;
+    const putSpy2 = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      const req = origPut.call(this, value, key);
+      if (key === userArchiveKey(USER_B) && !sameOwnerReplacedAfterIdbCommit) {
+        this.transaction.addEventListener("complete", () => {
+          sameOwnerReplacedAfterIdbCommit = true;
+          ls.quotaFailKeys.clear();
+          ls.setItem(userArchiveKey(USER_B), newerBArchiveJson);
+        });
+      }
+      return req;
+    });
+
+    try {
+      expect(await retryPendingArchiveRestore(USER_B)).toBe(false);
+    } finally {
+      putSpy2.mockRestore();
+      ls.quotaFailKeys.clear();
+    }
+    expect(sameOwnerReplacedAfterIdbCommit).toBe(true);
+    expect(ls.getItem(userArchiveKey(USER_B))).toBe(newerBArchiveJson);
+    expect(await idbGet(userArchiveKey(USER_B))).toBeNull();
+
+    // -----------------------------------------------------------------------
+    // Case 3: pre-transaction race on fallback IDB partial replacement - Tab 2
+    // writes a newer IDB archive with B10 before Tab 1 opens its readwrite tx.
+    // -----------------------------------------------------------------------
+    await resetIdb();
+    ls.clear();
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B, archiveRestorePending: true });
+    ls.setItem(userArchiveKey(USER_B), initialArchiveJson);
+    ls.quotaFailKeys.add(KEY_SETTINGS);
+    ls.quotaFailKeys.add(userArchiveKey(USER_B));
+
+    let tab2WroteIdbBeforeFallbackTx = false;
+    const txSpy3 = vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementation(function (
+      this: IDBDatabase,
+      storeNames: string | Iterable<string>,
+      mode?: IDBTransactionMode,
+    ) {
+      if (!tab2WroteIdbBeforeFallbackTx && mode === "readwrite") {
+        tab2WroteIdbBeforeFallbackTx = true;
+        const tab2Tx = origTx.call(this, storeNames, "readwrite");
+        tab2Tx.objectStore(STORE_KV).put(newerBArchiveJson, userArchiveKey(USER_B));
+      }
+      return origTx.call(this, storeNames, mode);
+    });
+
+    try {
+      expect(await retryPendingArchiveRestore(USER_B)).toBe(false);
+    } finally {
+      txSpy3.mockRestore();
+      ls.quotaFailKeys.clear();
+    }
+    expect(tab2WroteIdbBeforeFallbackTx).toBe(true);
+    expect(await idbGet(userArchiveKey(USER_B))).toBe(newerBArchiveJson);
+
+    // -----------------------------------------------------------------------
+    // Case 4: normal partial retry LS->IDB fallback (no concurrent tab) moves
+    // the reduced archive to IDB and cleans up the consumed localStorage copy.
+    // -----------------------------------------------------------------------
+    await resetIdb();
+    ls.clear();
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B, archiveRestorePending: true });
+    ls.setItem(userArchiveKey(USER_B), initialArchiveJson);
+    ls.quotaFailKeys.add(KEY_SETTINGS);
+    ls.quotaFailKeys.add(userArchiveKey(USER_B));
+
+    try {
+      expect(await retryPendingArchiveRestore(USER_B)).toBe(false);
+    } finally {
+      ls.quotaFailKeys.clear();
+    }
+    expect(ls.getItem(userArchiveKey(USER_B))).toBeNull();
+    const fallbackIdbRaw = await idbGet(userArchiveKey(USER_B));
+    expect(fallbackIdbRaw).not.toBeNull();
+    const fallbackIdb = JSON.parse(fallbackIdbRaw!) as ArchiveBlob;
+    expect(fallbackIdb.ls[KEY_SETTINGS]).toBe(JSON.stringify({ maxNewPerDay: 14 }));
+    expect(fallbackIdb.ls[KEY_STREAK]).toBeUndefined();
+
+    // -----------------------------------------------------------------------
+    // Case 5: partial retry when consumed archive already lives in IDB
+    // (fromIdb=true): normal shrink updates IDB in place, and a concurrent newer
+    // IDB archive written before the readwrite tx is never overwritten.
+    // -----------------------------------------------------------------------
+    await resetIdb();
+    ls.clear();
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B, archiveRestorePending: true });
+    await idbTryPut(userArchiveKey(USER_B), initialArchiveJson);
+    ls.quotaFailKeys.add(KEY_SETTINGS);
+    try {
+      expect(await retryPendingArchiveRestore(USER_B)).toBe(false);
+    } finally {
+      ls.quotaFailKeys.clear();
+    }
+    const shrunkFromIdb = JSON.parse((await idbGet(userArchiveKey(USER_B)))!) as ArchiveBlob;
+    expect(shrunkFromIdb.ls[KEY_SETTINGS]).toBe(JSON.stringify({ maxNewPerDay: 14 }));
+    expect(shrunkFromIdb.ls[KEY_STREAK]).toBeUndefined();
+    expect(ls.getItem(userArchiveKey(USER_B))).toBeNull();
+
+    // Now race a newer IDB archive right before the fromIdb=true shrink readwrite tx.
+    await resetIdb();
+    ls.clear();
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B, archiveRestorePending: true });
+    await idbTryPut(userArchiveKey(USER_B), initialArchiveJson);
+    ls.quotaFailKeys.add(KEY_SETTINGS);
+    let tab2WroteNewerBeforeFromIdbShrink = false;
+    const txSpy5 = vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementation(function (
+      this: IDBDatabase,
+      storeNames: string | Iterable<string>,
+      mode?: IDBTransactionMode,
+    ) {
+      if (!tab2WroteNewerBeforeFromIdbShrink && mode === "readwrite") {
+        tab2WroteNewerBeforeFromIdbShrink = true;
+        const tab2Tx = origTx.call(this, storeNames, "readwrite");
+        tab2Tx.objectStore(STORE_KV).put(newerBArchiveJson, userArchiveKey(USER_B));
+      }
+      return origTx.call(this, storeNames, mode);
+    });
+    try {
+      expect(await retryPendingArchiveRestore(USER_B)).toBe(false);
+    } finally {
+      txSpy5.mockRestore();
+      ls.quotaFailKeys.clear();
+    }
+    expect(tab2WroteNewerBeforeFromIdbShrink).toBe(true);
+    expect(await idbGet(userArchiveKey(USER_B))).toBe(newerBArchiveJson);
+
+    // -----------------------------------------------------------------------
+    // Case 6: consumed archive in localStorage is replaced by another tab before
+    // replacePartialArchive tries ls.setItem -> does not overwrite newer LS archive.
+    // -----------------------------------------------------------------------
+    await resetIdb();
+    ls.clear();
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B, archiveRestorePending: true });
+    const mixedArchiveJson = JSON.stringify({
+      v: 1,
+      ls: { [KEY_SETTINGS]: JSON.stringify({ maxNewPerDay: 14 }) },
+      idb: { [KEY_GRADE_LOG]: JSON.stringify([{ date: "2026-05-10", occurredAt: 1, cardType: "name", subjectKey: "1", grade: 4 }]) },
+    } satisfies ArchiveBlob);
+    ls.setItem(userArchiveKey(USER_B), mixedArchiveJson);
+    ls.quotaFailKeys.add(KEY_SETTINGS);
+    let swappedLsDuringIdbWrite = false;
+    const putSpy6 = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      const req = origPut.call(this, value, key);
+      if (key === KEY_GRADE_LOG && !swappedLsDuringIdbWrite) {
+        swappedLsDuringIdbWrite = true;
+        ls.setItem(userArchiveKey(USER_B), newerBArchiveJson);
+      }
+      return req;
+    });
+    try {
+      expect(await retryPendingArchiveRestore(USER_B)).toBe(false);
+    } finally {
+      putSpy6.mockRestore();
+      ls.quotaFailKeys.clear();
+    }
+    expect(swappedLsDuringIdbWrite).toBe(true);
+    expect(ls.getItem(userArchiveKey(USER_B))).toBe(newerBArchiveJson);
+  });
 });

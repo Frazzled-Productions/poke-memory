@@ -199,24 +199,90 @@ async function readArchiveBlob(userId: string): Promise<ArchiveReadResult> {
   return blob ? { status: "found", blob, raw: read.value, fromIdb: true } : { status: "missing" };
 }
 
+async function idbCasDelete(key: string, expectedRaw: string): Promise<void> {
+  await idbTryUpdate<void>(key, (currentIdb) =>
+    currentIdb === expectedRaw
+      ? { action: "delete", result: undefined }
+      : { action: "keep", result: undefined },
+  );
+}
+
 async function writeArchiveBlob(
   userId: string,
   blob: ArchiveBlob,
-  clearStaleIdb = false,
+  expectedLsRaw: string | null = null,
+  expectedIdbRaw: string | null = null,
 ): Promise<boolean> {
   const ls = window.localStorage;
   const archiveKey = userArchiveKey(userId);
   const json = JSON.stringify(blob);
   try {
     ls.setItem(archiveKey, json);
-    if (clearStaleIdb) await idbTryDelete([archiveKey]);
+    if (expectedIdbRaw !== null) await idbCasDelete(archiveKey, expectedIdbRaw);
     return true;
   } catch {
-    // Too big for localStorage. An older archive there would be restored first.
+    // Too big for localStorage. Only remove an older archive there if it still
+    // matches the exact snapshot we read before the async IDB write (#2479).
     if (!(await idbTryPut(archiveKey, json))) return false;
+    if (expectedLsRaw !== null && ls.getItem(archiveKey) === expectedLsRaw) {
+      ls.removeItem(archiveKey);
+    }
+    return true;
+  }
+}
+
+/**
+ * Replaces a partly restored archive with only the keys that still failed,
+ * rechecking ownership and the exact consumed snapshot across every await
+ * (via atomic `idbTryUpdate` CAS and compare-and-remove on `localStorage`) so
+ * a newer archive written concurrently by another tab is never overwritten or
+ * deleted (#2479).
+ */
+async function replacePartialArchive(
+  userId: string,
+  blob: ArchiveBlob,
+  consumedRaw: string,
+  fromIdb: boolean,
+): Promise<boolean> {
+  const ls = window.localStorage;
+  const archiveKey = userArchiveKey(userId);
+  const json = JSON.stringify(blob);
+
+  if (!fromIdb) {
+    if (!isStillOwner(userId) || ls.getItem(archiveKey) !== consumedRaw) return false;
+    try {
+      ls.setItem(archiveKey, json);
+      return true;
+    } catch {
+      // Too big for localStorage: fall back to an atomic CAS IndexedDB write.
+    }
+  }
+
+  const expectedIdb = fromIdb ? consumedRaw : null;
+  const expectedLs = fromIdb ? null : consumedRaw;
+  const idbWrite = await idbTryUpdate<boolean>(archiveKey, (currentIdb) => {
+    if (
+      !isStillOwner(userId) ||
+      currentIdb !== expectedIdb ||
+      ls.getItem(archiveKey) !== expectedLs
+    ) {
+      return { action: "keep", result: false };
+    }
+    return { action: "put", value: json, result: true };
+  });
+  if (idbWrite.status !== "ok" || !idbWrite.result) return false;
+  if (fromIdb) return true;
+
+  if (isStillOwner(userId) && ls.getItem(archiveKey) === consumedRaw) {
     ls.removeItem(archiveKey);
     return true;
   }
+
+  // Ownership changed or localStorage was concurrently replaced while the IDB
+  // fallback write was in flight: roll back our exact IDB copy without touching
+  // the newer localStorage archive.
+  await idbCasDelete(archiveKey, json);
+  return false;
 }
 
 /**
@@ -316,7 +382,12 @@ export async function archiveUserData(userId: string): Promise<boolean> {
       const savedForeign =
         existingForeign.status === "found" && existingForeign.fromIdb
           ? await idbTryPut(userArchiveKey(foreignUserId), JSON.stringify(mergedForeign))
-          : await writeArchiveBlob(foreignUserId, mergedForeign, false);
+          : await writeArchiveBlob(
+              foreignUserId,
+              mergedForeign,
+              existingForeign.status === "found" ? existingForeign.raw : null,
+              null,
+            );
       if (!savedForeign) return false;
     }
 
@@ -327,7 +398,7 @@ export async function archiveUserData(userId: string): Promise<boolean> {
     const existingBlob = parseArchiveBlob(existingRaw);
     const fromIdb = existingLsRaw === null && existingBlob !== null;
     const blob = existingBlob ? mergeArchiveBlobs(existingBlob, currentBlob) : currentBlob;
-    return await writeArchiveBlob(userId, blob, fromIdb);
+    return await writeArchiveBlob(userId, blob, existingLsRaw, fromIdb ? existingRaw : null);
   } catch (e) {
     console.warn("[userArchive] archiveUserData failed:", e);
     return false;
@@ -698,7 +769,7 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
 
     // Best-effort shrink to only the keys that still failed.
     setArchiveRestorePending(true, userId);
-    await writeArchiveBlob(userId, { v: 1, ls: failedLs, idb: failedIdb }, fromIdb);
+    await replacePartialArchive(userId, { v: 1, ls: failedLs, idb: failedIdb }, raw, fromIdb);
     return false;
   } catch (e) {
     if (isStillOwner(userId)) setArchiveRestorePending(true, userId);
