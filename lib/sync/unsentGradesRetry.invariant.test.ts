@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { guardAccountSwitch } from "@/lib/sync/guardAccountSwitch";
 import {
   archiveUserData,
+  dropArchive,
   restoreUserData,
   retryPendingArchiveRestore,
 } from "@/lib/storage/userArchive";
@@ -2305,5 +2306,139 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
 
     expect(await guardAccountSwitch(USER_B)).toBe(true);
     expect(loadPendingQueue().map((c) => c.subjectKey)).toEqual(["10"]);
+  });
+
+  it("uses atomic CAS-delete in dropArchive on BOTH switch and retry paths so a newer IDB archive written by another tab before deletion tx creation survives (#2479)", async () => {
+    const ls = getLs();
+    vi.stubGlobal("navigator", {}); // No Web Locks.
+
+    const cardB10 = makeCard(10, 4, "2026-05-11", { scheduledDays: 12 });
+    const newerBArchiveJson = JSON.stringify({
+      v: 1,
+      ls: {
+        [KEY_SYNC_STATUS]: JSON.stringify({ ...loadSyncStatus(), ownerUserId: USER_B }),
+        [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([cardB10]),
+      },
+      idb: {
+        [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([
+          { ...toCloudRows([cardB10])[0], user_id: USER_B },
+        ]),
+      },
+    } satisfies ArchiveBlob);
+
+    const origTx = IDBDatabase.prototype.transaction;
+    const origGet = IDBObjectStore.prototype.get;
+
+    // -----------------------------------------------------------------------
+    // Path 1: switch (guardAccountSwitch.ts:284-285 -> dropArchive)
+    // -----------------------------------------------------------------------
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A });
+    const olderSwitchArchive: ArchiveBlob = {
+      v: 1,
+      ls: { [KEY_SETTINGS]: JSON.stringify({ maxNewPerDay: 12 }) },
+      idb: {},
+    };
+    await idbTryPut(userArchiveKey(USER_B), JSON.stringify(olderSwitchArchive));
+    ls.quotaFailKeys.add(userArchiveKey(USER_B)); // Simulate LS quota exhausted on Tab 2.
+
+    let mirrorReadSeen = false;
+    let tab2InjectedOnSwitch = false;
+    const getSpy1 = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+      this: IDBObjectStore,
+      key: IDBValidKey | IDBKeyRange,
+    ) {
+      if (key === KEY_ACTIVE_OWNER && storedOwner() === USER_B) {
+        mirrorReadSeen = true;
+      }
+      return origGet.call(this, key);
+    });
+    const txSpy1 = vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementation(function (
+      this: IDBDatabase,
+      storeNames: string | Iterable<string>,
+      mode?: IDBTransactionMode,
+    ) {
+      if (mirrorReadSeen && !tab2InjectedOnSwitch && mode === "readwrite") {
+        tab2InjectedOnSwitch = true;
+        // Tab 2 enqueues B10 and switches B -> A (writing newer B archive to IDB because LS is full).
+        const tab2Tx = origTx.call(this, storeNames, "readwrite");
+        tab2Tx.objectStore(STORE_KV).put(newerBArchiveJson, userArchiveKey(USER_B));
+        ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+        ls.setItem(KEY_SYNC_STATUS, JSON.stringify({ ...loadSyncStatus(), ownerUserId: USER_A }));
+      }
+      return origTx.call(this, storeNames, mode);
+    });
+
+    try {
+      expect(await guardAccountSwitch(USER_B)).toBe(false);
+    } finally {
+      txSpy1.mockRestore();
+      getSpy1.mockRestore();
+      ls.quotaFailKeys.clear();
+    }
+    expect(tab2InjectedOnSwitch).toBe(true);
+    // Newer IDB archive with B10 MUST survive Tab 1's dropArchive; next B sign-in recovers ["10"]!
+    expect(await idbGet(userArchiveKey(USER_B))).toBe(newerBArchiveJson);
+    expect(await guardAccountSwitch(USER_B)).toBe(true);
+    expect(loadPendingQueue().map((c) => c.subjectKey)).toEqual(["10"]);
+
+    // -----------------------------------------------------------------------
+    // Path 2: retry (userArchive.ts:682-684 -> dropArchive)
+    // -----------------------------------------------------------------------
+    await resetIdb();
+    ls.clear();
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B, archiveRestorePending: true });
+    const olderRetryArchive: ArchiveBlob = {
+      v: 1,
+      ls: { [KEY_SETTINGS]: JSON.stringify({ maxNewPerDay: 15 }) },
+      idb: {},
+    };
+    await idbTryPut(userArchiveKey(USER_B), JSON.stringify(olderRetryArchive));
+    ls.quotaFailKeys.add(userArchiveKey(USER_B));
+
+    let tab2InjectedOnRetry = false;
+    const txSpy2 = vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementation(function (
+      this: IDBDatabase,
+      storeNames: string | Iterable<string>,
+      mode?: IDBTransactionMode,
+    ) {
+      // First readwrite tx inside retryPendingArchiveRestore for an LS-only archive is dropArchive!
+      if (!tab2InjectedOnRetry && mode === "readwrite") {
+        tab2InjectedOnRetry = true;
+        const tab2Tx = origTx.call(this, storeNames, "readwrite");
+        tab2Tx.objectStore(STORE_KV).put(newerBArchiveJson, userArchiveKey(USER_B));
+        ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+        ls.setItem(KEY_SYNC_STATUS, JSON.stringify({ ...loadSyncStatus(), ownerUserId: USER_A }));
+      }
+      return origTx.call(this, storeNames, mode);
+    });
+
+    try {
+      expect(await retryPendingArchiveRestore(USER_B)).toBe(true);
+    } finally {
+      txSpy2.mockRestore();
+      ls.quotaFailKeys.clear();
+    }
+    expect(tab2InjectedOnRetry).toBe(true);
+    // Newer IDB archive with B10 MUST survive retry's dropArchive; next B sign-in recovers ["10"]!
+    expect(await idbGet(userArchiveKey(USER_B))).toBe(newerBArchiveJson);
+    expect(await guardAccountSwitch(USER_B)).toBe(true);
+    expect(loadPendingQueue().map((c) => c.subjectKey)).toEqual(["10"]);
+
+    // Content-mismatch CAS safety even when ownership still matches USER_B (both IDB and LS),
+    // plus fallback standalone dropArchive(userId) without a consumed snapshot.
+    await idbTryPut(userArchiveKey(USER_B), newerBArchiveJson);
+    ls.setItem(userArchiveKey(USER_B), newerBArchiveJson);
+    await dropArchive(USER_B, JSON.stringify(olderRetryArchive));
+    expect(await idbGet(userArchiveKey(USER_B))).toBe(newerBArchiveJson);
+    expect(ls.getItem(userArchiveKey(USER_B))).toBe(newerBArchiveJson);
+
+    // Ownership-mismatch early exit before touching LS/IDB.
+    await dropArchive(USER_A, JSON.stringify(olderRetryArchive));
+    expect(await idbGet(userArchiveKey(USER_B))).toBe(newerBArchiveJson);
+
+    // Standalone dropArchive without consumed snapshot removes both stores.
+    await dropArchive(USER_B);
+    expect(await idbGet(userArchiveKey(USER_B))).toBeNull();
+    expect(ls.getItem(userArchiveKey(USER_B))).toBeNull();
   });
 });

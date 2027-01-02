@@ -166,9 +166,17 @@ export async function hasPendingArchive(userId: string): Promise<boolean> {
 }
 
 type ArchiveReadResult =
-  | { status: "found"; blob: ArchiveBlob; fromIdb: boolean }
+  | { status: "found"; blob: ArchiveBlob; raw: string; fromIdb: boolean }
   | { status: "missing" }
   | { status: "read-failed" };
+
+/**
+ * Tracks the exact serialised archive snapshot last fully restored by
+ * `restoreUserData(userId)` so the following `dropArchive(userId)` can perform
+ * an atomic compare-and-delete without changing `restoreUserData`'s boolean
+ * return contract (#2479).
+ */
+const lastConsumedArchive = new Map<string, string>();
 
 async function readArchiveBlob(userId: string): Promise<ArchiveReadResult> {
   const ls = window.localStorage;
@@ -176,7 +184,7 @@ async function readArchiveBlob(userId: string): Promise<ArchiveReadResult> {
   const lsRaw = ls.getItem(archiveKey);
   if (lsRaw !== null) {
     const blob = parseArchiveBlob(lsRaw);
-    return blob ? { status: "found", blob, fromIdb: false } : { status: "missing" };
+    return blob ? { status: "found", blob, raw: lsRaw, fromIdb: false } : { status: "missing" };
   }
   const read = await idbTryGet(archiveKey);
   if (
@@ -188,7 +196,7 @@ async function readArchiveBlob(userId: string): Promise<ArchiveReadResult> {
   }
   if (read.status !== "ok" || read.value === null) return { status: "missing" };
   const blob = parseArchiveBlob(read.value);
-  return blob ? { status: "found", blob, fromIdb: true } : { status: "missing" };
+  return blob ? { status: "found", blob, raw: read.value, fromIdb: true } : { status: "missing" };
 }
 
 async function writeArchiveBlob(
@@ -455,6 +463,7 @@ async function reconcilePendingQueueAcrossStores(
 
 export async function restoreUserData(userId: string): Promise<boolean> {
   if (typeof window === "undefined") return false;
+  lastConsumedArchive.delete(userId);
 
   try {
     const ls = window.localStorage;
@@ -464,7 +473,7 @@ export async function restoreUserData(userId: string): Promise<boolean> {
       return false;
     }
     if (found.status !== "found") return false;
-    const { blob } = found;
+    const { blob, raw } = found;
 
     let complete = true;
     const toLocalStorage = (key: string, val: string): boolean => {
@@ -506,6 +515,8 @@ export async function restoreUserData(userId: string): Promise<boolean> {
 
     if (!complete) {
       setArchiveRestorePending(true, userId);
+    } else {
+      lastConsumedArchive.set(userId, raw);
     }
 
     // Notify same-tab subscribers of the restored data.
@@ -550,7 +561,7 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
       setArchiveRestorePending(false);
       return true;
     }
-    const { blob, fromIdb } = found;
+    const { blob, raw, fromIdb } = found;
 
     const failedLs: Record<string, string> = {};
     const failedIdb: Record<string, string> = {};
@@ -680,7 +691,7 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
     }
 
     if (Object.keys(failedLs).length === 0 && Object.keys(failedIdb).length === 0) {
-      await dropArchive(userId);
+      await dropArchive(userId, raw);
       if (isStillOwner(userId)) setArchiveRestorePending(false);
       return true;
     }
@@ -696,14 +707,40 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
   }
 }
 
-/** Removes a user's archive once it is back on the device, wherever it was kept. */
-export async function dropArchive(userId: string): Promise<void> {
+/**
+ * Removes a user's archive once it is back on the device, wherever it was kept.
+ * Uses an atomic single-transaction compare-and-delete in IndexedDB (and
+ * compare-and-remove in `localStorage`) verifying ownership and exact content
+ * match against the consumed archive so a newer archive written concurrently
+ * by another tab is never deleted (#2479).
+ */
+export async function dropArchive(userId: string, expectedRaw?: string): Promise<void> {
+  const archiveKey = userArchiveKey(userId);
+  const consumedRaw = expectedRaw ?? lastConsumedArchive.get(userId) ?? null;
+  lastConsumedArchive.delete(userId);
+
+  if (consumedRaw !== null && !isStillOwner(userId)) return;
+
   try {
-    window.localStorage.removeItem(userArchiveKey(userId));
+    const currentLs = window.localStorage.getItem(archiveKey);
+    if (currentLs !== null && (consumedRaw === null || currentLs === consumedRaw)) {
+      window.localStorage.removeItem(archiveKey);
+    }
   } catch {
     // localStorage inaccessible: nothing was kept there.
   }
-  await idbTryDelete([userArchiveKey(userId)]);
+
+  if (consumedRaw === null) {
+    await idbTryDelete([archiveKey]);
+    return;
+  }
+
+  await idbTryUpdate<void>(archiveKey, (currentIdb) => {
+    if (!isStillOwner(userId) || currentIdb !== consumedRaw) {
+      return { action: "keep", result: undefined };
+    }
+    return { action: "delete", result: undefined };
+  });
 }
 
 /** Deletes every archive kept in IndexedDB, when an account is erased. */
