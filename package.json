@@ -55,7 +55,7 @@
     "@opennextjs/cloudflare": "^1.20.17",
     "@sentry/nextjs": "^11.28.0",
     "bcryptjs": "^3.0.3",
-    "better-auth": "^1.7.22",
+    "better-auth": "^1.7.32",
     "idb": "^8.0.3",
     "next": "16.4.6",
     "next-intl": "^4.14.9",
