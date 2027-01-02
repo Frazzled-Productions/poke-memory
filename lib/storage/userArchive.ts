@@ -310,6 +310,7 @@ async function reconcilePendingQueueAcrossStores(
     archivedIdbQueueRaw === null
       ? []
       : extractQueueCardsFromCloudRows(archivedIdbQueueRaw, userId);
+  let observedLiveIdbCards: ReturnType<typeof extractAheadArchivedCards> = [];
   let ownerLost = false;
 
   const idbUpdate = await idbTryUpdate<ReturnType<typeof extractAheadArchivedCards>>(
@@ -321,6 +322,7 @@ async function reconcilePendingQueueAcrossStores(
       }
       const liveIdbCards =
         currentIdb === null ? [] : extractQueueCardsFromCloudRows(currentIdb, userId);
+      observedLiveIdbCards = mergePendingQueueCards(observedLiveIdbCards, liveIdbCards);
       const allCards = mergePendingQueueCards(
         extraCards,
         mergePendingQueueCards(archivedIdbCards, mergePendingQueueCards(liveIdbCards, loadPendingQueue())),
@@ -353,7 +355,13 @@ async function reconcilePendingQueueAcrossStores(
   const cardsForLs =
     idbUpdate.status === "ok"
       ? mergePendingQueueCards(idbUpdate.result, loadPendingQueue())
-      : mergePendingQueueCards(extraCards, mergePendingQueueCards(archivedIdbCards, loadPendingQueue()));
+      : mergePendingQueueCards(
+          extraCards,
+          mergePendingQueueCards(
+            archivedIdbCards,
+            mergePendingQueueCards(observedLiveIdbCards, loadPendingQueue()),
+          ),
+        );
 
   let lsFailedRaw: string | null = null;
   if (cardsForLs.length > 0) {

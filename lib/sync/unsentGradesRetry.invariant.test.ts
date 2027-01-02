@@ -1485,6 +1485,96 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     ]);
   });
 
+  it("retryPendingArchiveRestore preserves owner-filtered live IDB grade 10 in fallback and reduced archive when queue commit fails so enqueuing 11 and retrying keeps [7, 10, 11] across retry and reload (#2479)", async () => {
+    const ls = getLs();
+    const liveIdbCard10 = makeCard(10, 5, "2026-05-10", { scheduledDays: 15 });
+    const foreignCard99 = makeCard(99, 3, "2026-05-10", { scheduledDays: 6 });
+    const archivedCard7 = makeCard(7, 6, "2026-05-11", { scheduledDays: 20 });
+    const newCard11 = makeCard(11, 2, "2026-05-11", { scheduledDays: 3 });
+
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
+    await saveSession({ cards: [makeCard(7, 2, "2026-05-08")], limits: DEFAULT_LIMITS });
+    // Live device has owner grade 10 (plus a foreign USER_B row 99) ONLY in IndexedDB.
+    ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+    await idbTryPut(
+      KEY_PENDING_GRADE_QUEUE,
+      JSON.stringify([
+        { ...toCloudRows([liveIdbCard10])[0], user_id: USER_A },
+        { ...toCloudRows([foreignCard99])[0], user_id: USER_B },
+      ]),
+    );
+
+    // Archive holds ahead session card 7 (no archived pending queue).
+    const archive: ArchiveBlob = {
+      v: 1,
+      ls: {},
+      idb: {
+        [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [archivedCard7], limits: DEFAULT_LIMITS }),
+      },
+    };
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(archive));
+
+    // Fail BOTH attempts of the IDB queue commit AFTER reading live IDB grade 10.
+    const origPut = IDBObjectStore.prototype.put;
+    let queuePutFailures = 0;
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (key === KEY_PENDING_GRADE_QUEUE) {
+        queuePutFailures += 1;
+        throw new DOMException("Simulated queue commit failure", "UnknownError");
+      }
+      return origPut.call(this, value, key);
+    });
+
+    try {
+      expect(await retryPendingArchiveRestore(USER_A)).toBe(false);
+    } finally {
+      putSpy.mockRestore();
+    }
+    expect(queuePutFailures).toBe(2);
+
+    // Fallback localStorage AND reduced archive must both preserve owner grade 10 alongside 7 (and exclude foreign 99).
+    expect(loadPendingQueue().map((c) => c.subjectKey).sort()).toEqual(["10", "7"]);
+    const reducedRaw = ls.getItem(userArchiveKey(USER_A)) ?? (await idbGet(userArchiveKey(USER_A)));
+    expect(reducedRaw).not.toBeNull();
+    const reduced = JSON.parse(reducedRaw!) as ArchiveBlob;
+    const reducedIdbRows = JSON.parse(reduced.idb[KEY_PENDING_GRADE_QUEUE]!) as Array<{
+      subject_key: string;
+      user_id?: string;
+    }>;
+    expect(reducedIdbRows.map((r) => r.subject_key).sort()).toEqual(["10", "7"]);
+    expect(reducedIdbRows.every((r) => r.user_id === USER_A)).toBe(true);
+
+    // Enqueue grade 11 via persistence.ts:266 overwriting IDB with only [11] (simulating LS lost or overwritten too).
+    savePendingQueue([newCard11]);
+    await new Promise((r) => setTimeout(r, 20));
+    const overwrittenIdb = JSON.parse((await idbGet(KEY_PENDING_GRADE_QUEUE))!) as Array<{ subject_key: string }>;
+    expect(overwrittenIdb.map((r) => r.subject_key)).toEqual(["11"]);
+
+    // Subsequent retry succeeds and recovers ALL THREE grades [7, 10, 11] into both stores before dropping archive.
+    expect(await retryPendingArchiveRestore(USER_A)).toBe(true);
+    expect(ls.getItem(userArchiveKey(USER_A))).toBeNull();
+    expect(await idbGet(userArchiveKey(USER_A))).toBeNull();
+    expect(loadPendingQueue().map((c) => c.subjectKey).sort()).toEqual(["10", "11", "7"]);
+    const recoveredIdb = JSON.parse((await idbGet(KEY_PENDING_GRADE_QUEUE))!) as Array<{ subject_key: string }>;
+    expect(recoveredIdb.map((r) => r.subject_key).sort()).toEqual(["10", "11", "7"]);
+
+    // Simulated reload: pullAndMerge pushes ALL THREE grades [7, 10, 11] to cloud.
+    mockPushedCards.current = [];
+    mockPushResult.current = "ok";
+    mockPushImpl.current = null;
+    expect(await pullAndMerge({} as DataClient, USER_A)).toBe("ok");
+    expect((mockPushedCards.current as NameReviewCard[]).map((c) => c.subjectKey).sort()).toEqual([
+      "10",
+      "11",
+      "7",
+    ]);
+    expect(loadPendingQueue()).toEqual([]);
+  });
+
   it("restoreUserData reconciles LS-only archived row 12 into IndexedDB (and keeps archive if IDB write fails) (#2479)", async () => {
     const ls = getLs();
     const card12 = makeCard(12, 4, "2026-05-11", { scheduledDays: 9 });
