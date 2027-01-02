@@ -77,12 +77,26 @@ export function isMastered(state: ReviewState): boolean {
 }
 
 /**
- * Locked: card has never been graded (lastReview === null).
- * Learning: graded at least once, but not yet mastered.
- * Mastered: stability >= MASTERY_STABILITY_DAYS.
+ * Returns true once a card has been graded at least once - either in its first
+ * learning step (`firstSeen !== null`, while `lastReview` is still null) or
+ * after graduation/lapse (`lastReview !== null`).
+ *
+ * Checking both keeps newly-started learning-step species unlocked (#2344)
+ * while preserving backwards compatibility with legacy records and fixtures
+ * that only populate `lastReview`.
+ */
+export function hasBeenSeen(state: ReviewState): boolean {
+  return state.firstSeen !== null || state.lastReview !== null;
+}
+
+/**
+ * Locked: card has never been graded (firstSeen === null && lastReview === null).
+ * Learning: graded at least once (including during its first learning step),
+ *   but not yet mastered.
+ * Mastered: seen and stability >= MASTERY_STABILITY_DAYS.
  */
 export function classifyCard(card: ReviewableCard): CardClass {
-  if (card.state.lastReview === null) return "locked";
+  if (!hasBeenSeen(card.state)) return "locked";
   if (isMastered(card.state)) return "mastered";
   return "learning";
 }
@@ -132,7 +146,7 @@ export type GenerationStats = {
   gen: number;
   name: string;
   total: number;       // species in this generation
-  introduced: number;  // count where lastReview !== null
+  introduced: number;  // count where hasBeenSeen(state)
   mastered: number;    // count where stability >= MASTERY_STABILITY_DAYS
 };
 
@@ -161,10 +175,10 @@ export type TypeStats = {
 
 export type StatsResult = {
   totalCards: number;                    // name cards only, ~1025
-  introduced: number;                    // lastReview !== null
+  introduced: number;                    // hasBeenSeen(state)
   learning: number;                      // introduced && !mastered
   mastered: number;                      // stability >= MASTERY_STABILITY_DAYS
-  locked: number;                        // lastReview === null (== totalCards - introduced)
+  locked: number;                        // !hasBeenSeen(state) (== totalCards - introduced)
   /**
    * 14-entry array, today first then 13 future days. Day 0 ("today") is the
    * same population as the queue: introduced cards whose dueDate is <= today
@@ -212,7 +226,7 @@ export const DUE_FORECAST_DAYS = 14;
  * `strugglingLimit` defaults to 10.
  *
  * Card filters:
- *   - `introduced` cards = `lastReview !== null`.
+ *   - `introduced` cards = `hasBeenSeen(state)` (`firstSeen !== null || lastReview !== null`).
  *   - `learning` cards = introduced AND NOT isMastered (stability < MASTERY_STABILITY_DAYS).
  *   - `mastered` cards = stability >= MASTERY_STABILITY_DAYS.
  *   - `dueToday` excludes cards already reviewed today (matches the queue policy).
@@ -292,7 +306,7 @@ export function computeStats(
 
   for (const card of nameCards) {
     const state = card.state;
-    const isIntroduced  = state.lastReview !== null;
+    const isIntroduced  = hasBeenSeen(state);
     // Since #1234, species-level mastery requires BOTH name AND reverse cards
     // to pass the FSRS gate. Check that the paired reverse card is also
     // mastered before counting this species as mastered.

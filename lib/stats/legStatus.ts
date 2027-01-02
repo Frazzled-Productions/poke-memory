@@ -17,7 +17,7 @@
 
 import type { ReviewableCard } from "@/lib/review/session";
 import type { AppLocale } from "@/i18n/locales";
-import { isMastered } from "@/lib/stats/derive";
+import { classifyCard } from "@/lib/stats/derive";
 
 /** The numeric offset added to a species ID to produce its reverse-card ID. */
 const REVERSE_ID_OFFSET = 2_000_000;
@@ -29,10 +29,11 @@ const REVERSE_ID_OFFSET = 2_000_000;
 /**
  * The status of a single practice leg (name or reverse) for one species.
  *
- * - `"locked"` - the leg has never been graded (lastReview === null) or has
- *   no card in the session yet.
- * - `"learning"` - the leg has been graded at least once but has not yet
- *   reached the mastery stability threshold.
+ * - `"locked"` - the leg has never been graded (firstSeen === null &&
+ *   lastReview === null) or has no card in the session yet.
+ * - `"learning"` - the leg has been graded at least once (including in its
+ *   first learning step) but has not yet reached the mastery stability
+ *   threshold.
  * - `"mastered"` - the leg's stability >= MASTERY_STABILITY_DAYS.
  */
 export type LegStatus = "locked" | "learning" | "mastered";
@@ -108,21 +109,13 @@ export function computeSpeciesLegStatuses(
       ? "mastered"
       : nameCard === undefined
       ? "locked"
-      : nameCard.state.lastReview === null
-      ? "locked"
-      : isMastered(nameCard.state)
-      ? "mastered"
-      : "learning";
+      : classifyCard(nameCard);
 
     const reverseLeg: LegStatus = forceAllMastered
       ? "mastered"
       : reverseCard === undefined
       ? "locked"
-      : reverseCard.state.lastReview === null
-      ? "locked"
-      : isMastered(reverseCard.state)
-      ? "mastered"
-      : "learning";
+      : classifyCard(reverseCard);
 
     // A species is "blocked" when exactly one leg is mastered and the other
     // is not. The forceAllMastered branch above always produces "mastered" for

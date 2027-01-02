@@ -289,4 +289,21 @@ describe("computeSpeciesLegStatuses - isBlocked", () => {
     expect(entry.isBlocked).toBe(true);
     expect(entry.blockingLeg).toBe("reverse");
   });
+
+  it("classifies a leg in its first learning step (firstSeen set, lastReview null) as learning (#2344)", () => {
+    const firstStep = baseState({
+      firstSeen: "2026-04-14",
+      lastReview: null,
+      learningStep: 0,
+      fsrsState: "learning",
+      reps: 0,
+    });
+    const entry = computeSpeciesLegStatuses([
+      nameCard(42, firstStep),
+      reverseCard(42, firstStep),
+    ]).get(42)!;
+    expect(entry.name).toBe("learning");
+    expect(entry.reverse).toBe("learning");
+    expect(entry.isBlocked).toBe(false);
+  });
 });

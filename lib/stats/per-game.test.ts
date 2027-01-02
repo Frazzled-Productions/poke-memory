@@ -297,4 +297,24 @@ describe("computePerGameStats locale scoping (#1851)", () => {
       mastered: 0,
     });
   });
+
+  it("counts a first-learning-step card (firstSeen set, lastReview null) as introduced (#2344)", () => {
+    const seed = [makeSeedPokemon(1, ["red-blue"]), makeSeedPokemon(4, ["red-blue"])];
+    const cards: ReviewableCard[] = [
+      makeNameCard(1, {
+        firstSeen: "2026-04-14",
+        lastReview: null,
+        fsrsState: "learning",
+        learningStep: 0,
+        stability: 0.4,
+      }),
+      makeNameCard(4),
+    ];
+    expect(computePerGameStats(cards, seed, false, "en")[0]).toMatchObject({
+      slug: "red-blue",
+      total: 2,
+      introduced: 1,
+      mastered: 0,
+    });
+  });
 });

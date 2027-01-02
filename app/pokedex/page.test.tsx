@@ -184,6 +184,7 @@ vi.mock("@/components/pokedex/PokedexFiltered", () => ({
 
 import PokedexPage from "@/app/pokedex/page";
 import { useLocalStorageKey } from "@/lib/hooks/useLocalStorageKey";
+import { classifyCard } from "@/lib/stats/derive";
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -247,5 +248,41 @@ describe("PokedexPage", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(heading);
     fireEvent.click(screen.getByRole("button", { name: retryLabel }));
     expect(mockSeedRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts a species in its first learning step (firstSeen set, lastReview null) as introduced in the header (#2344)", async () => {
+    vi.mocked(classifyCard).mockReturnValue("learning");
+    mockLoadSession.mockResolvedValue({
+      cards: [
+        {
+          ...(STABLE_SEED.seedPokemon[0] as Record<string, unknown>),
+          cardType: "name",
+          subjectKey: "1",
+          state: {
+            stability: 0.4,
+            difficulty: 5,
+            elapsedDays: 0,
+            scheduledDays: 0,
+            reps: 0,
+            lapses: 0,
+            fsrsState: "learning",
+            dueDate: "2026-04-14",
+            lastReview: null,
+            firstSeen: "2026-04-14",
+            learningStep: 0,
+            stepStartedAt: Date.now(),
+            hiddenSince: null,
+            seenInPasture: false,
+          },
+        },
+      ],
+      limits: { maxNewPerDay: 10, maxReviewsPerDay: 100 },
+    });
+
+    renderWithIntl(<PokedexPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText("1 / 1 introduced")).toBeInTheDocument();
+    });
   });
 });

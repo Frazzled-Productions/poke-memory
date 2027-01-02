@@ -3,6 +3,8 @@ import { useState, useEffect } from "react";
 import { loadSession } from "@/lib/review/persistence";
 import { classifyCard, isMastered } from "@/lib/stats/derive";
 import type { CardClass } from "@/lib/stats/derive";
+import { usePokemonLocaleContext } from "@/lib/i18n/PokemonLocaleContext";
+import { selectLocaleCard } from "@/lib/pokedex/speciesProgress";
 // Import numeric constant from seed-builder (no JSON dependency) so this
 // module does not force the seed JSON into the boot chunk.
 import { REVERSE_ID_OFFSET } from "@/lib/pokemon/seed-builder";
@@ -11,22 +13,25 @@ import { REVERSE_ID_OFFSET } from "@/lib/pokemon/seed-builder";
 export type CardClassOrPending = CardClass | "pending";
 
 /**
- * Derive the card class (locked / learning / mastered) for a given Pokémon ID,
- * using species-level mastery: a tile shows "mastered" only when BOTH the name
- * card AND the paired reverse card have cleared the FSRS gate (#1448/#1234).
- * This matches the Pasture and Badges surfaces.
+ * Derive the card class (locked / learning / mastered) for a given Pokémon ID
+ * in the active Pokémon-name locale, using species-level mastery: a tile shows
+ * "mastered" only when BOTH the name card AND the paired reverse card have
+ * cleared the FSRS gate (#1448/#1234/#2290/#2344).
  */
 export function useCardClass(id: number): CardClassOrPending {
+  const { locale } = usePokemonLocaleContext();
   const [cardClass, setCardClass] = useState<CardClassOrPending>("pending");
 
   useEffect(() => {
+    let cancelled = false;
     async function load() {
       const session = await loadSession();
+      if (cancelled) return;
       if (session === null) {
         setCardClass("locked");
         return;
       }
-      const nameCard = session.cards.find((c) => c.id === id && c.cardType === "name");
+      const nameCard = selectLocaleCard(session.cards, "name", id, locale);
       if (nameCard === undefined) {
         setCardClass("locked");
         return;
@@ -41,11 +46,9 @@ export function useCardClass(id: number): CardClassOrPending {
         return;
       }
 
-      // Name card is individually mastered - check the reverse leg.
+      // Name card is individually mastered - check the reverse leg in the same locale.
       const reverseId = REVERSE_ID_OFFSET + id;
-      const reverseCard = session.cards.find(
-        (c) => c.id === reverseId && c.cardType === "reverse",
-      );
+      const reverseCard = selectLocaleCard(session.cards, "reverse", reverseId, locale);
       if (reverseCard !== undefined && isMastered(reverseCard.state)) {
         setCardClass("mastered");
       } else {
@@ -54,7 +57,10 @@ export function useCardClass(id: number): CardClassOrPending {
       }
     }
     void load();
-  }, [id]);
+    return () => {
+      cancelled = true;
+    };
+  }, [id, locale]);
 
   return cardClass;
 }

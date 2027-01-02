@@ -21,7 +21,7 @@ import type { AppLocale } from "@/i18n/locales";
 // per-game.ts does NOT force the seed JSON into any shared chunk (#1677).
 import { REVERSE_ID_OFFSET } from "@/lib/pokemon/seed-builder";
 import type { SeedPokemon } from "@/lib/pokemon/seed";
-import { isMastered } from "@/lib/stats/derive";
+import { hasBeenSeen, isMastered } from "@/lib/stats/derive";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -31,7 +31,7 @@ export type GameStats = {
   /** PokéAPI version-group slug (e.g. "red-blue"). */
   slug: string;
   total: number;       // default-form species that list this game in versionGroups
-  introduced: number;  // species where the name card lastReview !== null
+  introduced: number;  // species where hasBeenSeen(nameCard.state)
   mastered: number;    // species where both name + reverse pass the mastery gate
 };
 
@@ -99,7 +99,7 @@ export function computePerGameStats(
 
     // Resolve name card for this species (pokemon.id for default forms).
     const nameCard = nameCardById.get(pokemon.id);
-    const isIntroduced = nameCard !== undefined && nameCard.state.lastReview !== null;
+    const isIntroduced = nameCard !== undefined && hasBeenSeen(nameCard.state);
     const nameCardMastered = nameCard !== undefined && isMastered(nameCard.state);
     const isSpeciesMastered = forceAllMastered
       ? true
