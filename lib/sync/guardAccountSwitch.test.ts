@@ -12,6 +12,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const mockArchive = vi.fn((_userId: string): Promise<boolean> => Promise.resolve(true));
 const mockRestore = vi.fn((_userId: string): Promise<boolean> => Promise.resolve(true));
+const mockHasPendingArchive = vi.fn<(userId: string) => Promise<boolean>>(() => Promise.resolve(false));
+const mockRetryArchive = vi.fn<(userId: string) => Promise<boolean>>(() => Promise.resolve(true));
 const mockDrop = vi.fn((_userId: string): Promise<void> => Promise.resolve());
 const mockClearIdb = vi.fn((): Promise<boolean> => Promise.resolve(true));
 const mockClearIdbUserData = vi.fn((): Promise<boolean> => Promise.resolve(true));
@@ -19,6 +21,8 @@ const mockClearIdbUserData = vi.fn((): Promise<boolean> => Promise.resolve(true)
 vi.mock("@/lib/storage/userArchive", () => ({
   archiveUserData: (...args: [string]) => mockArchive(...args),
   restoreUserData: (...args: [string]) => mockRestore(...args),
+  hasPendingArchive: (...args: [string]) => mockHasPendingArchive(...args),
+  retryPendingArchiveRestore: (...args: [string]) => mockRetryArchive(...args),
   dropArchive: (...args: [string]) => mockDrop(...args),
   clearIdbPendingQueue: () => mockClearIdb(),
   clearIdbUserData: () => mockClearIdbUserData(),
@@ -74,6 +78,8 @@ beforeEach(() => {
 
   mockArchive.mockClear();
   mockRestore.mockClear();
+  mockHasPendingArchive.mockReset().mockResolvedValue(false);
+  mockRetryArchive.mockClear();
   mockClearIdb.mockClear();
   mockClearIdbUserData.mockClear();
 });
@@ -89,6 +95,7 @@ describe("guest path (ownerUserId === null)", () => {
 
     expect(mockArchive).not.toHaveBeenCalled();
     expect(mockRestore).not.toHaveBeenCalled();
+    expect(mockRetryArchive).not.toHaveBeenCalled();
     expect(mockClearIdb).not.toHaveBeenCalled();
     expect(mockClearIdbUserData).not.toHaveBeenCalled();
   });
@@ -114,15 +121,28 @@ describe("guest path (ownerUserId === null)", () => {
 // ─── Same user path ───────────────────────────────────────────────────────────
 
 describe("same-user path (ownerUserId === incomingUserId)", () => {
-  it("is a no-op: no archive, no restore, no clear", async () => {
+  it("is a no-op without lock or retry when no pending archive hint exists", async () => {
     saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
 
     await guardAccountSwitch("user-A");
 
     expect(mockArchive).not.toHaveBeenCalled();
     expect(mockRestore).not.toHaveBeenCalled();
+    expect(mockHasPendingArchive).toHaveBeenCalledWith("user-A");
+    expect(mockRetryArchive).not.toHaveBeenCalled();
     expect(mockClearIdb).not.toHaveBeenCalled();
     expect(mockClearIdbUserData).not.toHaveBeenCalled();
+  });
+
+  it("retries a pending archive inside the switch guard when pending", async () => {
+    mockHasPendingArchive.mockResolvedValue(true);
+    saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
+
+    await guardAccountSwitch("user-A");
+
+    expect(mockRetryArchive).toHaveBeenCalledOnce();
+    expect(mockRetryArchive).toHaveBeenCalledWith("user-A");
+    expect(mockArchive).not.toHaveBeenCalled();
   });
 
   it("leaves SyncStatus.ownerUserId unchanged", async () => {
@@ -133,6 +153,39 @@ describe("same-user path (ownerUserId === incomingUserId)", () => {
     const after = loadSyncStatus();
     expect(after.ownerUserId).toBe("user-A");
     expect(after.lastPullAt).toBe("2026-05-01T10:00:00.000Z");
+  });
+
+  it("rechecks ownership after hasPendingArchive resolves when another tab switched accounts mid-probe (#2479)", async () => {
+    let resolveProbe!: (pending: boolean) => void;
+    mockHasPendingArchive.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        resolveProbe = resolve;
+      }),
+    );
+    saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
+
+    const guardPromise = guardAccountSwitch("user-A");
+    // While hasPendingArchive("user-A") is awaiting, another tab switches the device to user-B.
+    saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-B" });
+    resolveProbe(false);
+
+    expect(await guardPromise).toBe(true);
+    // Must NOT have taken the fast-path return true on user-B's device: must run switchTo("user-A").
+    expect(mockArchive).toHaveBeenCalledWith("user-B");
+    expect(mockClearIdb).toHaveBeenCalledOnce();
+    expect(mockClearIdbUserData).toHaveBeenCalledOnce();
+    expect(mockRestore).toHaveBeenCalledWith("user-A");
+    expect(loadSyncStatus().ownerUserId).toBe("user-A");
+  });
+
+  it("treats a thrown hasPendingArchive probe as unknown/pending and retries restore (#2479)", async () => {
+    mockHasPendingArchive.mockRejectedValueOnce(new Error("IDB lookup exploded"));
+    saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
+
+    expect(await guardAccountSwitch("user-A")).toBe(true);
+
+    expect(mockRetryArchive).toHaveBeenCalledOnce();
+    expect(mockRetryArchive).toHaveBeenCalledWith("user-A");
   });
 });
 

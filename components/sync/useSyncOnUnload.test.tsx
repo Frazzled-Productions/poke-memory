@@ -22,8 +22,10 @@ vi.mock("@/lib/sync/cloud", () => ({
 vi.mock("@/lib/sync/persistence", () => ({
   loadSyncStatus: vi.fn(),
   saveSyncStatus: vi.fn(),
+  loadPendingQueue: vi.fn(() => []),
   savePendingQueue: vi.fn(),
   clearPendingQueue: vi.fn(),
+  clearPendingQueueIdbMirror: vi.fn(),
 }));
 
 vi.mock("@/lib/sync/backgroundSync", () => ({
@@ -39,7 +41,14 @@ vi.mock("@/lib/sync/structuralError", () => ({
   resetStructuralProbe: vi.fn(),
 }));
 
-import { loadSyncStatus, saveSyncStatus, savePendingQueue, clearPendingQueue } from "@/lib/sync/persistence";
+import {
+  loadSyncStatus,
+  saveSyncStatus,
+  loadPendingQueue,
+  savePendingQueue,
+  clearPendingQueue,
+  clearPendingQueueIdbMirror,
+} from "@/lib/sync/persistence";
 import { registerBackgroundSync } from "@/lib/sync/backgroundSync";
 import { markStructuralSyncError } from "@/lib/sync/structuralError";
 import type { UnsyncedSnapshot } from "@/lib/sync/usePerGradeSync";
@@ -332,7 +341,7 @@ describe("useSyncOnUnload - pre-beacon queue persistence (#1288)", () => {
 
   it("persists the queue to localStorage before calling sendBeacon (pagehide)", () => {
     const callOrder: string[] = [];
-    vi.mocked(savePendingQueue).mockImplementation(() => { callOrder.push("savePendingQueue"); });
+    vi.mocked(savePendingQueue).mockImplementation(async () => { callOrder.push("savePendingQueue"); });
     beacon.mockImplementation(() => { callOrder.push("sendBeacon"); return true; });
 
     renderHook(() => useSyncOnUnload(FAKE_CLIENT, FAKE_USER, mockUnsynced(2)));
@@ -343,7 +352,7 @@ describe("useSyncOnUnload - pre-beacon queue persistence (#1288)", () => {
 
   it("persists the queue to localStorage before calling fetch (visibilitychange)", async () => {
     const callOrder: string[] = [];
-    vi.mocked(savePendingQueue).mockImplementation(() => { callOrder.push("savePendingQueue"); });
+    vi.mocked(savePendingQueue).mockImplementation(async () => { callOrder.push("savePendingQueue"); });
     fetchSpy.mockImplementation(async () => {
       callOrder.push("fetch");
       return new Response(null, { status: 200 });
@@ -356,20 +365,27 @@ describe("useSyncOnUnload - pre-beacon queue persistence (#1288)", () => {
     expect(callOrder.indexOf("savePendingQueue")).toBeLessThan(callOrder.indexOf("fetch"));
   });
 
-  it("clears the queue after a successful sendBeacon (pagehide)", () => {
+  it("keeps the localStorage queue and clears only the IDB mirror after sendBeacon queues (pagehide, #2479)", () => {
     beacon.mockReturnValue(true);
     renderHook(() => useSyncOnUnload(FAKE_CLIENT, FAKE_USER, mockUnsynced(2)));
     act(() => firePagehide());
 
-    expect(clearPendingQueue).toHaveBeenCalled();
+    // localStorage queue must stay until confirmed by a later pull or drain,
+    // because sendBeacon cannot observe a 401/403/502 server refusal.
+    expect(savePendingQueue).toHaveBeenCalledWith(expect.any(Array), { mirrorIdb: false });
+    expect(clearPendingQueue).not.toHaveBeenCalled();
+    expect(clearPendingQueueIdbMirror).toHaveBeenCalledOnce();
   });
 
-  it("does NOT clear the queue after a failed sendBeacon (pagehide)", () => {
+  it("mirrors the queue to IDB and does NOT clear it after a failed sendBeacon (pagehide)", () => {
     beacon.mockReturnValue(false);
     renderHook(() => useSyncOnUnload(FAKE_CLIENT, FAKE_USER, mockUnsynced(2)));
     act(() => firePagehide());
 
     expect(clearPendingQueue).not.toHaveBeenCalled();
+    expect(clearPendingQueueIdbMirror).not.toHaveBeenCalled();
+    // Full savePendingQueue (with IDB mirror) runs so Background Sync can replay it.
+    expect(savePendingQueue).toHaveBeenLastCalledWith(expect.any(Array));
   });
 
   it("clears the queue after a successful fetch (visibilitychange)", async () => {
@@ -665,5 +681,151 @@ describe("useSyncOnUnload - undo hold (#2052)", () => {
     act(() => fireVisibilityHidden());
 
     await waitFor(() => expect(clearPendingQueue).toHaveBeenCalledOnce());
+  });
+
+  it("older visibilitychange 200 does not clear a newer refused pagehide grade or clobber its failure status (#2479)", async () => {
+    let resolveFetch!: (res: Response) => void;
+    fetchSpy.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      }),
+    );
+
+    const cardA = {
+      id: 1,
+      cardType: "name",
+      subjectKey: "1",
+      locale: "en",
+      state: {
+        reps: 2,
+        lapses: 0,
+        lastReview: "2026-05-10",
+        firstSeen: "2026-05-01",
+        stability: 5,
+        difficulty: 5,
+        scheduledDays: 5,
+        dueDate: "2026-05-15",
+        fsrsState: "review",
+        learningStep: null,
+        stepStartedAt: null,
+        seenInPasture: false,
+        hiddenSince: null,
+      },
+    } as never;
+    const cardB = {
+      id: 2,
+      cardType: "name",
+      subjectKey: "2",
+      locale: "en",
+      state: {
+        reps: 3,
+        lapses: 0,
+        lastReview: "2026-05-10",
+        firstSeen: "2026-05-01",
+        stability: 8,
+        difficulty: 5,
+        scheduledDays: 8,
+        dueDate: "2026-05-18",
+        fsrsState: "review",
+        learningStep: null,
+        stepStartedAt: null,
+        seenInPasture: false,
+        hiddenSince: null,
+      },
+    } as never;
+
+    const getUnsynced = vi.fn((final: boolean) => ({
+      cards: final ? [cardA, cardB] : [cardA],
+      gradeLog: [],
+    }));
+
+    beacon.mockReturnValue(false);
+    renderHook(() => useSyncOnUnload(FAKE_CLIENT, FAKE_USER, getUnsynced));
+
+    // 1. visibilitychange starts fetching [cardA].
+    act(() => fireVisibilityHidden());
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce());
+
+    // 2. Before fetch resolves, pagehide fires with newer [cardA, cardB] and beacon is refused.
+    act(() => firePagehide());
+    expect(saveSyncStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        lastPushFailed: true,
+        failedCardCount: 2,
+      }),
+    );
+
+    const statusCallsAfterPagehide = vi.mocked(saveSyncStatus).mock.calls.length;
+
+    // 3. Older visibilitychange fetch resolves 200 OK: must NOT clear pagehide's
+    //    refused queue or overwrite its failed status.
+    await act(async () => {
+      resolveFetch(new Response(null, { status: 200 }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(clearPendingQueue).not.toHaveBeenCalled();
+    expect(vi.mocked(saveSyncStatus).mock.calls.length).toBe(statusCallsAfterPagehide);
+  });
+
+  it("acknowledges only matching card revisions when a newer card entered the persisted queue during visibilitychange (#2479)", async () => {
+    const cardA = {
+      id: 1,
+      cardType: "name",
+      subjectKey: "1",
+      locale: "en",
+      state: {
+        reps: 2,
+        lapses: 0,
+        lastReview: "2026-05-10",
+        firstSeen: "2026-05-01",
+        stability: 5,
+        difficulty: 5,
+        scheduledDays: 5,
+        dueDate: "2026-05-15",
+        fsrsState: "review",
+        learningStep: null,
+        stepStartedAt: null,
+        seenInPasture: false,
+        hiddenSince: null,
+      },
+    } as never;
+    const cardB = {
+      id: 2,
+      cardType: "name",
+      subjectKey: "2",
+      locale: "en",
+      state: {
+        reps: 3,
+        lapses: 0,
+        lastReview: "2026-05-10",
+        firstSeen: "2026-05-01",
+        stability: 8,
+        difficulty: 5,
+        scheduledDays: 8,
+        dueDate: "2026-05-18",
+        fsrsState: "review",
+        learningStep: null,
+        stepStartedAt: null,
+        seenInPasture: false,
+        hiddenSince: null,
+      },
+    } as never;
+
+    vi.mocked(loadPendingQueue).mockReturnValue([cardA, cardB]);
+    fetchSpy.mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    renderHook(() =>
+      useSyncOnUnload(FAKE_CLIENT, FAKE_USER, () => ({ cards: [cardA], gradeLog: [] })),
+    );
+
+    act(() => fireVisibilityHidden());
+
+    await waitFor(() =>
+      expect(savePendingQueue).toHaveBeenLastCalledWith([cardB], { acknowledged: [cardA] }),
+    );
+    expect(clearPendingQueue).not.toHaveBeenCalled();
+    vi.mocked(loadPendingQueue).mockReturnValue([]);
   });
 });

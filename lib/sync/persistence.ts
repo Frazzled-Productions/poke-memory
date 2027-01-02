@@ -1,9 +1,20 @@
-import { pageIsStale } from "@/lib/sync/deviceOwner";
+import { pageIsStale, storedOwner, switchUnderWay } from "@/lib/sync/deviceOwner";
 import type { ReviewableCard } from "@/lib/review/session";
-import { KEY_SYNC_STATUS, KEY_PENDING_GRADE_QUEUE } from "@/lib/storage/keys";
+import {
+  KEY_ACTIVE_OWNER,
+  KEY_SYNC_STATUS,
+  KEY_PENDING_GRADE_QUEUE,
+  userArchiveKey,
+} from "@/lib/storage/keys";
 import { readLocalStorage } from "@/lib/storage/readLocalStorage";
 import { writeLocalStorage } from "@/lib/storage/writeLocalStorage";
-import { idbSet, idbDelete } from "@/lib/idb/db";
+import { idbTryUpdate } from "@/lib/idb/db";
+import {
+  mergeArchiveValue,
+  pruneAcknowledgedArchiveBlobRaw,
+  pruneAcknowledgedCloudRowsRaw,
+  replaceOwnerCloudRowsRaw,
+} from "@/lib/storage/archiveMerge";
 import { toCloudRows } from "@/lib/sync/cloud";
 
 // Re-export from structuralError.ts so callers that already import from
@@ -69,6 +80,12 @@ export type SyncStatus = {
    * and this goes once the sign-in page or a whole pull has dealt with the cards.
    */
   claimPending?: boolean;
+  /**
+   * True when an earlier archive restore for `ownerUserId` was only partial
+   * (e.g. quota prevented writing a key), so the next load or account switch
+   * must check IndexedDB as well as localStorage for the leftover archive (#2479).
+   */
+  archiveRestorePending?: boolean;
 };
 
 const ZERO: SyncStatus = {
@@ -102,6 +119,7 @@ function parseSyncStatus(raw: string): SyncStatus {
     structuralSyncError: typeof obj.structuralSyncError === "string" ? obj.structuralSyncError : null,
     ownerUserId: typeof obj.ownerUserId === "string" ? obj.ownerUserId : null,
     ...(obj.claimPending === true && { claimPending: true }),
+    ...(obj.archiveRestorePending === true && { archiveRestorePending: true }),
   };
 }
 
@@ -234,6 +252,122 @@ function parsePendingQueue(raw: string): ReviewableCard[] {
 }
 
 /**
+ * Mirrors the active device owner ID into IndexedDB so the service worker's
+ * Background Sync replay can send only the active owner's pending grades
+ * without accessing `localStorage` (#2479). Checks authoritative device
+ * ownership (`switchUnderWay() === null && storedOwner() === ownerUserId`)
+ * rather than `pageIsStale()` so a tab that just completed an account switch
+ * can update the mirror before reloading while stale tabs can never overwrite
+ * it. Best-effort; no-ops in SSR or browsers without IndexedDB.
+ */
+export async function mirrorActiveOwnerToIdb(ownerUserId: string): Promise<void> {
+  if (
+    typeof window === "undefined" ||
+    typeof indexedDB === "undefined" ||
+    switchUnderWay() !== null ||
+    storedOwner() !== ownerUserId
+  ) {
+    return;
+  }
+  await idbTryUpdate<void>(KEY_ACTIVE_OWNER, (current) => {
+    if (switchUnderWay() !== null || storedOwner() !== ownerUserId) {
+      return { action: "abort", result: undefined };
+    }
+    if (current === ownerUserId) return { action: "keep", result: undefined };
+    return { action: "put", value: ownerUserId, result: undefined };
+  });
+}
+
+let unreadIdbQueueOwner: string | null = null;
+
+/**
+ * In-memory companion to `SyncStatus.archiveRestorePending` so an un-reconciled
+ * IndexedDB pending queue stays merge-only in this tab even if `localStorage`
+ * quota prevented persisting the status hint (#2479).
+ */
+export function setUnreadIdbQueueOwner(userId: string | null): void {
+  unreadIdbQueueOwner = userId;
+}
+
+function hasUnreadIdbQueue(status: SyncStatus): boolean {
+  return (
+    status.archiveRestorePending === true ||
+    (unreadIdbQueueOwner !== null &&
+      status.ownerUserId !== null &&
+      unreadIdbQueueOwner === status.ownerUserId)
+  );
+}
+
+async function prunePendingArchiveQueues(
+  ownerUserId: string,
+  acknowledged: readonly ReviewableCard[],
+): Promise<void> {
+  const archiveKey = userArchiveKey(ownerUserId);
+  try {
+    const nextLs = pruneAcknowledgedArchiveBlobRaw(
+      window.localStorage.getItem(archiveKey),
+      acknowledged,
+      ownerUserId,
+    );
+    if (nextLs !== null) {
+      window.localStorage.setItem(archiveKey, nextLs);
+    }
+  } catch {
+    // Best-effort; IndexedDB archive (if any) is pruned below.
+  }
+  await idbTryUpdate<void>(archiveKey, (currentArchive) => {
+    if (pageIsStale()) return { action: "abort", result: undefined };
+    const nextArchive = pruneAcknowledgedArchiveBlobRaw(
+      currentArchive,
+      acknowledged,
+      ownerUserId,
+    );
+    if (nextArchive === null) return { action: "keep", result: undefined };
+    return { action: "put", value: nextArchive, result: undefined };
+  });
+}
+
+async function updateUnreadIdbQueue(
+  status: SyncStatus,
+  serialized: string | null,
+  acknowledged?: readonly ReviewableCard[],
+): Promise<void> {
+  const hasAck = acknowledged !== undefined && acknowledged.length > 0;
+  await idbTryUpdate<void>(PENDING_QUEUE_KEY, (currentIdb) => {
+    if (pageIsStale()) return { action: "abort", result: undefined };
+    const pruned = hasAck
+      ? pruneAcknowledgedCloudRowsRaw(currentIdb, acknowledged, status.ownerUserId)
+      : null;
+    if (serialized === null) {
+      if (pruned === null) return { action: "keep", result: undefined };
+      return { action: "put", value: pruned, result: undefined };
+    }
+    const baseIdb = pruned ?? currentIdb;
+    const merged = mergeArchiveValue(PENDING_QUEUE_KEY, "idb", serialized, baseIdb);
+    return { action: "put", value: merged, result: undefined };
+  });
+  if (hasAck && status.ownerUserId !== null && !pageIsStale()) {
+    await prunePendingArchiveQueues(status.ownerUserId, acknowledged);
+  }
+}
+
+async function replaceOwnerIdbQueue(
+  ownerUserId: string | null,
+  nextOwnerRowsJson: string | null,
+): Promise<void> {
+  await idbTryUpdate<void>(PENDING_QUEUE_KEY, (currentIdb) => {
+    if (pageIsStale()) return { action: "abort", result: undefined };
+    const nextRaw = replaceOwnerCloudRowsRaw(currentIdb, ownerUserId, nextOwnerRowsJson);
+    if (nextRaw === null) {
+      return currentIdb === null
+        ? { action: "keep", result: undefined }
+        : { action: "delete", result: undefined };
+    }
+    return { action: "put", value: nextRaw, result: undefined };
+  });
+}
+
+/**
  * Persists the pending-grade queue to localStorage AND mirrors it to
  * IndexedDB. The IDB mirror is the source the service worker reads on
  * Background Sync (#1054) - service workers cannot access localStorage, so the
@@ -241,18 +375,50 @@ function parsePendingQueue(raw: string): ReviewableCard[] {
  * best-effort; errors are swallowed so a quota-full condition never interrupts
  * the review session.
  */
-export function savePendingQueue(queue: ReviewableCard[]): void {
-  if (typeof window === "undefined") return;
+export function savePendingQueue(
+  queue: ReviewableCard[],
+  options?: { mirrorIdb?: boolean; acknowledged?: readonly ReviewableCard[] },
+): Promise<void> {
+  if (typeof window === "undefined") return Promise.resolve();
   writeLocalStorage(PENDING_QUEUE_KEY, queue);
+  if (options?.mirrorIdb === false) return Promise.resolve();
   // Mirror to IDB so the service worker can read the queue on Background Sync.
   // The IDB copy is stored as CloudRow[] (snake_case, with appTypeToDbType
   // applied) because the SW cannot import app modules and must be able to POST
   // the rows to /api/sync directly without any further transformation (#1072 B1).
-  // Fire-and-forget: IDB writes are async; we don't await here to avoid
-  // blocking the synchronous enqueue path.
+  // Fire-and-forget for synchronous callers; callers that need to wait for an
+  // acknowledged prune can await the returned promise.
   // Each row names its owner, so the server refuses it under another's cookie.
-  const user_id = loadSyncStatus().ownerUserId ?? undefined;
-  void idbSet(PENDING_QUEUE_KEY, JSON.stringify(toCloudRows(queue).map((row) => ({ ...row, user_id }))));
+  const status = loadSyncStatus();
+  if (status.ownerUserId !== null) {
+    void mirrorActiveOwnerToIdb(status.ownerUserId);
+  }
+  const user_id = status.ownerUserId ?? undefined;
+  const serialized = JSON.stringify(toCloudRows(queue).map((row) => ({ ...row, user_id })));
+  if (hasUnreadIdbQueue(status)) {
+    // An un-reconciled archive restore (e.g. after an IDB queue read or archive
+    // lookup failure) means IndexedDB may still hold unread owner rows not yet
+    // in localStorage. Merge atomically with existing IDB rows (pruning ONLY
+    // exact acknowledged revisions when supplied) rather than replacing them (#2479).
+    return updateUnreadIdbQueue(status, serialized, options?.acknowledged);
+  }
+  // Scope replacement writes to the active owner so any foreign-owner rows in
+  // the IndexedDB mirror remain intact until their own account syncs (#2479).
+  return replaceOwnerIdbQueue(status.ownerUserId, serialized);
+}
+
+/**
+ * Removes ONLY the IndexedDB mirror of the pending-grade queue, keeping the
+ * localStorage queue intact. Used on `pagehide` after `sendBeacon` accepts a
+ * payload: the service worker should not fire a duplicate Background Sync
+ * push (#1072), while the localStorage copy stays until a later pull or drain
+ * confirms the server accepted the beacon (#2479).
+ */
+export function clearPendingQueueIdbMirror(): void {
+  if (typeof window === "undefined" || pageIsStale()) return;
+  const status = loadSyncStatus();
+  if (hasUnreadIdbQueue(status)) return;
+  void replaceOwnerIdbQueue(status.ownerUserId, null);
 }
 
 /**
@@ -260,14 +426,25 @@ export function savePendingQueue(queue: ReviewableCard[]): void {
  * IndexedDB. Call this after a fully-successful push so stale data does not
  * accumulate. Both deletions are best-effort.
  */
-export function clearPendingQueue(): void {
-  if (typeof window === "undefined" || pageIsStale()) return;
+export function clearPendingQueue(
+  options?: { acknowledged?: readonly ReviewableCard[] },
+): Promise<void> {
+  if (typeof window === "undefined" || pageIsStale()) return Promise.resolve();
   try {
     localStorage.removeItem(PENDING_QUEUE_KEY);
   } catch {
     // Best effort.
   }
-  // Also clear the IDB mirror so the service worker does not re-replay already-
-  // pushed grades on the next Background Sync event.
-  void idbDelete(PENDING_QUEUE_KEY);
+  // Never wipe an un-reconciled IndexedDB queue while an archive restore is
+  // still pending; unread owner rows must survive until reconciled. When exact
+  // acknowledged revisions are provided, prune ONLY those revisions so unread
+  // rows stay intact and acknowledged grades are not replayed (#2479).
+  const status = loadSyncStatus();
+  if (hasUnreadIdbQueue(status)) {
+    if (!options?.acknowledged || options.acknowledged.length === 0) return Promise.resolve();
+    return updateUnreadIdbQueue(status, null, options.acknowledged);
+  }
+  // Scope mirror clears to the active owner so foreign-owner rows survive
+  // until their own sync; delete the key once zero rows remain (#2479).
+  return replaceOwnerIdbQueue(status.ownerUserId, null);
 }

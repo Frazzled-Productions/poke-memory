@@ -21,6 +21,28 @@ vi.mock("@/lib/idb/db", () => ({
   idbTryGet: async (key: string) => mockIdbStatus() ?? { status: "ok", value: await mockIdbGet(key) },
   idbTryPut: (key: string, val: string) => mockIdbSet(key, val),
   idbTryDelete: (keys: readonly string[]) => mockIdbDelete(keys),
+  idbTryUpdate: async <T>(
+    key: string,
+    compute: (
+      cur: string | null,
+    ) =>
+      | { action: "put"; value: string; result: T }
+      | { action: "delete"; result: T }
+      | { action: "keep"; result: T }
+      | { action: "abort"; result: T },
+  ) => {
+    const status = mockIdbStatus();
+    if (status) return status;
+    const outcome = compute(await mockIdbGet(key));
+    if (outcome.action === "abort") return { status: "aborted", result: outcome.result };
+    if (outcome.action === "keep") return { status: "ok", result: outcome.result };
+    if (outcome.action === "delete") {
+      const ok = await mockIdbDelete([key]);
+      return ok ? { status: "ok", result: outcome.result } : { status: "failed" };
+    }
+    const ok = await mockIdbSet(key, outcome.value);
+    return ok ? { status: "ok", result: outcome.result } : { status: "failed" };
+  },
 }));
 
 // ─── Fake localStorage ────────────────────────────────────────────────────────
@@ -246,7 +268,10 @@ describe("restoreUserData", () => {
 
   it("leaves the archive for dropArchive to remove", async () => {
     const blob = { v: 1, ls: { [KEY_STREAK]: "[]" }, idb: {} };
-    storage.setItem(userArchiveKey(USER_B), JSON.stringify(blob));
+    const blobJson = JSON.stringify(blob);
+    storage.setItem(KEY_SYNC_STATUS, JSON.stringify({ ownerUserId: USER_B }));
+    storage.setItem(userArchiveKey(USER_B), blobJson);
+    mockIdbGet.mockResolvedValueOnce(blobJson);
 
     // Kept until the switch is over: a cut-off one restores it again.
     expect(await restoreUserData(USER_B)).toBe(true);

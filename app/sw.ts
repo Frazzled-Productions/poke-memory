@@ -49,6 +49,7 @@ import {
 } from "@/lib/pwa/cacheStrategy";
 import { SW_IDB_OPEN_TIMEOUT_MS, openSwIdb } from "@/lib/pwa/swIdb";
 import { buildOfflineAssetResponse } from "@/lib/pwa/rangeResponse";
+import { replayPendingQueueFromSw } from "@/lib/pwa/swSyncReplay";
 
 // SW_CACHE_VERSION and versionedCacheName are imported from lib/pwa/cacheStrategy.ts - 
 // the single source of truth for the cache-version suffix. Both this worker and
@@ -79,6 +80,11 @@ const OFFLINE_PACK_STORE = "offline-pack";
  * Must stay byte-identical to KEY_PENDING_GRADE_QUEUE in lib/storage/keys.ts.
  */
 const PENDING_QUEUE_KEY = "poke-memory:pending-grade-queue:v1";
+/**
+ * IDB key mirroring the active device owner ID for owner-scoped SW replay.
+ * Must stay byte-identical to KEY_ACTIVE_OWNER in lib/storage/keys.ts.
+ */
+const ACTIVE_OWNER_KEY = "poke-memory:active-owner:v1";
 
 /**
  * Sync tag - must stay byte-identical to BACKGROUND_SYNC_TAG in
@@ -578,70 +584,6 @@ async function idbPackGet(
 }
 
 /**
- * Reads the persisted pending-grade queue from the shared `poke-memory` IDB
- * store. Returns an empty array when the key is absent or IDB is unavailable.
- *
- * The value stored by `savePendingQueue` (lib/sync/persistence.ts) is a
- * JSON-serialised `CloudRow[]` (snake_case, with appTypeToDbType applied) so
- * that the SW can POST the rows directly to /api/sync without any conversion.
- */
-async function readPendingQueueFromIdb(): Promise<unknown[]> {
-  try {
-    const db = await openIdb();
-    return new Promise((resolve) => {
-      try {
-        const tx = db.transaction(IDB_STORE_NAME, "readonly");
-        const store = tx.objectStore(IDB_STORE_NAME);
-        const getReq = store.get(PENDING_QUEUE_KEY);
-        getReq.onsuccess = () => {
-          // Do NOT close db here - it is a singleton shared across all callers.
-          const raw: unknown = getReq.result;
-          if (typeof raw !== "string") {
-            resolve([]);
-            return;
-          }
-          try {
-            const parsed: unknown = JSON.parse(raw);
-            resolve(Array.isArray(parsed) ? parsed : []);
-          } catch {
-            resolve([]);
-          }
-        };
-        getReq.onerror = () => resolve([]);
-      } catch {
-        resolve([]);
-      }
-    });
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Clears the persisted pending-grade queue from IDB after a successful SW push.
- * Best-effort - errors are swallowed.
- */
-async function clearPendingQueueFromIdb(): Promise<void> {
-  try {
-    const db = await openIdb();
-    return new Promise((resolve) => {
-      try {
-        const tx = db.transaction(IDB_STORE_NAME, "readwrite");
-        const store = tx.objectStore(IDB_STORE_NAME);
-        const delReq = store.delete(PENDING_QUEUE_KEY);
-        // Do NOT close db here - it is a singleton shared across all callers.
-        delReq.onsuccess = () => resolve();
-        delReq.onerror = () => resolve();
-      } catch {
-        resolve();
-      }
-    });
-  } catch {
-    // Best-effort - swallow.
-  }
-}
-
-/**
  * How long (ms) the SW waits for a window client to ACK the
  * `BACKGROUND_SYNC_REPLAY` delegation message before falling through to the
  * direct-push path. 3 s is long enough for a frozen/backgrounded tab to
@@ -727,48 +669,14 @@ self.addEventListener("sync", (event) => {
       }
 
       // Step 2: no active clients, or no client ACK'd in time - push directly
-      // from the SW. The IDB queue was written as CloudRow[] by savePendingQueue
-      // so no conversion is needed before POSTing to /api/sync (#1072 B1).
-      const queue = await readPendingQueueFromIdb();
-      if (queue.length === 0) {
-        // Nothing to push; resolve so the sync event is not retried.
-        return;
-      }
-
-      // POST the queue to /api/sync. The route handler authenticates via
-      // session cookie (same-origin request; cookies are included by default).
-      let res: Response;
-      try {
-        res = await fetch("/api/sync", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ cards: queue }),
-          credentials: "include",
-        });
-      } catch {
-        // Network error (offline, DNS failure, etc.) - throw so the browser
-        // retries the sync event when connectivity is restored.
-        throw new Error("[sw-sync] network error posting to /api/sync");
-      }
-
-      if (res.status === 401 || res.status === 403) {
-        // Permanent auth failure: session cookie expired, user signed out, or
-        // cookie purged by ITP. Resolving (not throwing) prevents the Background
-        // Sync spec from retrying indefinitely - retrying a 401 is pointless and
-        // wastes battery. The queue is cleared so stale grades are not replayed
-        // against a future session (#1072 B2).
-        await clearPendingQueueFromIdb();
-        return;
-      }
-
-      if (!res.ok) {
-        // Transient server error (5xx, etc.): throw so the browser retries the
-        // sync event later.
-        throw new Error(`[sw-sync] /api/sync returned ${String(res.status)}`);
-      }
-
-      // All cards pushed successfully - clear the IDB queue.
-      await clearPendingQueueFromIdb();
+      // from the SW using owner-scoped, revision-exact replay (#1072 B1, #2479).
+      await replayPendingQueueFromSw({
+        openIdb,
+        storeName: IDB_STORE_NAME,
+        queueKey: PENDING_QUEUE_KEY,
+        activeOwnerKey: ACTIVE_OWNER_KEY,
+        fetchImpl: (input, init) => fetch(input, init),
+      });
     })(),
   );
 });

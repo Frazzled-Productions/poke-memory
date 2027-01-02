@@ -322,6 +322,73 @@ export async function idbTryPut(key: string, value: string): Promise<boolean> {
   }
 }
 
+type IdbTryUpdateResult<T> =
+  | { status: "ok"; result: T }
+  | { status: "aborted"; result: T }
+  | { status: "failed" | "unavailable" };
+
+/**
+ * Atomically reads, transforms, and writes one key in the kv store inside a
+ * single `readwrite` transaction, trying twice like `idbTryGet`/`idbTryPut`
+ * even when an earlier failure turned IndexedDB off, and leaving `idbAvailable`
+ * unchanged. Fails closed on open/read/commit errors so a failed read is never
+ * mistaken for an absent record (#2479).
+ */
+export async function idbTryUpdate<T>(
+  key: string,
+  compute: (
+    current: string | null,
+  ) =>
+    | { action: "put"; value: string; result: T }
+    | { action: "delete"; result: T }
+    | { action: "keep"; result: T }
+    | { action: "abort"; result: T },
+): Promise<IdbTryUpdateResult<T>> {
+  const wasAvailable = idbAvailable;
+  let db: IDBPDatabase;
+  const open = async () => openAppDb();
+  try {
+    db = await open().catch(open);
+  } catch {
+    idbAvailable = wasAvailable;
+    return { status: "unavailable" };
+  }
+  idbAvailable = wasAvailable;
+
+  const attempt = async (): Promise<
+    { status: "ok"; result: T } | { status: "aborted"; result: T }
+  > => {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    const done = tx.done;
+    done.catch(() => {});
+    const raw: unknown = await tx.store.get(key);
+    const current = typeof raw === "string" ? raw : null;
+    const outcome = compute(current);
+    if (outcome.action === "abort") {
+      try {
+        tx.abort();
+      } catch {
+        // Transaction may already be finished.
+      }
+      return { status: "aborted", result: outcome.result };
+    }
+    if (outcome.action === "put") {
+      await tx.store.put(outcome.value, key);
+    } else if (outcome.action === "delete") {
+      await tx.store.delete(key);
+    }
+    await done;
+    return { status: "ok", result: outcome.result };
+  };
+
+  try {
+    return await attempt().catch(attempt);
+  } catch (err) {
+    console.warn("[poke-memory] idbTryUpdate failed:", err);
+    return { status: "failed" };
+  }
+}
+
 /** Deletes a key from the kv store. No-ops on failure, and in a stale page as `idbSet`. */
 export async function idbDelete(key: string): Promise<void> {
   if (typeof window === "undefined" || !isIdbAvailable(key) || pageIsStale()) return;

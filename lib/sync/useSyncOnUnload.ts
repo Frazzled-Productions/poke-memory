@@ -3,7 +3,15 @@ import { useEffect, useRef } from "react";
 import type { DataClient } from "@/lib/db/client";
 import type { UnsyncedSnapshot } from "@/lib/sync/usePerGradeSync";
 import { buildBeaconPayload } from "@/lib/sync/cloud";
-import { loadSyncStatus, saveSyncStatus, savePendingQueue, clearPendingQueue } from "@/lib/sync/persistence";
+import {
+  loadSyncStatus,
+  saveSyncStatus,
+  loadPendingQueue,
+  savePendingQueue,
+  clearPendingQueue,
+  clearPendingQueueIdbMirror,
+} from "@/lib/sync/persistence";
+import { acknowledgePendingQueueCards } from "@/lib/storage/archiveMerge";
 import { markStructuralSyncError } from "@/lib/sync/structuralError";
 import { pageIsStale } from "@/lib/sync/deviceOwner";
 import { useLatestRef } from "@/lib/hooks/useLatestRef";
@@ -46,6 +54,10 @@ export function useSyncOnUnload(
 ): void {
   // useRef so the in-flight guard survives effect re-runs.
   const pushingRef = useRef(false);
+  // Monotonic unload-flush revision counter so an older visibilitychange fetch
+  // resolving after a newer pagehide (or subsequent unload flush) never clears
+  // the newer pending queue or overwrites its failure status (#2479).
+  const flushRevisionRef = useRef(0);
   // Use refs for all values read inside handleUnload so the handler always sees
   // the latest values even if sign-out races with a visibilitychange/pagehide
   // event before the effect cleanup can remove the listeners.
@@ -80,6 +92,7 @@ export function useSyncOnUnload(
       const { gradeLog } = snapshot;
       if (unsynced.length === 0 && gradeLog.length === 0) return;
 
+      const revision = ++flushRevisionRef.current;
       pushingRef.current = true;
       const now = new Date().toISOString();
       const prev = loadSyncStatus();
@@ -97,16 +110,18 @@ export function useSyncOnUnload(
       // A held (undoable) grade is NOT part of this queue and is never written
       // or cleared here: it has its own key, managed only by usePerGradeSync
       // from live state (#2052).
-      if (unsynced.length > 0) savePendingQueue(unsynced);
+      if (unsynced.length > 0) {
+        savePendingQueue(unsynced, isPagehide ? { mirrorIdb: false } : undefined);
+      }
 
       const payload = buildBeaconPayload(unsynced, gradeLog, uid);
 
       if (event.type === "pagehide") {
-        // Final shutdown: only sendBeacon survives. We can't observe the
-        // server's response, so the client trusts the browser's "queued"
-        // boolean. A 502 from the server is invisible here - that is the
-        // documented limitation of this path; the visibilitychange route is
-        // the one that closes the loop on partial failures.
+        // Final shutdown: only sendBeacon survives. Because the server response
+        // (401/403/502) is invisible to sendBeacon, keep the localStorage queue
+        // intact until a later pull or drain confirms the server accepted those
+        // grades (#2479). Clear only the IDB mirror when queued so the service
+        // worker does not fire a duplicate Background Sync push (#1072).
         const queued = navigator.sendBeacon("/api/sync", payload);
         saveSyncStatus({
           ...prev,
@@ -116,17 +131,11 @@ export function useSyncOnUnload(
           ...(queued && { lastPushAt: now }),
         });
         if (queued) {
-          // Beacon accepted by the browser - clear the IDB mirror so the SW
-          // does not re-push grades that already left this device (#1072 concern).
-          // Best-effort: fire and forget. The IDB mirror is only a safety-net for
-          // the all-tabs-closed path; the sendBeacon response is not observable,
-          // so we trust the browser's "queued" boolean here.
-          clearPendingQueue();
+          clearPendingQueueIdbMirror();
         } else {
-          // When the beacon could not be queued (offline or SW declined), register
-          // a Background Sync tag so the SW can replay the persisted queue after
-          // the app is closed and connectivity is restored. Best-effort: fire and
-          // forget, never block unload.
+          // Beacon rejected by browser: write the IDB mirror too so the service
+          // worker can replay offline grades via Background Sync.
+          if (unsynced.length > 0) savePendingQueue(unsynced);
           void registerBackgroundSync();
         }
         pushingRef.current = false;
@@ -166,6 +175,17 @@ export function useSyncOnUnload(
             }
           }
 
+          // Ignore stale visibilitychange completions if a newer unload flush
+          // (such as a pagehide with a newer grade) superseded this attempt or
+          // the device switched accounts while fetch was in flight (#2479).
+          if (pageIsStale() || flushRevisionRef.current !== revision) return;
+
+          // Acknowledge only the exact card revisions pushed by this fetch so a
+          // newer grade persisted while fetch was in flight is never cleared (#2479).
+          const remainingQueue = ok
+            ? acknowledgePendingQueueCards(loadPendingQueue(), unsynced)
+            : [];
+
           // Re-read the persisted status after markStructuralSyncError may have
           // written to localStorage (409 path), so a stale `prev` snapshot does
           // not overwrite the just-written structuralSyncError back to null.
@@ -173,19 +193,24 @@ export function useSyncOnUnload(
             ...loadSyncStatus(),
             lastPushAttemptAt: now,
             lastPushFailed: !ok,
-            failedCardCount: ok ? 0 : unsynced.length,
+            failedCardCount: ok ? remainingQueue.length : unsynced.length,
             ...(ok && { lastPushAt: now }),
           });
           if (ok) {
-            // Successful fetch - clear the IDB mirror so the SW does not
-            // re-push grades that are already in the cloud (#1072 concern).
-            clearPendingQueue();
+            if (remainingQueue.length === 0) {
+              // Successful fetch - clear the IDB mirror so the SW does not
+              // re-push grades that are already in the cloud (#1072 concern).
+              void clearPendingQueue({ acknowledged: unsynced });
+            } else {
+              void savePendingQueue(remainingQueue, { acknowledged: unsynced });
+            }
           } else {
             // Register Background Sync when the fetch failed so the SW can
             // replay once connectivity is restored (even if the tab is then closed).
             void registerBackgroundSync();
           }
         } catch {
+          if (pageIsStale() || flushRevisionRef.current !== revision) return;
           // Network blip, abort, or page torn down before fetch resolved.
           // Treat as failure so the next page mount retries.
           //
@@ -202,7 +227,9 @@ export function useSyncOnUnload(
           // Register Background Sync for the catch path (network offline).
           void registerBackgroundSync();
         } finally {
-          pushingRef.current = false;
+          if (flushRevisionRef.current === revision) {
+            pushingRef.current = false;
+          }
         }
       })();
     }

@@ -32,13 +32,17 @@
 
 import {
   loadSyncStatus,
+  mirrorActiveOwnerToIdb,
   saveSyncStatus,
+  setUnreadIdbQueueOwner,
   type SyncStatus,
 } from "@/lib/sync/persistence";
 import {
   archiveUserData,
   dropArchive,
+  hasPendingArchive,
   restoreUserData,
+  retryPendingArchiveRestore,
   clearIdbPendingQueue,
   clearIdbUserData,
 } from "@/lib/storage/userArchive";
@@ -130,6 +134,10 @@ function mark(state: SwitchUnderWay | null): void {
   else ls.setItem(KEY_ACCOUNT_SWITCH, JSON.stringify(state));
 }
 
+function isOwnerReady(userId: string): boolean {
+  return switchUnderWay() === null && storedOwner() === userId;
+}
+
 /**
  * Returns true once local storage is in the correct state for `incomingUserId`
  * to merge from cloud. Returns false, with nothing cleared from localStorage and
@@ -138,8 +146,35 @@ function mark(state: SwitchUnderWay | null): void {
  * of them, and grades not yet pushed exist nowhere else.
  */
 export async function guardAccountSwitch(incomingUserId: string): Promise<boolean> {
-  // Already theirs: never wait for another tab.
-  if (switchUnderWay() === null && storedOwner() === incomingUserId) return true;
+  // Already theirs: skip locking when nothing is pending, but recheck
+  // ownership and switch state AFTER each async step completes so another tab
+  // switching the device mid-await cannot publish a stale session (#2479).
+  if (isOwnerReady(incomingUserId)) {
+    let pending = true;
+    try {
+      pending = await hasPendingArchive(incomingUserId);
+    } catch {
+      // Unknown archive presence: keep IndexedDB pending queue merge-only
+      // until an archive probe succeeds cleanly (#2479).
+      setUnreadIdbQueueOwner(incomingUserId);
+      pending = true;
+    }
+    if (isOwnerReady(incomingUserId)) {
+      if (!pending) {
+        await mirrorActiveOwnerToIdb(incomingUserId);
+        return isOwnerReady(incomingUserId);
+      }
+      return guarded(async () => {
+        if (!isOwnerReady(incomingUserId)) {
+          return switchTo(incomingUserId);
+        }
+        await retryPendingArchiveRestore(incomingUserId);
+        if (!isOwnerReady(incomingUserId)) return false;
+        await mirrorActiveOwnerToIdb(incomingUserId);
+        return isOwnerReady(incomingUserId);
+      });
+    }
+  }
   return guarded(() => switchTo(incomingUserId));
 }
 
@@ -178,7 +213,8 @@ async function switchTo(incomingUserId: string): Promise<boolean> {
       if (ownerUserId === null) {
         saveSyncStatus({ ...loadSyncStatus(), ownerUserId: incomingUserId, claimPending: true });
       }
-      return true;
+      await mirrorActiveOwnerToIdb(incomingUserId);
+      return isOwnerReady(incomingUserId);
     }
 
     // Different user: archive → clear → fresh SyncStatus → restore. From here on no
@@ -225,14 +261,27 @@ async function switchTo(incomingUserId: string): Promise<boolean> {
 
   // Restore incoming user's archive (no-op if no archive exists), with its cursors,
   // so pullAndMerge starts from where this user left off on this device.
+  setUnreadIdbQueueOwner(null);
   const fresh = JSON.stringify(freshSyncStatus(incomingUserId));
   window.localStorage.setItem(KEY_SYNC_STATUS, fresh);
   const restored = await restoreUserData(incomingUserId);
   // An archive that names no owner, or another: its cursors cannot be trusted.
-  if (storedOwner() !== incomingUserId) window.localStorage.setItem(KEY_SYNC_STATUS, fresh);
+  if (storedOwner() !== incomingUserId) {
+    const pending = loadSyncStatus().archiveRestorePending === true;
+    window.localStorage.setItem(
+      KEY_SYNC_STATUS,
+      JSON.stringify(
+        pending
+          ? { ...freshSyncStatus(incomingUserId), archiveRestorePending: true }
+          : freshSyncStatus(incomingUserId),
+      ),
+    );
+  }
 
   // Done. Only now may the archive go: a load that resumed would need it again.
   mark(null);
+  await mirrorActiveOwnerToIdb(incomingUserId);
+  if (!isOwnerReady(incomingUserId)) return false;
   if (restored) await dropArchive(incomingUserId);
-  return true;
+  return isOwnerReady(incomingUserId);
 }

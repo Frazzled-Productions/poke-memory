@@ -6,6 +6,7 @@
  * for the sign-in page, the pull and Practice: none of them may find the
  * previous account's cards. e2e/auth-real.spec.ts runs the same story in a browser.
  */
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { useEffect, useSyncExternalStore } from "react";
@@ -86,6 +87,7 @@ const load = () => {
 
 beforeEach(async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.stubGlobal("indexedDB", new IDBFactory());
   vi.stubGlobal("location", { ...window.location, reload });
   reload.mockReset();
   seen.length = 0;
@@ -99,9 +101,11 @@ beforeEach(async () => {
   saveSyncStatus({ ...loadSyncStatus(), ownerUserId: "ann" });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  await __resetForTests();
 });
 
 const storedCards = async () => {
@@ -249,6 +253,7 @@ describe("a second tab still open under the first account", () => {
     Object.defineProperty(navigator, "sendBeacon", { value: beacon, configurable: true });
     beacon.mockClear();
     savePendingQueue(gradedCards(7).slice(0, 1));
+    await waitFor(async () => expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).not.toBeNull());
     session.signIn("ann");
     const view = render(<AuthProvider><Practice /></AuthProvider>);
     await view.findByText("ann");
@@ -531,8 +536,23 @@ describe("a switch cut off halfway", () => {
     else session.signOut();
     for (let i = 0; i < 4; i++) {
       reload.mockClear();
+      const seenBefore = seen.length;
       await nextLoad();
-      await new Promise((r) => setTimeout(r, 30));
+      if (id) {
+        await waitFor(
+          () => expect(reload.mock.calls.length > 0 || seen.length > seenBefore).toBe(true),
+          { timeout: 2000 },
+        );
+      } else {
+        await waitFor(
+          () =>
+            expect(
+              reload.mock.calls.length > 0 ||
+                localStorage.getItem("poke-memory:account-switch:v1") === null,
+            ).toBe(true),
+          { timeout: 2000 },
+        );
+      }
       if (reload.mock.calls.length === 0) break;
     }
     expect(reload).not.toHaveBeenCalled();
@@ -560,6 +580,8 @@ describe("a switch cut off halfway", () => {
       localStorage.clear();
       for (const [k, v] of Object.entries(start)) localStorage.setItem(k, v as string);
       setPageOwner(null);
+      vi.stubGlobal("indexedDB", new IDBFactory());
+      await __resetForTests();
       await idbSet(KEY_REVIEW_SESSION, cards!);
       // Bob has been here before, and left unsent work of his own.
       localStorage.setItem(userArchiveKey("bob"), JSON.stringify({
