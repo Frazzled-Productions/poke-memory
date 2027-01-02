@@ -386,3 +386,285 @@ describe("savePendingQueue IDB format (BLOCKER 1 - storage contract)", () => {
     vi.doUnmock("@/lib/idb/db");
   });
 });
+
+// ---------------------------------------------------------------------------
+// SW direct-push replay: owner isolation, 403/wrong_user safety, and
+// concurrent-write preservation (#2479)
+// ---------------------------------------------------------------------------
+
+describe("SW Background Sync replay - multi-owner & concurrent writes (#2479)", () => {
+  const STORE_NAME = "kv";
+  const QUEUE_KEY = "poke-memory:pending-grade-queue:v1";
+  const OWNER_KEY = "poke-memory:active-owner:v1";
+
+  async function openTestDb(): Promise<IDBDatabase> {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open("poke-memory-sw-replay-test", 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function idbPutRaw(db: IDBDatabase, key: string, value: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async function idbGetRaw(db: IDBDatabase, key: string): Promise<string | null> {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readonly");
+      const req = tx.objectStore(STORE_NAME).get(key);
+      req.onsuccess = () => resolve(typeof req.result === "string" ? req.result : null);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function clearTestStore(db: IDBDatabase): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  let db: IDBDatabase;
+
+  beforeEach(async () => {
+    db = await openTestDb();
+    await clearTestStore(db);
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  function makeOwnedRow(id: number, reps: number, userId?: string) {
+    const base = makeCard(id);
+    const [row] = toCloudRows([{ ...base, state: { ...base.state, reps } }]);
+    return userId ? { ...row, user_id: userId } : row;
+  }
+
+  it("sends ONLY active-owner rows, skips foreign-owner rows without triggering 403, and preserves foreign rows in IDB (#2479)", async () => {
+    const { replayPendingQueueFromSw } = await import("@/lib/pwa/swSyncReplay");
+    const rowA = makeOwnedRow(10, 5, "user-a");
+    const rowB = makeOwnedRow(11, 2, "user-b");
+    await idbPutRaw(db, OWNER_KEY, "user-a");
+    await idbPutRaw(db, QUEUE_KEY, JSON.stringify([rowA, rowB]));
+
+    const postedBatches: Array<Array<{ subject_key: string; user_id?: string }>> = [];
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as {
+        cards: Array<{ subject_key: string; user_id?: string }>;
+      };
+      postedBatches.push(body.cards);
+      if (body.cards.some((c) => c.user_id && c.user_id !== "user-a")) {
+        return new Response(JSON.stringify({ ok: false, error: "wrong_user" }), { status: 403 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    await replayPendingQueueFromSw({
+      openIdb: async () => db,
+      storeName: STORE_NAME,
+      queueKey: QUEUE_KEY,
+      activeOwnerKey: OWNER_KEY,
+      fetchImpl,
+    });
+
+    // Only user-a's row was posted; foreign user-b row was skipped (zero 403s) and preserved in IDB.
+    expect(postedBatches).toHaveLength(1);
+    expect(postedBatches[0].map((c) => `${c.user_id}:${c.subject_key}`)).toEqual(["user-a:10"]);
+
+    const remaining = JSON.parse((await idbGetRaw(db, QUEUE_KEY))!) as Array<{
+      subject_key: string;
+      user_id?: string;
+    }>;
+    expect(remaining.map((c) => `${c.user_id}:${c.subject_key}`)).toEqual(["user-b:11"]);
+
+    // When active owner has zero matching rows in IDB, no fetch is issued and foreign rows remain intact.
+    fetchImpl.mockClear();
+    await replayPendingQueueFromSw({
+      openIdb: async () => db,
+      storeName: STORE_NAME,
+      queueKey: QUEUE_KEY,
+      activeOwnerKey: OWNER_KEY,
+      fetchImpl,
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await idbGetRaw(db, QUEUE_KEY)).toContain('"user-b"');
+  });
+
+  it("partitions mixed-owner rows when active owner is absent and never deletes foreign rows on 403 wrong_user or 401 (#2479)", async () => {
+    const { replayPendingQueueFromSw } = await import("@/lib/pwa/swSyncReplay");
+    const rowA = makeOwnedRow(10, 5, "user-a");
+    const rowB = makeOwnedRow(11, 2, "user-b");
+    await idbPutRaw(db, QUEUE_KEY, JSON.stringify([rowA, rowB]));
+
+    const postedBatches: Array<Array<{ subject_key: string; user_id?: string }>> = [];
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as {
+        cards: Array<{ subject_key: string; user_id?: string }>;
+      };
+      postedBatches.push(body.cards);
+      if (body.cards.some((c) => c.user_id && c.user_id !== "user-a")) {
+        return new Response(JSON.stringify({ ok: false, error: "wrong_user" }), { status: 403 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    await replayPendingQueueFromSw({
+      openIdb: async () => db,
+      storeName: STORE_NAME,
+      queueKey: QUEUE_KEY,
+      activeOwnerKey: OWNER_KEY,
+      fetchImpl,
+    });
+
+    // Each batch must contain only a single owner; user-a pruned, user-b preserved despite 403 wrong_user.
+    expect(postedBatches.every((b) => new Set(b.map((c) => c.user_id)).size === 1)).toBe(true);
+    const afterWrongUser = JSON.parse((await idbGetRaw(db, QUEUE_KEY))!) as Array<{
+      subject_key: string;
+      user_id?: string;
+    }>;
+    expect(afterWrongUser.map((c) => `${c.user_id}:${c.subject_key}`)).toEqual(["user-b:11"]);
+
+    // Stale activeOwnerId getting 403 wrong_user must keep BOTH rows intact (never wipe queue).
+    await idbPutRaw(db, OWNER_KEY, "user-a");
+    await idbPutRaw(db, QUEUE_KEY, JSON.stringify([rowA, rowB]));
+    await replayPendingQueueFromSw({
+      openIdb: async () => db,
+      storeName: STORE_NAME,
+      queueKey: QUEUE_KEY,
+      activeOwnerKey: OWNER_KEY,
+      fetchImpl: vi.fn(async () =>
+        new Response(JSON.stringify({ ok: false, error: "wrong_user" }), { status: 403 }),
+      ),
+    });
+    const afterStale403 = JSON.parse((await idbGetRaw(db, QUEUE_KEY))!) as Array<{
+      subject_key: string;
+      user_id?: string;
+    }>;
+    expect(afterStale403.map((c) => `${c.user_id}:${c.subject_key}`).sort()).toEqual([
+      "user-a:10",
+      "user-b:11",
+    ]);
+
+    // 401 resolves cleanly without deleting foreign-owner rows.
+    await replayPendingQueueFromSw({
+      openIdb: async () => db,
+      storeName: STORE_NAME,
+      queueKey: QUEUE_KEY,
+      activeOwnerKey: OWNER_KEY,
+      fetchImpl: vi.fn(async () => new Response(null, { status: 401 })),
+    });
+    expect(await idbGetRaw(db, QUEUE_KEY)).toContain('"user-b"');
+
+    // Transient 500 and network errors throw so Background Sync retries without losing rows.
+    await expect(
+      replayPendingQueueFromSw({
+        openIdb: async () => db,
+        storeName: STORE_NAME,
+        queueKey: QUEUE_KEY,
+        activeOwnerKey: OWNER_KEY,
+        fetchImpl: vi.fn(async () => new Response(null, { status: 500 })),
+      }),
+    ).rejects.toThrow(/500/);
+
+    await expect(
+      replayPendingQueueFromSw({
+        openIdb: async () => db,
+        storeName: STORE_NAME,
+        queueKey: QUEUE_KEY,
+        activeOwnerKey: OWNER_KEY,
+        fetchImpl: vi.fn(async () => {
+          throw new TypeError("offline");
+        }),
+      }),
+    ).rejects.toThrow(/network error/);
+  });
+
+  it("removes ONLY exact acknowledged revisions on success, preserving concurrent writes, re-grades, and foreign rows, then deletes key when empty (#2479)", async () => {
+    const { replayPendingQueueFromSw } = await import("@/lib/pwa/swSyncReplay");
+    const rowA7 = makeOwnedRow(7, 3, "user-a");
+    const rowA10Old = makeOwnedRow(10, 5, "user-a");
+    const rowA10Regraded = makeOwnedRow(10, 6, "user-a");
+    const rowA12New = makeOwnedRow(12, 1, "user-a");
+    const rowB11 = makeOwnedRow(11, 2, "user-b");
+
+    await idbPutRaw(db, OWNER_KEY, "user-a");
+    await idbPutRaw(db, QUEUE_KEY, JSON.stringify([rowA7, rowA10Old, rowB11]));
+
+    // Simulate a concurrent re-grade of card 10 (reps 5 -> 6) and a new card 12 arriving
+    // in IDB while the SW's POST to /api/sync is in flight!
+    const fetchImpl = vi.fn(async () => {
+      await idbPutRaw(db, QUEUE_KEY, JSON.stringify([rowA7, rowA10Regraded, rowA12New, rowB11]));
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    await replayPendingQueueFromSw({
+      openIdb: async () => db,
+      storeName: STORE_NAME,
+      queueKey: QUEUE_KEY,
+      activeOwnerKey: OWNER_KEY,
+      fetchImpl,
+    });
+
+    // Exact acknowledged rowA7 (reps 3) is pruned; re-graded rowA10 (reps 6), new rowA12 (reps 1),
+    // and foreign rowB11 (reps 2) ALL survive!
+    const afterFirstReplay = JSON.parse((await idbGetRaw(db, QUEUE_KEY))!) as Array<{
+      subject_key: string;
+      reps: number;
+      user_id?: string;
+    }>;
+    expect(
+      afterFirstReplay.map((r) => `${r.user_id}:${r.subject_key}:${r.reps}`).sort(),
+    ).toEqual(["user-a:10:6", "user-a:12:1", "user-b:11:2"]);
+
+    // Subsequent replay for user-a drains [10:6, 12:1] leaving only user-b:11:2,
+    // and once user-b drains its row, the IDB key is deleted cleanly (null).
+    await replayPendingQueueFromSw({
+      openIdb: async () => db,
+      storeName: STORE_NAME,
+      queueKey: QUEUE_KEY,
+      activeOwnerKey: OWNER_KEY,
+      fetchImpl: vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 })),
+    });
+    expect(
+      (JSON.parse((await idbGetRaw(db, QUEUE_KEY))!) as Array<{ user_id?: string; subject_key: string }>).map(
+        (r) => `${r.user_id}:${r.subject_key}`,
+      ),
+    ).toEqual(["user-b:11"]);
+
+    await idbPutRaw(db, OWNER_KEY, "user-b");
+    await replayPendingQueueFromSw({
+      openIdb: async () => db,
+      storeName: STORE_NAME,
+      queueKey: QUEUE_KEY,
+      activeOwnerKey: OWNER_KEY,
+      fetchImpl: vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 })),
+    });
+    expect(await idbGetRaw(db, QUEUE_KEY)).toBeNull();
+
+    // Empty queue is a clean no-op with zero fetches.
+    const emptyFetch = vi.fn();
+    await replayPendingQueueFromSw({
+      openIdb: async () => db,
+      storeName: STORE_NAME,
+      queueKey: QUEUE_KEY,
+      activeOwnerKey: OWNER_KEY,
+      fetchImpl: emptyFetch,
+    });
+    expect(emptyFetch).not.toHaveBeenCalled();
+  });
+});

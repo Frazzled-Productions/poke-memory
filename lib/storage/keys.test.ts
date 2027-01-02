@@ -19,6 +19,7 @@ import {
   KEY_SETTINGS_LAST_PUSHED,
   KEY_SYNC_STATUS,
   KEY_PENDING_GRADE_QUEUE,
+  KEY_ACTIVE_OWNER,
   KEY_STREAK,
   KEY_SUPERUSER_UNLOCKED,
   KEY_SUPERUSER_FLAGS,
@@ -50,6 +51,9 @@ describe("localStorage key registry - byte-exact strings", () => {
 
   it("KEY_PENDING_GRADE_QUEUE", () =>
     expect(KEY_PENDING_GRADE_QUEUE).toBe("poke-memory:pending-grade-queue:v1"));
+
+  it("KEY_ACTIVE_OWNER", () =>
+    expect(KEY_ACTIVE_OWNER).toBe("poke-memory:active-owner:v1"));
 
   it("KEY_STREAK", () =>
     expect(KEY_STREAK).toBe("poke-memory:streak:v1"));

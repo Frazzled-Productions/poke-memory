@@ -39,6 +39,7 @@ import {
   mergeArchiveBlobs,
   mergeArchiveValue,
   mergePendingQueueCards,
+  partitionCloudRowsByOwner,
   type ArchiveBlob,
 } from "@/lib/storage/archiveMerge";
 import { toCloudRows } from "@/lib/sync/cloud";
@@ -256,6 +257,7 @@ export async function archiveUserData(userId: string): Promise<boolean> {
       existingLsRaw === null ? idbTryGet(archiveKey) : Promise.resolve(null),
     ]);
     const idbData: Record<string, string> = {};
+    const foreignQueues = new Map<string, string>();
     for (const { key, read } of idbValues) {
       // A database that does not open or holds a corrupt non-string record may
       // still hold recoverable data. Refuse to create an incomplete archive so
@@ -268,7 +270,17 @@ export async function archiveUserData(userId: string): Promise<boolean> {
       ) {
         return false;
       }
-      if (read.status === "ok" && read.value !== null) idbData[key] = read.value;
+      if (read.status === "ok" && read.value !== null) {
+        if (key === KEY_PENDING_GRADE_QUEUE) {
+          const { ownerRaw, foreignByOwner } = partitionCloudRowsByOwner(read.value, userId);
+          if (ownerRaw !== null) idbData[key] = ownerRaw;
+          for (const [foreignUserId, foreignRaw] of foreignByOwner) {
+            foreignQueues.set(foreignUserId, foreignRaw);
+          }
+        } else {
+          idbData[key] = read.value;
+        }
+      }
     }
     if (
       existingIdbRead !== null &&
@@ -276,6 +288,28 @@ export async function archiveUserData(userId: string): Promise<boolean> {
         (existingIdbRead.status === "unavailable" && typeof indexedDB !== "undefined"))
     ) {
       return false;
+    }
+
+    // Route any foreign-owner IDB pending-queue rows into each foreign owner's
+    // own archive BEFORE clearing the live queue so they are never mixed into
+    // `userId`'s archive and are recovered cleanly on that user's switch (#2479).
+    for (const [foreignUserId, foreignRaw] of foreignQueues) {
+      const existingForeign = await readArchiveBlob(foreignUserId);
+      if (existingForeign.status === "read-failed") return false;
+      const foreignPatch: ArchiveBlob = {
+        v: 1,
+        ls: {},
+        idb: { [KEY_PENDING_GRADE_QUEUE]: foreignRaw },
+      };
+      const mergedForeign =
+        existingForeign.status === "found"
+          ? mergeArchiveBlobs(existingForeign.blob, foreignPatch)
+          : foreignPatch;
+      const savedForeign =
+        existingForeign.status === "found" && existingForeign.fromIdb
+          ? await idbTryPut(userArchiveKey(foreignUserId), JSON.stringify(mergedForeign))
+          : await writeArchiveBlob(foreignUserId, mergedForeign, false);
+      if (!savedForeign) return false;
     }
 
     const currentBlob: ArchiveBlob = { v: 1, ls: lsData, idb: idbData };

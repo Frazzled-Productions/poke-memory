@@ -32,6 +32,7 @@
 
 import {
   loadSyncStatus,
+  mirrorActiveOwnerToIdb,
   saveSyncStatus,
   setUnreadIdbQueueOwner,
   type SyncStatus,
@@ -269,6 +270,7 @@ async function switchTo(incomingUserId: string): Promise<boolean> {
 
   // Done. Only now may the archive go: a load that resumed would need it again.
   mark(null);
+  mirrorActiveOwnerToIdb(incomingUserId);
   if (restored) await dropArchive(incomingUserId);
   return true;
 }

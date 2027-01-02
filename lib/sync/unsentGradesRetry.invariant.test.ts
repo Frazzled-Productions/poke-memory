@@ -2072,14 +2072,13 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
       `${USER_B}:11:2`,
     ]);
 
-    // Finally, when B reconciles and completes its own sync, B pushes [10, 11] and IDB is deleted cleanly.
-    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B, archiveRestorePending: true });
-    ls.removeItem(KEY_PENDING_GRADE_QUEUE);
-    ls.setItem(
-      userArchiveKey(USER_B),
-      JSON.stringify({ v: 1, ls: {}, idb: { [KEY_PENDING_GRADE_QUEUE]: "[]" } } satisfies ArchiveBlob),
-    );
+    // Finally, perform a REAL guardAccountSwitch(USER_B) with zero manual owner reassignment
+    // or manual archive creation: A's archive must never absorb B's rows, and B must receive
+    // and sync [10, 11] cleanly before IDB is deleted.
     expect(await guardAccountSwitch(USER_B)).toBe(true);
+    const archivedA = ls.getItem(userArchiveKey(USER_A)) ?? (await idbGet(userArchiveKey(USER_A)));
+    expect(archivedA).not.toBeNull();
+    expect(archivedA).not.toContain(USER_B);
     expect(loadPendingQueue().map((c) => c.subjectKey).sort()).toEqual(["10", "11"]);
 
     mockCloudRows.current = [];

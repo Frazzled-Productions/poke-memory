@@ -1,6 +1,7 @@
 import { pageIsStale } from "@/lib/sync/deviceOwner";
 import type { ReviewableCard } from "@/lib/review/session";
 import {
+  KEY_ACTIVE_OWNER,
   KEY_SYNC_STATUS,
   KEY_PENDING_GRADE_QUEUE,
   userArchiveKey,
@@ -250,6 +251,21 @@ function parsePendingQueue(raw: string): ReviewableCard[] {
   );
 }
 
+/**
+ * Mirrors the active device owner ID into IndexedDB so the service worker's
+ * Background Sync replay can send only the active owner's pending grades
+ * without accessing `localStorage` (#2479). Best-effort; no-ops in SSR or
+ * browsers without IndexedDB.
+ */
+export function mirrorActiveOwnerToIdb(ownerUserId: string): void {
+  if (typeof window === "undefined" || typeof indexedDB === "undefined" || pageIsStale()) return;
+  void idbTryUpdate<void>(KEY_ACTIVE_OWNER, (current) => {
+    if (pageIsStale()) return { action: "abort", result: undefined };
+    if (current === ownerUserId) return { action: "keep", result: undefined };
+    return { action: "put", value: ownerUserId, result: undefined };
+  });
+}
+
 let unreadIdbQueueOwner: string | null = null;
 
 /**
@@ -362,6 +378,9 @@ export function savePendingQueue(
   // acknowledged prune can await the returned promise.
   // Each row names its owner, so the server refuses it under another's cookie.
   const status = loadSyncStatus();
+  if (status.ownerUserId !== null) {
+    mirrorActiveOwnerToIdb(status.ownerUserId);
+  }
   const user_id = status.ownerUserId ?? undefined;
   const serialized = JSON.stringify(toCloudRows(queue).map((row) => ({ ...row, user_id })));
   if (hasUnreadIdbQueue(status)) {

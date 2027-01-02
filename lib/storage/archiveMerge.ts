@@ -12,6 +12,7 @@ import { cardPushKey } from "@/lib/sync/heldGrade";
 import { mergeGradeLog } from "@/lib/sync/gradeLog";
 import type { GradeLogEntry } from "@/lib/gradelog/persistence";
 import { mergeStreak } from "@/lib/sync/streak";
+import { isSameCloudRowRevision } from "@/lib/pwa/swSyncReplay";
 
 export type ArchiveBlob = {
   /** Version tag - increment if the shape changes to allow forward-compat guards. */
@@ -528,23 +529,6 @@ export function acknowledgePendingQueueCards(
   return mergePendingQueueCards([], kept);
 }
 
-function sameCloudRowRevision(a: OwnedCloudRow, b: CloudRow): boolean {
-  return (
-    a.reps === b.reps &&
-    a.lapses === b.lapses &&
-    (a.last_review ?? null) === (b.last_review ?? null) &&
-    (a.first_seen ?? null) === (b.first_seen ?? null) &&
-    a.stability === b.stability &&
-    a.difficulty === b.difficulty &&
-    (a.elapsed_days ?? 0) === (b.elapsed_days ?? 0) &&
-    a.scheduled_days === b.scheduled_days &&
-    a.due_date === b.due_date &&
-    a.fsrs_state === b.fsrs_state &&
-    (a.seen_in_pasture === true) === (b.seen_in_pasture === true) &&
-    (a.hidden_since ?? null) === (b.hidden_since ?? null)
-  );
-}
-
 /**
  * Removes from an IndexedDB `OwnedCloudRow[]` queue ONLY the owner rows whose
  * exact revision matches `acknowledged`, preserving unacknowledged/unread rows,
@@ -579,7 +563,7 @@ export function pruneAcknowledgedCloudRowsRaw(
       continue;
     }
     const matches = ackByKey.get(cloudRowKey(row));
-    if (matches && matches.some((ack) => sameCloudRowRevision(row, ack))) {
+    if (matches && matches.some((ack) => isSameCloudRowRevision(row, ack))) {
       removed = true;
       continue;
     }
@@ -662,4 +646,38 @@ export function replaceOwnerCloudRowsRaw(
   }
   const nextOwnerRows = parseCloudRowList(nextOwnerRowsJson) ?? [];
   return JSON.stringify(mergePendingQueueCloudRows(nextOwnerRows, foreignRows));
+}
+
+/**
+ * Partitions an IndexedDB `OwnedCloudRow[]` pending-grade queue by owner so an
+ * account switch archives ONLY `ownerUserId`'s rows under `ownerUserId` and
+ * routes every foreign owner's rows into their own archive instead (#2479).
+ */
+export function partitionCloudRowsByOwner(
+  raw: string,
+  ownerUserId: string,
+): { ownerRaw: string | null; foreignByOwner: Map<string, string> } {
+  const rows = parseCloudRowList(raw);
+  if (rows === null) {
+    return { ownerRaw: raw, foreignByOwner: new Map() };
+  }
+  const ownerRows: OwnedCloudRow[] = [];
+  const foreignBuckets = new Map<string, OwnedCloudRow[]>();
+  for (const row of rows) {
+    if (typeof row.user_id === "string" && row.user_id.length > 0 && row.user_id !== ownerUserId) {
+      const bucket = foreignBuckets.get(row.user_id);
+      if (bucket) bucket.push(row);
+      else foreignBuckets.set(row.user_id, [row]);
+    } else {
+      ownerRows.push(row);
+    }
+  }
+  const foreignByOwner = new Map<string, string>();
+  for (const [foreignUserId, bucket] of foreignBuckets) {
+    foreignByOwner.set(foreignUserId, JSON.stringify(bucket));
+  }
+  return {
+    ownerRaw: ownerRows.length > 0 ? JSON.stringify(ownerRows) : null,
+    foreignByOwner,
+  };
 }

@@ -43,6 +43,13 @@ export const KEY_SYNC_STATUS = "poke-memory:sync-status:v1";
 export const KEY_PENDING_GRADE_QUEUE = "poke-memory:pending-grade-queue:v1";
 
 /**
+ * IDB-only mirror of `SyncStatus.ownerUserId` so the service worker Background
+ * Sync replay can select only the active owner's rows without reading
+ * `localStorage` (#2479).
+ */
+export const KEY_ACTIVE_OWNER = "poke-memory:active-owner:v1";
+
+/**
  * Durability copy of the single grade a tab holds inside its undo window
  * (#2052): one localStorage key PER TAB (`<prefix><tabId>`) so two tabs holding
  * at once never overwrite each other. Deliberately NOT the pending queue key:
