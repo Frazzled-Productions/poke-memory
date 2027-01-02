@@ -281,6 +281,7 @@ async function switchTo(incomingUserId: string): Promise<boolean> {
   // Done. Only now may the archive go: a load that resumed would need it again.
   mark(null);
   await mirrorActiveOwnerToIdb(incomingUserId);
+  if (!isOwnerReady(incomingUserId)) return false;
   if (restored) await dropArchive(incomingUserId);
   return isOwnerReady(incomingUserId);
 }

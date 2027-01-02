@@ -2241,4 +2241,69 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     expect(flipped).toBe(true);
     expect(await idbGet(KEY_ACTIVE_OWNER)).toBe(USER_B);
   });
+
+  it("without Web Locks, rechecks readiness before dropArchive so a paused A->B tab never deletes a newer B archive created by another tab's B->A switch (#2479)", async () => {
+    const ls = getLs();
+    vi.stubGlobal("navigator", {}); // No Web Locks.
+
+    const cardB10 = makeCard(10, 4, "2026-05-11", { scheduledDays: 12 });
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A });
+    // Pre-existing older B archive so Tab 1's restoreUserData(USER_B) returns restored=true.
+    ls.setItem(
+      userArchiveKey(USER_B),
+      JSON.stringify({ v: 1, ls: {}, idb: {} } satisfies ArchiveBlob),
+    );
+
+    // At guardAccountSwitch.ts:283 (inside mirrorActiveOwnerToIdb(USER_B), right after
+    // mark(null) cleared KEY_ACCOUNT_SWITCH), simulate another tab without Web Locks
+    // enqueuing B10 and completing B -> A (creating a newer B archive with B10 and
+    // switching KEY_SYNC_STATUS back to USER_A).
+    const origGet = IDBObjectStore.prototype.get;
+    let tab2Switched = false;
+    const getSpy = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+      this: IDBObjectStore,
+      key: IDBValidKey | IDBKeyRange,
+    ) {
+      if (key === KEY_ACTIVE_OWNER && storedOwner() === USER_B && !tab2Switched) {
+        tab2Switched = true;
+        // Verify switch marker already cleared (mark(null) at line 282).
+        expect(ls.getItem("poke-memory:account-switch:v1")).toBeNull();
+        // Tab 2 enqueues B10 and finishes B -> A, writing the newer B archive containing B10.
+        const newerBArchive: ArchiveBlob = {
+          v: 1,
+          ls: {
+            [KEY_SYNC_STATUS]: JSON.stringify({ ...loadSyncStatus(), ownerUserId: USER_B }),
+            [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([cardB10]),
+          },
+          idb: {
+            [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([
+              { ...toCloudRows([cardB10])[0], user_id: USER_B },
+            ]),
+          },
+        };
+        ls.setItem(userArchiveKey(USER_B), JSON.stringify(newerBArchive));
+        ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+        ls.setItem(KEY_SYNC_STATUS, JSON.stringify({ ...loadSyncStatus(), ownerUserId: USER_A }));
+      }
+      return origGet.call(this, key);
+    });
+
+    try {
+      expect(await guardAccountSwitch(USER_B)).toBe(false);
+    } finally {
+      getSpy.mockRestore();
+    }
+    expect(tab2Switched).toBe(true);
+
+    // Newer B archive with B10 MUST NOT have been dropped by Tab 1; next B sign-in recovers ["10"]!
+    const preservedBArchiveRaw = ls.getItem(userArchiveKey(USER_B)) ?? (await idbGet(userArchiveKey(USER_B)));
+    expect(preservedBArchiveRaw).not.toBeNull();
+    const preservedBArchive = JSON.parse(preservedBArchiveRaw!) as ArchiveBlob;
+    expect((JSON.parse(preservedBArchive.ls[KEY_PENDING_GRADE_QUEUE]) as NameReviewCard[]).map((c) => c.subjectKey)).toEqual([
+      "10",
+    ]);
+
+    expect(await guardAccountSwitch(USER_B)).toBe(true);
+    expect(loadPendingQueue().map((c) => c.subjectKey)).toEqual(["10"]);
+  });
 });
