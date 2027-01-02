@@ -521,3 +521,117 @@ export function acknowledgePendingQueueCards(
   }
   return mergePendingQueueCards([], kept);
 }
+
+function sameCloudRowRevision(a: OwnedCloudRow, b: CloudRow): boolean {
+  return (
+    a.reps === b.reps &&
+    a.lapses === b.lapses &&
+    (a.last_review ?? null) === (b.last_review ?? null) &&
+    (a.first_seen ?? null) === (b.first_seen ?? null) &&
+    a.stability === b.stability &&
+    a.difficulty === b.difficulty &&
+    (a.elapsed_days ?? 0) === (b.elapsed_days ?? 0) &&
+    a.scheduled_days === b.scheduled_days &&
+    a.due_date === b.due_date &&
+    a.fsrs_state === b.fsrs_state &&
+    (a.seen_in_pasture === true) === (b.seen_in_pasture === true) &&
+    (a.hidden_since ?? null) === (b.hidden_since ?? null)
+  );
+}
+
+/**
+ * Removes from an IndexedDB `OwnedCloudRow[]` queue ONLY the owner rows whose
+ * exact revision matches `acknowledged`, preserving unacknowledged/unread rows,
+ * newer/re-graded revisions, and any foreign-owner rows (#2479).
+ * Returns `null` when `currentRaw` is absent/unparseable or nothing matched.
+ */
+export function pruneAcknowledgedCloudRowsRaw(
+  currentRaw: string | null,
+  acknowledged: readonly ReviewableCard[],
+  ownerUserId: string | null,
+): string | null {
+  if (currentRaw === null || acknowledged.length === 0) return null;
+  const currentRows = parseCloudRowList(currentRaw);
+  if (currentRows === null) return null;
+
+  const ackRows = toCloudRows([...acknowledged]);
+  if (ackRows.length === 0) return null;
+
+  const ackByKey = new Map<string, CloudRow[]>();
+  for (const row of ackRows) {
+    const key = cloudRowKey(row);
+    const list = ackByKey.get(key);
+    if (list) list.push(row);
+    else ackByKey.set(key, [row]);
+  }
+
+  let removed = false;
+  const kept: OwnedCloudRow[] = [];
+  for (const row of currentRows) {
+    if (ownerUserId !== null && row.user_id !== undefined && row.user_id !== ownerUserId) {
+      kept.push(row);
+      continue;
+    }
+    const matches = ackByKey.get(cloudRowKey(row));
+    if (matches && matches.some((ack) => sameCloudRowRevision(row, ack))) {
+      removed = true;
+      continue;
+    }
+    kept.push(row);
+  }
+
+  if (!removed) return null;
+  return JSON.stringify(kept);
+}
+
+/**
+ * Removes ONLY exact acknowledged pending-queue revisions from a persisted
+ * archive blob's `KEY_PENDING_GRADE_QUEUE` entries (keeping the keys present,
+ * even as `"[]"`, so a later retry still reconciles any unread live IDB rows
+ * before dropping the archive, #2479).
+ */
+export function pruneAcknowledgedArchiveBlobRaw(
+  raw: string | null,
+  acknowledged: readonly ReviewableCard[],
+  ownerUserId: string | null,
+): string | null {
+  if (raw === null || acknowledged.length === 0) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isArchiveBlob(parsed)) return null;
+
+  let changed = false;
+  const nextLs = { ...parsed.ls };
+  const nextIdb = { ...parsed.idb };
+
+  if (nextLs[KEY_PENDING_GRADE_QUEUE] !== undefined) {
+    const currentCards = parseCardList(nextLs[KEY_PENDING_GRADE_QUEUE]);
+    if (currentCards !== null) {
+      const nextCards = acknowledgePendingQueueCards(currentCards, acknowledged);
+      const nextJson = JSON.stringify(nextCards);
+      if (nextJson !== nextLs[KEY_PENDING_GRADE_QUEUE]) {
+        nextLs[KEY_PENDING_GRADE_QUEUE] = nextJson;
+        changed = true;
+      }
+    }
+  }
+
+  if (nextIdb[KEY_PENDING_GRADE_QUEUE] !== undefined) {
+    const nextRows = pruneAcknowledgedCloudRowsRaw(
+      nextIdb[KEY_PENDING_GRADE_QUEUE],
+      acknowledged,
+      ownerUserId,
+    );
+    if (nextRows !== null) {
+      nextIdb[KEY_PENDING_GRADE_QUEUE] = nextRows;
+      changed = true;
+    }
+  }
+
+  if (!changed) return null;
+  return JSON.stringify({ v: 1, ls: nextLs, idb: nextIdb } satisfies ArchiveBlob);
+}

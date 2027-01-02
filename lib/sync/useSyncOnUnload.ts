@@ -200,9 +200,9 @@ export function useSyncOnUnload(
             if (remainingQueue.length === 0) {
               // Successful fetch - clear the IDB mirror so the SW does not
               // re-push grades that are already in the cloud (#1072 concern).
-              clearPendingQueue();
+              void clearPendingQueue({ acknowledged: unsynced });
             } else {
-              savePendingQueue(remainingQueue);
+              void savePendingQueue(remainingQueue, { acknowledged: unsynced });
             }
           } else {
             // Register Background Sync when the fetch failed so the SW can

@@ -139,11 +139,29 @@ function hasPendingArchiveHint(userId: string): boolean {
  * (fast sync path via archive key or `archiveRestorePending`) OR IndexedDB
  * directly (fallback independent of localStorage when quota prevented saving
  * both the queue and the hint, #2479).
+ *
+ * Fails closed: when IndexedDB cannot be read (`failed`, `corrupt`,
+ * `unavailable` with `indexedDB` present, or thrown), archive presence is
+ * unknown and treated as pending so live IndexedDB rows stay merge-only until
+ * a probe succeeds cleanly.
  */
 export async function hasPendingArchive(userId: string): Promise<boolean> {
   if (hasPendingArchiveHint(userId)) return true;
-  const read = await idbTryGet(userArchiveKey(userId));
-  return read.status === "ok" && read.value !== null;
+  try {
+    const read = await idbTryGet(userArchiveKey(userId));
+    if (
+      read.status === "failed" ||
+      read.status === "corrupt" ||
+      (read.status === "unavailable" && typeof indexedDB !== "undefined")
+    ) {
+      return true;
+    }
+    if (read.status === "ok" && read.value !== null) return true;
+    if (isStillOwner(userId)) setUnreadIdbQueueOwner(null);
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 type ArchiveReadResult =
@@ -162,6 +180,7 @@ async function readArchiveBlob(userId: string): Promise<ArchiveReadResult> {
   const read = await idbTryGet(archiveKey);
   if (
     read.status === "failed" ||
+    read.status === "corrupt" ||
     (read.status === "unavailable" && typeof indexedDB !== "undefined")
   ) {
     return { status: "read-failed" };
@@ -406,6 +425,10 @@ export async function restoreUserData(userId: string): Promise<boolean> {
   try {
     const ls = window.localStorage;
     const found = await readArchiveBlob(userId);
+    if (found.status === "read-failed") {
+      setArchiveRestorePending(true, userId);
+      return false;
+    }
     if (found.status !== "found") return false;
     const { blob } = found;
 
@@ -484,7 +507,10 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
   try {
     const ls = window.localStorage;
     const found = await readArchiveBlob(userId);
-    if (found.status === "read-failed") return false;
+    if (found.status === "read-failed") {
+      if (isStillOwner(userId)) setArchiveRestorePending(true, userId);
+      return false;
+    }
     if (!isStillOwner(userId)) return false;
     if (found.status === "missing") {
       setArchiveRestorePending(false);
@@ -630,6 +656,7 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
     await writeArchiveBlob(userId, { v: 1, ls: failedLs, idb: failedIdb }, fromIdb);
     return false;
   } catch (e) {
+    if (isStillOwner(userId)) setArchiveRestorePending(true, userId);
     console.warn("[userArchive] retryPendingArchiveRestore failed (non-fatal):", e);
     return false;
   }

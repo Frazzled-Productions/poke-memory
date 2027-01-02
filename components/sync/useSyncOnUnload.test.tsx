@@ -341,7 +341,7 @@ describe("useSyncOnUnload - pre-beacon queue persistence (#1288)", () => {
 
   it("persists the queue to localStorage before calling sendBeacon (pagehide)", () => {
     const callOrder: string[] = [];
-    vi.mocked(savePendingQueue).mockImplementation(() => { callOrder.push("savePendingQueue"); });
+    vi.mocked(savePendingQueue).mockImplementation(async () => { callOrder.push("savePendingQueue"); });
     beacon.mockImplementation(() => { callOrder.push("sendBeacon"); return true; });
 
     renderHook(() => useSyncOnUnload(FAKE_CLIENT, FAKE_USER, mockUnsynced(2)));
@@ -352,7 +352,7 @@ describe("useSyncOnUnload - pre-beacon queue persistence (#1288)", () => {
 
   it("persists the queue to localStorage before calling fetch (visibilitychange)", async () => {
     const callOrder: string[] = [];
-    vi.mocked(savePendingQueue).mockImplementation(() => { callOrder.push("savePendingQueue"); });
+    vi.mocked(savePendingQueue).mockImplementation(async () => { callOrder.push("savePendingQueue"); });
     fetchSpy.mockImplementation(async () => {
       callOrder.push("fetch");
       return new Response(null, { status: 200 });
@@ -823,7 +823,7 @@ describe("useSyncOnUnload - undo hold (#2052)", () => {
     act(() => fireVisibilityHidden());
 
     await waitFor(() =>
-      expect(savePendingQueue).toHaveBeenLastCalledWith([cardB]),
+      expect(savePendingQueue).toHaveBeenLastCalledWith([cardB], { acknowledged: [cardA] }),
     );
     expect(clearPendingQueue).not.toHaveBeenCalled();
     vi.mocked(loadPendingQueue).mockReturnValue([]);

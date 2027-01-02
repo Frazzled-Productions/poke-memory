@@ -177,6 +177,16 @@ describe("same-user path (ownerUserId === incomingUserId)", () => {
     expect(mockRestore).toHaveBeenCalledWith("user-A");
     expect(loadSyncStatus().ownerUserId).toBe("user-A");
   });
+
+  it("treats a thrown hasPendingArchive probe as unknown/pending and retries restore (#2479)", async () => {
+    mockHasPendingArchive.mockRejectedValueOnce(new Error("IDB lookup exploded"));
+    saveSyncStatus({ ...ZERO_STATUS, ownerUserId: "user-A" });
+
+    expect(await guardAccountSwitch("user-A")).toBe(true);
+
+    expect(mockRetryArchive).toHaveBeenCalledOnce();
+    expect(mockRetryArchive).toHaveBeenCalledWith("user-A");
+  });
 });
 
 // ─── Different user (switch) path ────────────────────────────────────────────

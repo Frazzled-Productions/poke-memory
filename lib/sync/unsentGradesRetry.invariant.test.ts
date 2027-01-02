@@ -21,6 +21,8 @@ import {
   mergeArchiveBlobs,
   mergeArchiveValue,
   mergePendingQueueCards,
+  pruneAcknowledgedArchiveBlobRaw,
+  pruneAcknowledgedCloudRowsRaw,
   selectUnsentPendingCards,
   type ArchiveBlob,
 } from "@/lib/storage/archiveMerge";
@@ -1729,5 +1731,233 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     expect(await idbGet(userArchiveKey(USER_A))).toBeNull();
     const idbRawAfterRetry = await idbGet(KEY_PENDING_GRADE_QUEUE);
     expect((JSON.parse(idbRawAfterRetry!) as Array<{ subject_key: string }>).map((r) => r.subject_key)).toEqual(["12"]);
+  });
+
+  it("treats unknown archive presence (failed archive lookup without restore hint) as merge-only so enqueuing 11 never overwrites live IDB grade 10 and retry recovers [7, 10, 11] (#2479)", async () => {
+    const ls = getLs();
+    const liveIdbCard10 = makeCard(10, 5, "2026-05-10", { scheduledDays: 15 });
+    const archivedCard7 = makeCard(7, 6, "2026-05-11", { scheduledDays: 20 });
+    const newCard11 = makeCard(11, 2, "2026-05-11", { scheduledDays: 3 });
+
+    // Owner is USER_A with NO archiveRestorePending hint in localStorage.
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A });
+    expect(loadSyncStatus().archiveRestorePending).toBeUndefined();
+    await saveSession({ cards: [makeCard(7, 2, "2026-05-08")], limits: DEFAULT_LIMITS });
+
+    // Live device holds grade 10 ONLY in IndexedDB; archive holds grade 7 ONLY in IndexedDB.
+    ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+    ls.removeItem(userArchiveKey(USER_A));
+    await idbTryPut(
+      KEY_PENDING_GRADE_QUEUE,
+      JSON.stringify([{ ...toCloudRows([liveIdbCard10])[0], user_id: USER_A }]),
+    );
+    const archive: ArchiveBlob = {
+      v: 1,
+      ls: {},
+      idb: {
+        [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [archivedCard7], limits: DEFAULT_LIMITS }),
+      },
+    };
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(archive));
+
+    // Archive lookup fails during guardAccountSwitch(USER_A) -> archive presence is UNKNOWN.
+    const origGet = IDBObjectStore.prototype.get;
+    const getSpy = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+      this: IDBObjectStore,
+      key: IDBValidKey | IDBKeyRange,
+    ) {
+      if (key === userArchiveKey(USER_A)) {
+        throw new DOMException("Simulated archive lookup failure", "UnknownError");
+      }
+      return origGet.call(this, key);
+    });
+
+    try {
+      expect(await guardAccountSwitch(USER_A)).toBe(true);
+    } finally {
+      getSpy.mockRestore();
+    }
+
+    // Because archive presence was unknown, savePendingQueue([11]) MUST NOT blindly replace live IDB 10.
+    savePendingQueue([newCard11]);
+    await new Promise((r) => setTimeout(r, 20));
+    const idbAfterEnqueue = JSON.parse((await idbGet(KEY_PENDING_GRADE_QUEUE))!) as Array<{
+      subject_key: string;
+    }>;
+    expect(idbAfterEnqueue.map((r) => r.subject_key).sort()).toEqual(["10", "11"]);
+
+    // Subsequent retry succeeds cleanly and recovers ALL THREE grades [7, 10, 11] into both stores.
+    expect(await guardAccountSwitch(USER_A)).toBe(true);
+    expect(await idbGet(userArchiveKey(USER_A))).toBeNull();
+    expect(loadSyncStatus().archiveRestorePending).toBeUndefined();
+    expect(loadPendingQueue().map((c) => c.subjectKey).sort()).toEqual(["10", "11", "7"]);
+    const idbAfterRetry = JSON.parse((await idbGet(KEY_PENDING_GRADE_QUEUE))!) as Array<{
+      subject_key: string;
+    }>;
+    expect(idbAfterRetry.map((r) => r.subject_key).sort()).toEqual(["10", "11", "7"]);
+
+    // Simulated reload pushes ALL THREE grades [7, 10, 11].
+    mockPushedCards.current = [];
+    mockPushResult.current = "ok";
+    mockPushImpl.current = null;
+    expect(await pullAndMerge({} as DataClient, USER_A)).toBe("ok");
+    expect((mockPushedCards.current as NameReviewCard[]).map((c) => c.subjectKey).sort()).toEqual([
+      "10",
+      "11",
+      "7",
+    ]);
+    expect(loadPendingQueue()).toEqual([]);
+  });
+
+  it("prunes ONLY exact acknowledged revisions 7 and 11 from IndexedDB while preserving unread 10 so retry + empty incremental pull replays ONLY 10 (#2479)", async () => {
+    const ls = getLs();
+    const liveIdbCard10 = makeCard(10, 5, "2026-05-10", { scheduledDays: 15 });
+    const archivedCard7 = makeCard(7, 6, "2026-05-11", { scheduledDays: 20 });
+    const newCard11 = makeCard(11, 2, "2026-05-11", { scheduledDays: 3 });
+
+    saveSyncStatus({
+      ...loadSyncStatus(),
+      ownerUserId: USER_A,
+      lastPullAt: "2026-05-10T12:00:00.000Z",
+      archiveRestorePending: true,
+    });
+    await saveSession({ cards: [makeCard(7, 2, "2026-05-08")], limits: DEFAULT_LIMITS });
+    ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+    await idbTryPut(
+      KEY_PENDING_GRADE_QUEUE,
+      JSON.stringify([{ ...toCloudRows([liveIdbCard10])[0], user_id: USER_A }]),
+    );
+    const archive: ArchiveBlob = {
+      v: 1,
+      ls: {},
+      idb: {
+        [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [archivedCard7], limits: DEFAULT_LIMITS }),
+      },
+    };
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(archive));
+
+    // Fail both IDB queue READS during initial restore so archive restore remains pending.
+    const origGet = IDBObjectStore.prototype.get;
+    const getSpy = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+      this: IDBObjectStore,
+      key: IDBValidKey | IDBKeyRange,
+    ) {
+      if (key === KEY_PENDING_GRADE_QUEUE) {
+        throw new DOMException("Simulated queue read failure", "UnknownError");
+      }
+      return origGet.call(this, key);
+    });
+    try {
+      expect(await guardAccountSwitch(USER_A)).toBe(true);
+    } finally {
+      getSpy.mockRestore();
+    }
+
+    // Enqueue 11 -> LS has [7, 11], IDB merges to [7, 10, 11].
+    savePendingQueue([...loadPendingQueue(), newCard11]);
+    await new Promise((r) => setTimeout(r, 20));
+    const idbBeforeAck = JSON.parse((await idbGet(KEY_PENDING_GRADE_QUEUE))!) as Array<{
+      subject_key: string;
+    }>;
+    expect(idbBeforeAck.map((r) => r.subject_key).sort()).toEqual(["10", "11", "7"]);
+
+    // First pullAndMerge pushes and acknowledges 7 and 11 while archiveRestorePending is still true.
+    mockCloudRows.current = [];
+    mockPushedCards.current = [];
+    mockPushResult.current = "ok";
+    mockPushImpl.current = null;
+    expect(await pullAndMerge({} as DataClient, USER_A)).toBe("ok");
+    expect((mockPushedCards.current as NameReviewCard[]).map((c) => c.subjectKey).sort()).toEqual([
+      "11",
+      "7",
+    ]);
+    expect(loadPendingQueue()).toEqual([]);
+
+    // IndexedDB MUST have pruned exact acknowledged revisions 7 and 11 while keeping unread 10 intact!
+    const idbAfterAck = JSON.parse((await idbGet(KEY_PENDING_GRADE_QUEUE))!) as Array<{
+      subject_key: string;
+    }>;
+    expect(idbAfterAck.map((r) => r.subject_key)).toEqual(["10"]);
+
+    // Archive restore retry completes, reconciles ONLY 10 into LS + IDB, and drops archive.
+    expect(await guardAccountSwitch(USER_A)).toBe(true);
+    expect(ls.getItem(userArchiveKey(USER_A))).toBeNull();
+    expect(await idbGet(userArchiveKey(USER_A))).toBeNull();
+    expect(loadSyncStatus().archiveRestorePending).toBeUndefined();
+    expect(loadPendingQueue().map((c) => c.subjectKey)).toEqual(["10"]);
+
+    // Replay pullAndMerge after an empty incremental pull MUST push ONLY 10!
+    mockCloudRows.current = [];
+    mockPushedCards.current = [];
+    expect(await pullAndMerge({} as DataClient, USER_A)).toBe("ok");
+    expect((mockPushedCards.current as NameReviewCard[]).map((c) => c.subjectKey)).toEqual(["10"]);
+    expect(loadPendingQueue()).toEqual([]);
+    expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBeNull();
+  });
+
+  it("partial acknowledgement prunes ONLY exact owner revisions from IDB and pending archives while preserving unread, re-graded, failed, and foreign rows (#2479)", async () => {
+    const ls = getLs();
+    const card7Ack = makeCard(7, 6, "2026-05-11", { scheduledDays: 20 });
+    const card7Newer = makeCard(7, 7, "2026-05-11", { scheduledDays: 24 });
+    const card10Unread = makeCard(10, 5, "2026-05-10", { scheduledDays: 15 });
+    const card11Ack = makeCard(11, 2, "2026-05-11", { scheduledDays: 3 });
+    const card12Failed = makeCard(12, 3, "2026-05-11", { scheduledDays: 5 });
+    const foreignCard11 = makeCard(11, 2, "2026-05-11", { scheduledDays: 3 });
+
+    // Pure edge cases: null, malformed JSON, empty ack, non-archive blob.
+    expect(pruneAcknowledgedCloudRowsRaw(null, [card11Ack], USER_A)).toBeNull();
+    expect(pruneAcknowledgedCloudRowsRaw("{bad", [card11Ack], USER_A)).toBeNull();
+    expect(pruneAcknowledgedCloudRowsRaw("[]", [], USER_A)).toBeNull();
+    expect(pruneAcknowledgedArchiveBlobRaw(null, [card11Ack], USER_A)).toBeNull();
+    expect(pruneAcknowledgedArchiveBlobRaw("{bad", [card11Ack], USER_A)).toBeNull();
+    expect(pruneAcknowledgedArchiveBlobRaw("{}", [card11Ack], USER_A)).toBeNull();
+
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
+    await idbTryPut(
+      KEY_PENDING_GRADE_QUEUE,
+      JSON.stringify([
+        { ...toCloudRows([card7Newer])[0], user_id: USER_A },
+        { ...toCloudRows([card10Unread])[0], user_id: USER_A },
+        { ...toCloudRows([card11Ack])[0], user_id: USER_A },
+        { ...toCloudRows([foreignCard11])[0], user_id: USER_B },
+      ]),
+    );
+    ls.setItem(
+      userArchiveKey(USER_A),
+      JSON.stringify({
+        v: 1,
+        ls: { [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([card11Ack, card10Unread]) },
+        idb: {
+          [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([
+            { ...toCloudRows([card11Ack])[0], user_id: USER_A },
+          ]),
+        },
+      } satisfies ArchiveBlob),
+    );
+
+    // Partial ack: 7 (reps 6) and 11 (reps 2) acknowledged while 12 stays queued.
+    await savePendingQueue([card12Failed], { acknowledged: [card7Ack, card11Ack] });
+
+    const idbRows = JSON.parse((await idbGet(KEY_PENDING_GRADE_QUEUE))!) as Array<{
+      subject_key: string;
+      reps: number;
+      user_id?: string;
+    }>;
+    // Exact USER_A card 11 pruned; newer USER_A card 7 (reps 7), unread 10, queued 12, and USER_B 11 preserved!
+    expect(
+      idbRows.map((r) => `${r.user_id}:${r.subject_key}:${r.reps}`).sort(),
+    ).toEqual([
+      `${USER_A}:10:5`,
+      `${USER_A}:12:3`,
+      `${USER_A}:7:7`,
+      `${USER_B}:11:2`,
+    ]);
+
+    // LS archive also pruned exact acknowledged card 11 while keeping card 10 and the archive key intact.
+    const lsArchive = JSON.parse(ls.getItem(userArchiveKey(USER_A))!) as ArchiveBlob;
+    expect((JSON.parse(lsArchive.ls[KEY_PENDING_GRADE_QUEUE]) as NameReviewCard[]).map((c) => c.subjectKey)).toEqual([
+      "10",
+    ]);
+    expect(JSON.parse(lsArchive.idb[KEY_PENDING_GRADE_QUEUE])).toEqual([]);
   });
 });

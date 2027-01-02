@@ -678,10 +678,10 @@ export async function pullAndMerge(
           ) {
             const nextQueue = acknowledgePendingQueueCards(loadPendingQueue(), acknowledged);
             if (nextQueue.length === 0) {
-              clearPendingQueue();
+              await clearPendingQueue({ acknowledged });
               pendingQueueCleared = true;
             } else {
-              savePendingQueue(nextQueue);
+              await savePendingQueue(nextQueue, { acknowledged });
             }
           }
         }

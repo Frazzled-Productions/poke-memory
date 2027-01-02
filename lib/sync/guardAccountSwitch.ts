@@ -33,6 +33,7 @@
 import {
   loadSyncStatus,
   saveSyncStatus,
+  setUnreadIdbQueueOwner,
   type SyncStatus,
 } from "@/lib/sync/persistence";
 import {
@@ -144,7 +145,15 @@ export async function guardAccountSwitch(incomingUserId: string): Promise<boolea
   // ownership and switch state AFTER the async archive probe completes so
   // another tab switching the device mid-probe cannot bypass the switch (#2479).
   if (switchUnderWay() === null && storedOwner() === incomingUserId) {
-    const pending = await hasPendingArchive(incomingUserId);
+    let pending = true;
+    try {
+      pending = await hasPendingArchive(incomingUserId);
+    } catch {
+      // Unknown archive presence: keep IndexedDB pending queue merge-only
+      // until an archive probe succeeds cleanly (#2479).
+      setUnreadIdbQueueOwner(incomingUserId);
+      pending = true;
+    }
     if (switchUnderWay() === null && storedOwner() === incomingUserId) {
       if (!pending) return true;
       return guarded(async () => {
@@ -241,6 +250,7 @@ async function switchTo(incomingUserId: string): Promise<boolean> {
 
   // Restore incoming user's archive (no-op if no archive exists), with its cursors,
   // so pullAndMerge starts from where this user left off on this device.
+  setUnreadIdbQueueOwner(null);
   const fresh = JSON.stringify(freshSyncStatus(incomingUserId));
   window.localStorage.setItem(KEY_SYNC_STATUS, fresh);
   const restored = await restoreUserData(incomingUserId);
