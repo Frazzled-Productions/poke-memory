@@ -4,6 +4,45 @@ import type { PokedexSortOrder } from "@/lib/pokedex/sort";
 /** Debounce interval (ms) before Pokédex search input updates the URL. */
 export const SEARCH_DEBOUNCE_MS = 150;
 
+function isNextInternalHistoryState(data: unknown): boolean {
+  if (typeof data !== "object" || data === null) return false;
+  const rec = data as Record<string, unknown>;
+  return Boolean(rec.__NA || rec._N);
+}
+
+/**
+ * Classifies a `window.history.pushState` / `replaceState` call while
+ * `PokedexFiltered` is mounted (#2345).
+ *
+ * `PokedexFiltered` only emits `router.replace`, which Next.js commits via
+ * `replaceState({ __NA: true, ... })`. Every same-route `pushState` (external
+ * `history.pushState`, `<Link>`, `router.push`) and every external
+ * `replaceState` (without Next.js's internal `__NA`/`_N` marker) preempts
+ * in-flight self-navigations in Next.js's action queue and returns the target
+ * search string so the state machine treats it as a restore (`isRestore: true`).
+ * Returns `null` for Next.js's own `replaceState` commits and cross-route writes.
+ */
+export function getExternalHistoryRestoreSearch(
+  method: "pushState" | "replaceState",
+  data: unknown,
+  url: string | URL | null | undefined,
+  currentHref: string,
+): string | null {
+  if (url === undefined || url === null) return null;
+  if (method === "replaceState" && isNextInternalHistoryState(data)) return null;
+  try {
+    const current = new URL(currentHref);
+    const resolved = new URL(String(url), current);
+    if (resolved.origin !== current.origin) return null;
+    if (resolved.pathname !== current.pathname && resolved.pathname !== "/pokedex") {
+      return null;
+    }
+    return resolved.search;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Pure URL builder for Pokédex filter and sort state.
  * Default values are omitted so an unfiltered national view maps to `/pokedex`.

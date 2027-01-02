@@ -876,7 +876,9 @@ describe("PokedexFiltered - search debounce safety (#2345)", () => {
       expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?gen=2", { scroll: false });
 
       // Browser Back restores /pokedex?gen=1 while [gen=1, gen=2] are pending.
-      window.history.replaceState(null, "", "/pokedex?gen=1");
+      // Pass { __NA: true } so the test's URL setup mimics the browser's own
+      // history traversal rather than an external JS replaceState call.
+      window.history.replaceState({ __NA: true }, "", "/pokedex?gen=1");
       act(() => {
         window.dispatchEvent(new PopStateEvent("popstate"));
       });
@@ -890,7 +892,7 @@ describe("PokedexFiltered - search debounce safety (#2345)", () => {
       typeAndDebounce("bul");
       expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=1", { scroll: false });
     } finally {
-      window.history.replaceState(null, "", originalUrl);
+      window.history.replaceState({ __NA: true }, "", originalUrl);
     }
   });
 
@@ -898,7 +900,7 @@ describe("PokedexFiltered - search debounce safety (#2345)", () => {
     const originalUrl = window.location.href;
     try {
       setSearchParams({ gen: "1", sort: "alphabetical" });
-      window.history.replaceState(null, "", "/pokedex?gen=1&sort=alphabetical");
+      window.history.replaceState({ __NA: true }, "", "/pokedex?gen=1&sort=alphabetical");
       const { clickButtons, typeAndDebounce } = setupOpenPanel();
 
       // Click Gen 2 (in flight; useSearchParams still holds gen=1&sort=alphabetical), then Back.
@@ -907,7 +909,7 @@ describe("PokedexFiltered - search debounce safety (#2345)", () => {
         scroll: false,
       });
 
-      window.history.replaceState(null, "", "/pokedex?gen=1&sort=alphabetical");
+      window.history.replaceState({ __NA: true }, "", "/pokedex?gen=1&sort=alphabetical");
       act(() => {
         window.dispatchEvent(new PopStateEvent("popstate"));
       });
@@ -918,7 +920,59 @@ describe("PokedexFiltered - search debounce safety (#2345)", () => {
         scroll: false,
       });
     } finally {
-      window.history.replaceState(null, "", originalUrl);
+      window.history.replaceState({ __NA: true }, "", originalUrl);
+    }
+  });
+
+  it("distinguishes non-popstate history.pushState(null, '', '/pokedex?gen=1') during pending [gen=1, gen=2] from a self-echo so typing bul writes ?q=bul&gen=1", () => {
+    const originalUrl = window.location.href;
+    try {
+      const { clickButtons, deliverParams, typeAndDebounce } = setupOpenPanel();
+
+      // Rapidly click Gen 1 then Gen 2 before either router.replace echoes.
+      clickButtons("Gen 1", "Gen 2");
+      expect(mockReplace).toHaveBeenCalledTimes(2);
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?gen=2", { scroll: false });
+
+      // External history.pushState(null, "", "/pokedex?gen=1") (no popstate event!).
+      act(() => {
+        window.history.pushState(null, "", "/pokedex?gen=1");
+      });
+      deliverParams({ gen: "1" });
+
+      // Typing "bul" must write ?q=bul&gen=1, NOT the cancelled gen=2.
+      typeAndDebounce("bul");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=1", { scroll: false });
+    } finally {
+      window.history.replaceState({ __NA: true }, "", originalUrl);
+    }
+  });
+
+  it("distinguishes external history.replaceState(null, '', '/pokedex?gen=1') from Next.js internal replaceState({ __NA: true }) echoes during pending [gen=1, gen=2]", () => {
+    const originalUrl = window.location.href;
+    try {
+      const { clickButtons, deliverParams, typeAndDebounce } = setupOpenPanel();
+
+      // 1. Next.js internal replaceState({ __NA: true }) for delayed gen=1 echo must NOT overwrite gen=2.
+      clickButtons("Gen 1", "Gen 2");
+      act(() => {
+        window.history.replaceState({ __NA: true }, "", "/pokedex?gen=1");
+      });
+      deliverParams({ gen: "1" });
+      typeAndDebounce("b");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=b&gen=2", { scroll: false });
+
+      // 2. External history.replaceState(null, "", "/pokedex?gen=1") while [gen=1, gen=2] are pending
+      //    must clear cancelled gen=2 and commit gen=1.
+      clickButtons("Gen 1", "Gen 2");
+      act(() => {
+        window.history.replaceState(null, "", "/pokedex?gen=1");
+      });
+      deliverParams({ gen: "1" });
+      typeAndDebounce("bul");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=1", { scroll: false });
+    } finally {
+      window.history.replaceState({ __NA: true }, "", originalUrl);
     }
   });
 });

@@ -10,6 +10,7 @@ import { sortPokemon, parseSort } from "@/lib/pokedex/sort";
 import type { PokedexSortOrder } from "@/lib/pokedex/sort";
 import {
   createPokedexUrlState,
+  getExternalHistoryRestoreSearch,
   reducePokedexUrlState,
   SEARCH_DEBOUNCE_MS,
   type PokedexUrlAction,
@@ -164,14 +165,16 @@ export default function PokedexFiltered({ enrichedPokemon }: Props) {
     dispatchUrlAction({ type: "syncExternal", filters, sort, urlSort });
   }, [dispatchUrlAction, filters, sort, urlSort]);
 
-  // Browser Back/Forward (`popstate`) preempts in-flight `router.replace` calls
-  // in Next.js's action queue. Dispatching an explicit restore clears superseded
-  // `pendingSelfUrls` before `useSearchParams` re-renders so a Back navigation
-  // to a URL colliding with an earlier pending write (e.g. Back to `gen=1`
-  // during pending `[gen=1, gen=2]`) is never mistaken for a self-echo (#2345).
+  // Browser Back/Forward (`popstate`) and external `history.pushState` /
+  // `replaceState` preempt in-flight `router.replace` calls in Next.js's action
+  // queue. Dispatching an explicit restore synchronously clears superseded
+  // `pendingSelfUrls` before `useSearchParams` re-renders so an external
+  // navigation to a URL colliding with an earlier pending write (e.g. Back or
+  // `history.pushState(null, "", "/pokedex?gen=1")` during pending
+  // `[gen=1, gen=2]`) is never mistaken for a delayed self-echo (#2345).
   useEffect(() => {
-    function handlePopState() {
-      const params = new URLSearchParams(window.location.search);
+    function dispatchExternalRestore(search: string) {
+      const params = new URLSearchParams(search);
       const restoredSortParam = params.get("sort");
       const restoredUrlSort = parseSort(restoredSortParam);
       dispatchUrlAction({
@@ -182,9 +185,48 @@ export default function PokedexFiltered({ enrichedPokemon }: Props) {
         isRestore: true,
       });
     }
+
+    function handlePopState() {
+      dispatchExternalRestore(window.location.search);
+    }
+
+    function wrapHistoryMethod(method: "pushState" | "replaceState"): () => void {
+      const prev = window.history[method];
+      const wrapped: typeof prev = function (
+        this: History,
+        data: unknown,
+        unused: string,
+        url?: string | URL | null,
+      ) {
+        // Classify BEFORE calling `prev` because Next.js's own history patch
+        // mutates non-null `data` in place to attach `__NA: true`.
+        const restoreSearch = getExternalHistoryRestoreSearch(
+          method,
+          data,
+          url,
+          window.location.href,
+        );
+        const result = prev.call(this, data, unused, url);
+        if (restoreSearch !== null) {
+          dispatchExternalRestore(restoreSearch);
+        }
+        return result;
+      };
+      window.history[method] = wrapped;
+      return () => {
+        if (window.history[method] === wrapped) {
+          window.history[method] = prev;
+        }
+      };
+    }
+
     window.addEventListener("popstate", handlePopState);
+    const unwrapPush = wrapHistoryMethod("pushState");
+    const unwrapReplace = wrapHistoryMethod("replaceState");
     return () => {
       window.removeEventListener("popstate", handlePopState);
+      unwrapPush();
+      unwrapReplace();
     };
   }, [dispatchUrlAction]);
 

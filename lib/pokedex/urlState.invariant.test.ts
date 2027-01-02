@@ -6,6 +6,7 @@ import { describe, it, expect } from "vitest";
 import {
   buildPokedexUrl,
   createPokedexUrlState,
+  getExternalHistoryRestoreSearch,
   reducePokedexUrlState,
   SEARCH_DEBOUNCE_MS,
   type PokedexUrlAction,
@@ -678,6 +679,39 @@ describe("reducePokedexUrlState - seeded interleaved search/filter/echo/unmount 
     expect(fired.navigateTo).toBe("/pokedex?q=bul&gen=1");
   });
 
+  it("classifies non-popstate history.pushState/replaceState collisions as restores while ignoring Next.js internal replaceState echoes and cross-route writes", () => {
+    const baseHref = "https://example.test/pokedex";
+    // External pushState (null or plain state) and Next.js <Link> pushState to /pokedex -> restore.
+    expect(getExternalHistoryRestoreSearch("pushState", null, "/pokedex?gen=1", baseHref)).toBe("?gen=1");
+    expect(getExternalHistoryRestoreSearch("pushState", { custom: 1 }, "/pokedex?gen=1", baseHref)).toBe("?gen=1");
+    expect(getExternalHistoryRestoreSearch("pushState", { __NA: true }, "/pokedex", baseHref)).toBe("");
+    // External replaceState (null or plain state) -> restore.
+    expect(getExternalHistoryRestoreSearch("replaceState", null, "/pokedex?gen=1", baseHref)).toBe("?gen=1");
+    expect(getExternalHistoryRestoreSearch("replaceState", { custom: 1 }, "?gen=1", baseHref)).toBe("?gen=1");
+    // Next.js internal replaceState commits (__NA / _N) -> NOT a restore (delayed self-echoes stay ignored).
+    expect(getExternalHistoryRestoreSearch("replaceState", { __NA: true }, "/pokedex?gen=1", baseHref)).toBeNull();
+    expect(getExternalHistoryRestoreSearch("replaceState", { _N: true }, "/pokedex?gen=1", baseHref)).toBeNull();
+    // Missing URL, cross-origin, malformed URL, or cross-route navigation -> ignored.
+    expect(getExternalHistoryRestoreSearch("pushState", null, null, baseHref)).toBeNull();
+    expect(getExternalHistoryRestoreSearch("pushState", null, undefined, baseHref)).toBeNull();
+    expect(getExternalHistoryRestoreSearch("pushState", null, "/pokedex/25", baseHref)).toBeNull();
+    expect(getExternalHistoryRestoreSearch("pushState", null, "https://other.test/pokedex?gen=1", baseHref)).toBeNull();
+    expect(getExternalHistoryRestoreSearch("pushState", null, "http://[bad", baseHref)).toBeNull();
+
+    // End-to-end non-popstate pushState(null, "", "/pokedex?gen=1") collision during pending [gen=1, gen=2].
+    const h = createRouterHarness();
+    expect(h.dispatch({ type: "gen", gen: 1 }).navigateTo).toBe("/pokedex?gen=1");
+    expect(h.dispatch({ type: "gen", gen: 2 }).navigateTo).toBe("/pokedex?gen=2");
+    const restoreSearch = getExternalHistoryRestoreSearch("pushState", null, "/pokedex?gen=1", baseHref);
+    expect(restoreSearch).toBe("?gen=1");
+    const parsed = parseUrlParts(`/pokedex${restoreSearch!}`);
+    h.deliverExternal(parsed.filters, parsed.sort, { isRestore: true });
+    expect(h.state.filters.gen).toBe(1);
+    expect(h.state.pendingSelfUrls).toEqual([]);
+    h.dispatch({ type: "query", query: "bul" });
+    expect(h.dispatch({ type: "debounceFire" }).navigateTo).toBe("/pokedex?q=bul&gen=1");
+  });
+
   it("handles high-density repeated-URL collisions with independent delivery indices across 200 seeded sequences", () => {
     const SMALL_GENS = [null, 1, 2, 3] as const;
     let deferredRepeatCount = 0;
@@ -685,6 +719,7 @@ describe("reducePokedexUrlState - seeded interleaved search/filter/echo/unmount 
     let fireToggleDuringQueueCount = 0;
     let externalAfterSettleCount = 0;
     let collidingRestoreDuringQueueCount = 0;
+    let nonPopstatePushCollisionCount = 0;
 
     for (let seed = 1; seed <= 200; seed++) {
       const rng = mulberry32(seed * 104729);
@@ -737,9 +772,10 @@ describe("reducePokedexUrlState - seeded interleaved search/filter/echo/unmount 
           expect(h.state.sort).toBe(oracle.sort);
           expect(h.state.pendingSelfUrls).toEqual(h.routerQueue);
         } else {
-          // History restore (Back/Forward), both while self-navigations are
-          // pending (explicitly colliding with an in-flight URL in routerQueue)
-          // and after the queue has settled.
+          // History restore (popstate Back/Forward) OR non-popstate external
+          // history.pushState(null, "", targetUrl) / history.replaceState(null, "", targetUrl),
+          // both while self-navigations are pending (explicitly colliding with an
+          // in-flight URL in routerQueue) and after the queue has settled.
           const isPending = h.routerQueue.length > 0;
           const targetUrl = isPending
             ? h.routerQueue[Math.floor(rng() * h.routerQueue.length)]!
@@ -751,8 +787,23 @@ describe("reducePokedexUrlState - seeded interleaved search/filter/echo/unmount 
                 );
           if (!isPending && targetUrl === h.currentUrl) continue;
 
+          const useNonPopstateHistoryWrite = isPending && rng() < 0.5;
+          let isRestore = isPending;
+          if (useNonPopstateHistoryWrite) {
+            const method = rng() < 0.5 ? "pushState" : "replaceState";
+            const detected = getExternalHistoryRestoreSearch(
+              method,
+              null,
+              targetUrl,
+              `https://example.test${h.currentUrl}`,
+            );
+            expect(detected).not.toBeNull();
+            isRestore = detected !== null;
+            nonPopstatePushCollisionCount++;
+          }
+
           const { filters: extFilters, sort: extSort } = parseUrlParts(targetUrl);
-          applyExternalAndAssert(h, oracle, extFilters, extSort, { isRestore: isPending });
+          applyExternalAndAssert(h, oracle, extFilters, extSort, { isRestore });
           if (isPending) {
             collidingRestoreDuringQueueCount++;
           } else {
@@ -787,5 +838,6 @@ describe("reducePokedexUrlState - seeded interleaved search/filter/echo/unmount 
     expect(fireToggleDuringQueueCount).toBeGreaterThan(100);
     expect(externalAfterSettleCount).toBeGreaterThan(20);
     expect(collidingRestoreDuringQueueCount).toBeGreaterThan(50);
+    expect(nonPopstatePushCollisionCount).toBeGreaterThan(20);
   });
 });
