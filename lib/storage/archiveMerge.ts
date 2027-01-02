@@ -175,6 +175,12 @@ function cloudRowKey(row: Pick<CloudRow, "card_type" | "subject_key" | "locale">
   return `${row.card_type}:${row.subject_key}:${row.locale ?? "en"}`;
 }
 
+function ownedCloudRowKey(
+  row: Pick<OwnedCloudRow, "user_id" | "card_type" | "subject_key" | "locale">,
+): string {
+  return `${row.user_id ?? ""}\0${cloudRowKey(row)}`;
+}
+
 /**
  * True when `next` is strictly further on than `base` in FSRS progress.
  * Delegates to `isFurtherOn` whenever both cards are sync-safe (single source
@@ -236,14 +242,14 @@ function mergePendingQueueCloudRows(
 ): OwnedCloudRow[] {
   const byKey = new Map<string, OwnedCloudRow>();
   for (const row of currentRows) {
-    const key = cloudRowKey(row);
+    const key = ownedCloudRowKey(row);
     const existing = byKey.get(key);
     if (!existing || isFurtherOn(row, existing)) {
       byKey.set(key, row);
     }
   }
   for (const row of archivedRows) {
-    const key = cloudRowKey(row);
+    const key = ownedCloudRowKey(row);
     const existing = byKey.get(key);
     if (!existing || isFurtherOn(row, existing)) {
       byKey.set(key, row);

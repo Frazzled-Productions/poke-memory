@@ -1895,13 +1895,14 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBeNull();
   });
 
-  it("partial acknowledgement prunes ONLY exact owner revisions from IDB and pending archives while preserving unread, re-graded, failed, and foreign rows (#2479)", async () => {
+  it("partial acknowledgement prunes ONLY exact owner revisions from IDB and pending archives while preserving unread, re-graded, failed, and same-subject foreign rows until each is individually acknowledged (#2479)", async () => {
     const ls = getLs();
     const card7Ack = makeCard(7, 6, "2026-05-11", { scheduledDays: 20 });
     const card7Newer = makeCard(7, 7, "2026-05-11", { scheduledDays: 24 });
     const card10Unread = makeCard(10, 5, "2026-05-10", { scheduledDays: 15 });
     const card11Ack = makeCard(11, 2, "2026-05-11", { scheduledDays: 3 });
     const card12Failed = makeCard(12, 3, "2026-05-11", { scheduledDays: 5 });
+    const foreignCard10 = makeCard(10, 9, "2026-05-11", { scheduledDays: 25 });
     const foreignCard11 = makeCard(11, 2, "2026-05-11", { scheduledDays: 3 });
 
     // Pure edge cases: null, malformed JSON, empty ack, non-archive blob.
@@ -1919,6 +1920,7 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
         { ...toCloudRows([card7Newer])[0], user_id: USER_A },
         { ...toCloudRows([card10Unread])[0], user_id: USER_A },
         { ...toCloudRows([card11Ack])[0], user_id: USER_A },
+        { ...toCloudRows([foreignCard10])[0], user_id: USER_B },
         { ...toCloudRows([foreignCard11])[0], user_id: USER_B },
       ]),
     );
@@ -1938,18 +1940,21 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     // Partial ack: 7 (reps 6) and 11 (reps 2) acknowledged while 12 stays queued.
     await savePendingQueue([card12Failed], { acknowledged: [card7Ack, card11Ack] });
 
-    const idbRows = JSON.parse((await idbGet(KEY_PENDING_GRADE_QUEUE))!) as Array<{
-      subject_key: string;
-      reps: number;
-      user_id?: string;
-    }>;
-    // Exact USER_A card 11 pruned; newer USER_A card 7 (reps 7), unread 10, queued 12, and USER_B 11 preserved!
-    expect(
-      idbRows.map((r) => `${r.user_id}:${r.subject_key}:${r.reps}`).sort(),
-    ).toEqual([
+    const readIdbKeys = async () => {
+      const rows = JSON.parse((await idbGet(KEY_PENDING_GRADE_QUEUE))!) as Array<{
+        subject_key: string;
+        reps: number;
+        user_id?: string;
+      }>;
+      return rows.map((r) => `${r.user_id}:${r.subject_key}:${r.reps}`).sort();
+    };
+
+    // Exact USER_A card 11 pruned; BOTH USER_A:10:5 and USER_B:10:9 survive alongside 7:7, 12:3, and USER_B:11:2!
+    expect(await readIdbKeys()).toEqual([
       `${USER_A}:10:5`,
       `${USER_A}:12:3`,
       `${USER_A}:7:7`,
+      `${USER_B}:10:9`,
       `${USER_B}:11:2`,
     ]);
 
@@ -1959,5 +1964,23 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
       "10",
     ]);
     expect(JSON.parse(lsArchive.idb[KEY_PENDING_GRADE_QUEUE])).toEqual([]);
+
+    // Individually acknowledging USER_A:10:5 removes ONLY USER_A:10:5 and leaves USER_B:10:9 intact.
+    await clearPendingQueue({ acknowledged: [card10Unread] });
+    expect(await readIdbKeys()).toEqual([
+      `${USER_A}:12:3`,
+      `${USER_A}:7:7`,
+      `${USER_B}:10:9`,
+      `${USER_B}:11:2`,
+    ]);
+
+    // Individually acknowledging USER_B:10:9 under USER_B removes ONLY USER_B:10:9 and leaves USER_A rows intact.
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B, archiveRestorePending: true });
+    await clearPendingQueue({ acknowledged: [foreignCard10] });
+    expect(await readIdbKeys()).toEqual([
+      `${USER_A}:12:3`,
+      `${USER_A}:7:7`,
+      `${USER_B}:11:2`,
+    ]);
   });
 });
