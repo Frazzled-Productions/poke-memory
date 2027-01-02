@@ -3,7 +3,8 @@ import type { ReviewableCard } from "@/lib/review/session";
 import { KEY_SYNC_STATUS, KEY_PENDING_GRADE_QUEUE } from "@/lib/storage/keys";
 import { readLocalStorage } from "@/lib/storage/readLocalStorage";
 import { writeLocalStorage } from "@/lib/storage/writeLocalStorage";
-import { idbSet, idbDelete } from "@/lib/idb/db";
+import { idbSet, idbDelete, idbTryUpdate } from "@/lib/idb/db";
+import { mergeArchiveValue } from "@/lib/storage/archiveMerge";
 import { toCloudRows } from "@/lib/sync/cloud";
 
 // Re-export from structuralError.ts so callers that already import from
@@ -240,6 +241,26 @@ function parsePendingQueue(raw: string): ReviewableCard[] {
   );
 }
 
+let unreadIdbQueueOwner: string | null = null;
+
+/**
+ * In-memory companion to `SyncStatus.archiveRestorePending` so an un-reconciled
+ * IndexedDB pending queue stays merge-only in this tab even if `localStorage`
+ * quota prevented persisting the status hint (#2479).
+ */
+export function setUnreadIdbQueueOwner(userId: string | null): void {
+  unreadIdbQueueOwner = userId;
+}
+
+function hasUnreadIdbQueue(status: SyncStatus): boolean {
+  return (
+    status.archiveRestorePending === true ||
+    (unreadIdbQueueOwner !== null &&
+      status.ownerUserId !== null &&
+      unreadIdbQueueOwner === status.ownerUserId)
+  );
+}
+
 /**
  * Persists the pending-grade queue to localStorage AND mirrors it to
  * IndexedDB. The IDB mirror is the source the service worker reads on
@@ -262,8 +283,22 @@ export function savePendingQueue(
   // Fire-and-forget: IDB writes are async; we don't await here to avoid
   // blocking the synchronous enqueue path.
   // Each row names its owner, so the server refuses it under another's cookie.
-  const user_id = loadSyncStatus().ownerUserId ?? undefined;
-  void idbSet(PENDING_QUEUE_KEY, JSON.stringify(toCloudRows(queue).map((row) => ({ ...row, user_id }))));
+  const status = loadSyncStatus();
+  const user_id = status.ownerUserId ?? undefined;
+  const serialized = JSON.stringify(toCloudRows(queue).map((row) => ({ ...row, user_id })));
+  if (hasUnreadIdbQueue(status)) {
+    // An un-reconciled archive restore (e.g. after an IDB queue read failure)
+    // means IndexedDB may still hold unread owner rows not yet in localStorage.
+    // Merge atomically with existing IDB rows (failing closed if unreadable)
+    // rather than blindly replacing them with `idbSet` (#2479).
+    void idbTryUpdate<void>(PENDING_QUEUE_KEY, (currentIdb) => {
+      if (pageIsStale()) return { action: "abort", result: undefined };
+      const merged = mergeArchiveValue(PENDING_QUEUE_KEY, "idb", serialized, currentIdb);
+      return { action: "put", value: merged, result: undefined };
+    });
+    return;
+  }
+  void idbSet(PENDING_QUEUE_KEY, serialized);
 }
 
 /**
@@ -275,6 +310,7 @@ export function savePendingQueue(
  */
 export function clearPendingQueueIdbMirror(): void {
   if (typeof window === "undefined" || pageIsStale()) return;
+  if (hasUnreadIdbQueue(loadSyncStatus())) return;
   void idbDelete(PENDING_QUEUE_KEY);
 }
 
@@ -290,6 +326,9 @@ export function clearPendingQueue(): void {
   } catch {
     // Best effort.
   }
+  // Never wipe an un-reconciled IndexedDB queue while an archive restore is
+  // still pending; unread owner rows must survive until reconciled (#2479).
+  if (hasUnreadIdbQueue(loadSyncStatus())) return;
   // Also clear the IDB mirror so the service worker does not re-replay already-
   // pushed grades on the next Background Sync event.
   void idbDelete(PENDING_QUEUE_KEY);

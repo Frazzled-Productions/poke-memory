@@ -25,6 +25,7 @@ import {
   type ArchiveBlob,
 } from "@/lib/storage/archiveMerge";
 import {
+  clearPendingQueue,
   clearPendingQueueIdbMirror,
   loadPendingQueue,
   savePendingQueue,
@@ -1548,9 +1549,15 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     expect(reducedIdbRows.map((r) => r.subject_key).sort()).toEqual(["10", "7"]);
     expect(reducedIdbRows.every((r) => r.user_id === USER_A)).toBe(true);
 
-    // Enqueue grade 11 via persistence.ts:266 overwriting IDB with only [11] (simulating LS lost or overwritten too).
+    // Enqueue grade 11 (which merges while archiveRestorePending is set), then
+    // also simulate an external overwrite of IDB to only [11] so we prove the
+    // reduced archive itself recovers grade 10 alongside 7 and 11.
     savePendingQueue([newCard11]);
     await new Promise((r) => setTimeout(r, 20));
+    await idbTryPut(
+      KEY_PENDING_GRADE_QUEUE,
+      JSON.stringify([{ ...toCloudRows([newCard11])[0], user_id: USER_A }]),
+    );
     const overwrittenIdb = JSON.parse((await idbGet(KEY_PENDING_GRADE_QUEUE))!) as Array<{ subject_key: string }>;
     expect(overwrittenIdb.map((r) => r.subject_key)).toEqual(["11"]);
 
@@ -1561,6 +1568,95 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
     expect(loadPendingQueue().map((c) => c.subjectKey).sort()).toEqual(["10", "11", "7"]);
     const recoveredIdb = JSON.parse((await idbGet(KEY_PENDING_GRADE_QUEUE))!) as Array<{ subject_key: string }>;
     expect(recoveredIdb.map((r) => r.subject_key).sort()).toEqual(["10", "11", "7"]);
+
+    // Simulated reload: pullAndMerge pushes ALL THREE grades [7, 10, 11] to cloud.
+    mockPushedCards.current = [];
+    mockPushResult.current = "ok";
+    mockPushImpl.current = null;
+    expect(await pullAndMerge({} as DataClient, USER_A)).toBe("ok");
+    expect((mockPushedCards.current as NameReviewCard[]).map((c) => c.subjectKey).sort()).toEqual([
+      "10",
+      "11",
+      "7",
+    ]);
+    expect(loadPendingQueue()).toEqual([]);
+  });
+
+  it("prevents savePendingQueue and clearPendingQueue from overwriting unread IDB grade 10 after both queue reads fail so enqueuing 11, retrying, and reloading preserves all three grades [7, 10, 11] (#2479)", async () => {
+    const ls = getLs();
+    const liveIdbCard10 = makeCard(10, 5, "2026-05-10", { scheduledDays: 15 });
+    const archivedCard7 = makeCard(7, 6, "2026-05-11", { scheduledDays: 20 });
+    const newCard11 = makeCard(11, 2, "2026-05-11", { scheduledDays: 3 });
+
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
+    await saveSession({ cards: [makeCard(7, 2, "2026-05-08")], limits: DEFAULT_LIMITS });
+    // Live device holds grade 10 ONLY in IndexedDB (localStorage pending queue is empty).
+    ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+    await idbTryPut(
+      KEY_PENDING_GRADE_QUEUE,
+      JSON.stringify([{ ...toCloudRows([liveIdbCard10])[0], user_id: USER_A }]),
+    );
+
+    // Archive holds ahead session card 7 (no archived pending queue).
+    const archive: ArchiveBlob = {
+      v: 1,
+      ls: {},
+      idb: {
+        [KEY_REVIEW_SESSION]: JSON.stringify({ cards: [archivedCard7], limits: DEFAULT_LIMITS }),
+      },
+    };
+    await idbTryPut(userArchiveKey(USER_A), JSON.stringify(archive));
+
+    // Fail BOTH IDB queue READ attempts during initial restore/reconcile.
+    const origGet = IDBObjectStore.prototype.get;
+    let queueReadFailures = 0;
+    const getSpy = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+      this: IDBObjectStore,
+      key: IDBValidKey | IDBKeyRange,
+    ) {
+      if (key === KEY_PENDING_GRADE_QUEUE) {
+        queueReadFailures += 1;
+        throw new DOMException("Simulated queue read failure", "UnknownError");
+      }
+      return origGet.call(this, key);
+    });
+
+    try {
+      // guardAccountSwitch still allows normal use while retaining the reduced archive & pending hint.
+      expect(await guardAccountSwitch(USER_A)).toBe(true);
+    } finally {
+      getSpy.mockRestore();
+    }
+    expect(queueReadFailures).toBe(2);
+    expect(loadSyncStatus().archiveRestorePending).toBe(true);
+
+    // Even if clearPendingQueueIdbMirror or clearPendingQueue runs before
+    // reconciliation finishes, unread IDB grade 10 must stay intact.
+    clearPendingQueueIdbMirror();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toContain('"subject_key":"10"');
+
+    const savedLsBeforeClear = loadPendingQueue();
+    clearPendingQueue();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toContain('"subject_key":"10"');
+
+    // Enqueue grade 11 via persistence.ts:266 while unread IDB grade 10 has not yet been reconciled.
+    savePendingQueue([...savedLsBeforeClear, newCard11]);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // IDB must NOT have overwritten unread grade 10 with only [7, 11].
+    const idbAfterEnqueue = JSON.parse((await idbGet(KEY_PENDING_GRADE_QUEUE))!) as Array<{
+      subject_key: string;
+    }>;
+    expect(idbAfterEnqueue.map((r) => r.subject_key).sort()).toEqual(["10", "11", "7"]);
+
+    // Subsequent retry succeeds, drops archive, clears archiveRestorePending, and reconciles all three into both stores.
+    expect(await guardAccountSwitch(USER_A)).toBe(true);
+    expect(ls.getItem(userArchiveKey(USER_A))).toBeNull();
+    expect(await idbGet(userArchiveKey(USER_A))).toBeNull();
+    expect(loadSyncStatus().archiveRestorePending).toBeUndefined();
+    expect(loadPendingQueue().map((c) => c.subjectKey).sort()).toEqual(["10", "11", "7"]);
 
     // Simulated reload: pullAndMerge pushes ALL THREE grades [7, 10, 11] to cloud.
     mockPushedCards.current = [];

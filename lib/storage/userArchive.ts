@@ -45,6 +45,7 @@ import { toCloudRows } from "@/lib/sync/cloud";
 import {
   loadPendingQueue,
   loadSyncStatus,
+  setUnreadIdbQueueOwner,
 } from "@/lib/sync/persistence";
 import {
   KEY_REVIEW_SESSION,
@@ -103,9 +104,10 @@ function parseArchiveBlob(raw: string | null): ArchiveBlob | null {
   }
 }
 
-function setArchiveRestorePending(pending: boolean): void {
+function setArchiveRestorePending(pending: boolean, userId?: string): void {
   try {
     const status = loadSyncStatus();
+    setUnreadIdbQueueOwner(pending ? (userId ?? status.ownerUserId) : null);
     if (Boolean(status.archiveRestorePending) === pending) return;
     // Write directly without dispatching a synthetic KEY_SYNC_STATUS StorageEvent,
     // because restoreUserData runs while KEY_ACCOUNT_SWITCH is still set and an
@@ -446,7 +448,7 @@ export async function restoreUserData(userId: string): Promise<boolean> {
     }
 
     if (!complete) {
-      setArchiveRestorePending(true);
+      setArchiveRestorePending(true, userId);
     }
 
     // Notify same-tab subscribers of the restored data.
@@ -624,7 +626,7 @@ export async function retryPendingArchiveRestore(userId: string): Promise<boolea
     }
 
     // Best-effort shrink to only the keys that still failed.
-    setArchiveRestorePending(true);
+    setArchiveRestorePending(true, userId);
     await writeArchiveBlob(userId, { v: 1, ls: failedLs, idb: failedIdb }, fromIdb);
     return false;
   } catch (e) {
