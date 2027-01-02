@@ -156,12 +156,18 @@ export async function guardAccountSwitch(incomingUserId: string): Promise<boolea
       pending = true;
     }
     if (switchUnderWay() === null && storedOwner() === incomingUserId) {
-      if (!pending) return true;
+      if (!pending) {
+        await mirrorActiveOwnerToIdb(incomingUserId);
+        return true;
+      }
       return guarded(async () => {
         if (switchUnderWay() !== null || storedOwner() !== incomingUserId) {
           return switchTo(incomingUserId);
         }
         await retryPendingArchiveRestore(incomingUserId);
+        if (switchUnderWay() === null && storedOwner() === incomingUserId) {
+          await mirrorActiveOwnerToIdb(incomingUserId);
+        }
         return true;
       });
     }
@@ -204,6 +210,7 @@ async function switchTo(incomingUserId: string): Promise<boolean> {
       if (ownerUserId === null) {
         saveSyncStatus({ ...loadSyncStatus(), ownerUserId: incomingUserId, claimPending: true });
       }
+      await mirrorActiveOwnerToIdb(incomingUserId);
       return true;
     }
 
@@ -270,7 +277,7 @@ async function switchTo(incomingUserId: string): Promise<boolean> {
 
   // Done. Only now may the archive go: a load that resumed would need it again.
   mark(null);
-  mirrorActiveOwnerToIdb(incomingUserId);
+  await mirrorActiveOwnerToIdb(incomingUserId);
   if (restored) await dropArchive(incomingUserId);
   return true;
 }

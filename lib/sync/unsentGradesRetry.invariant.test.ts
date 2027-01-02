@@ -40,6 +40,7 @@ import { DEFAULT_LIMITS, type NameReviewCard } from "@/lib/review/session";
 import { initialReviewState } from "@/lib/srs/scheduler";
 import { __resetForTests, idbGet, idbTryPut } from "@/lib/idb/db";
 import {
+  KEY_ACTIVE_OWNER,
   KEY_GRADE_LOG,
   KEY_PENDING_GRADE_QUEUE,
   KEY_REVIEW_SESSION,
@@ -48,6 +49,9 @@ import {
   KEY_SYNC_STATUS,
   userArchiveKey,
 } from "@/lib/storage/keys";
+import { DB_NAME, DB_VERSION, STORE_KV } from "@/lib/idb/db";
+import { setPageOwner, storedOwner } from "@/lib/sync/deviceOwner";
+import { replayPendingQueueFromSw } from "@/lib/pwa/swSyncReplay";
 import type { DataClient } from "@/lib/db/client";
 import { isFurtherOn, toCloudRows, type CloudRow } from "@/lib/sync/cloud";
 import { cardPushKey } from "@/lib/sync/heldGrade";
@@ -237,6 +241,7 @@ function useRetryHarness(): () => ReturnType<typeof makeStorage> {
     ls = await initRetryHarness();
   });
   afterEach(() => {
+    setPageOwner(undefined as unknown as null);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -251,6 +256,7 @@ describe("issue #2479 - partly restored archive and refused beacon retry", () =>
   });
 
   afterEach(() => {
+    setPageOwner(undefined as unknown as null);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -2072,22 +2078,93 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
       `${USER_B}:11:2`,
     ]);
 
-    // Finally, perform a REAL guardAccountSwitch(USER_B) with zero manual owner reassignment
-    // or manual archive creation: A's archive must never absorb B's rows, and B must receive
-    // and sync [10, 11] cleanly before IDB is deleted.
+    // Finally, perform a REAL guardAccountSwitch(USER_B) following the AuthContext.tsx:86,128-139
+    // lifecycle: tab starts built for USER_A (`setPageOwner(USER_A)`), switches to USER_B while
+    // `pageOwner` is still USER_A, then reloads (`__resetForTests` + `setPageOwner(storedOwner())`
+    // + `guardAccountSwitch(USER_B)`). A's archive must never absorb B's rows, and B-only
+    // background SW replay MUST push [10, 11] BEFORE foreground sync runs!
+    setPageOwner(USER_A);
+    expect(await idbGet(KEY_ACTIVE_OWNER)).toBe(USER_A);
     expect(await guardAccountSwitch(USER_B)).toBe(true);
     const archivedA = ls.getItem(userArchiveKey(USER_A)) ?? (await idbGet(userArchiveKey(USER_A)));
     expect(archivedA).not.toBeNull();
     expect(archivedA).not.toContain(USER_B);
     expect(loadPendingQueue().map((c) => c.subjectKey).sort()).toEqual(["10", "11"]);
 
-    mockCloudRows.current = [];
+    // Simulate reload for B (AuthContext.tsx:86,128,136).
+    await __resetForTests();
+    setPageOwner(storedOwner());
+    expect(await guardAccountSwitch(USER_B)).toBe(true);
+
+    const runSwReplay = async (
+      fetchImpl: (input: string, init?: RequestInit) => Promise<Response>,
+    ) => {
+      const rawDb = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      try {
+        await replayPendingQueueFromSw({
+          openIdb: async () => rawDb,
+          storeName: STORE_KV,
+          queueKey: KEY_PENDING_GRADE_QUEUE,
+          activeOwnerKey: KEY_ACTIVE_OWNER,
+          fetchImpl,
+        });
+      } finally {
+        rawDb.close();
+      }
+    };
+
+    // Run SW background replay BEFORE foreground pullAndMerge(USER_B): active owner in IDB
+    // MUST be USER_B so SW pushes ONLY B's [10, 11] (not 0 requests due to stale USER_A mirror!).
+    const swPosted: Array<{ user_id?: string; subject_key: string }> = [];
+    const swFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as {
+        cards: Array<{ user_id?: string; subject_key: string }>;
+      };
+      swPosted.push(...body.cards);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    await runSwReplay(swFetch);
+    expect(swFetch).toHaveBeenCalledOnce();
+    expect(swPosted.map((c) => `${c.user_id}:${c.subject_key}`).sort()).toEqual([
+      `${USER_B}:10`,
+      `${USER_B}:11`,
+    ]);
+    expect(await readIdbKeys()).toBeNull();
+
+    // Also verify same-owner reload repairs a stale KEY_ACTIVE_OWNER mirror before SW replay!
+    await idbTryPut(KEY_ACTIVE_OWNER, USER_A);
+    await idbTryPut(
+      KEY_PENDING_GRADE_QUEUE,
+      JSON.stringify([{ ...toCloudRows([foreignCard10])[0], user_id: USER_B }]),
+    );
+    expect(await guardAccountSwitch(USER_B)).toBe(true);
+    expect(await idbGet(KEY_ACTIVE_OWNER)).toBe(USER_B);
+
+    const repairPosted: Array<{ user_id?: string; subject_key: string }> = [];
+    await runSwReplay(
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as {
+          cards: Array<{ user_id?: string; subject_key: string }>;
+        };
+        repairPosted.push(...body.cards);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }),
+    );
+    expect(repairPosted.map((c) => `${c.user_id}:${c.subject_key}`)).toEqual([`${USER_B}:10`]);
+    expect(await readIdbKeys()).toBeNull();
+
+    // Foreground pullAndMerge(USER_B) afterwards confirms [10, 11] from cloud with zero duplicate pushes.
+    mockCloudRows.current = [
+      makeCloudRow(10, 9, "2026-05-11", { scheduledDays: 25 }),
+      makeCloudRow(11, 2, "2026-05-11", { scheduledDays: 3 }),
+    ];
     mockPushedCards.current = [];
     expect(await pullAndMerge({} as DataClient, USER_B)).toBe("ok");
-    expect((mockPushedCards.current as NameReviewCard[]).map((c) => c.subjectKey).sort()).toEqual([
-      "10",
-      "11",
-    ]);
+    expect(mockPushedCards.current).toEqual([]);
     expect(loadPendingQueue()).toEqual([]);
     expect(await readIdbKeys()).toBeNull();
   });

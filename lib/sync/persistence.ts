@@ -1,4 +1,4 @@
-import { pageIsStale } from "@/lib/sync/deviceOwner";
+import { pageIsStale, storedOwner, switchUnderWay } from "@/lib/sync/deviceOwner";
 import type { ReviewableCard } from "@/lib/review/session";
 import {
   KEY_ACTIVE_OWNER,
@@ -254,13 +254,25 @@ function parsePendingQueue(raw: string): ReviewableCard[] {
 /**
  * Mirrors the active device owner ID into IndexedDB so the service worker's
  * Background Sync replay can send only the active owner's pending grades
- * without accessing `localStorage` (#2479). Best-effort; no-ops in SSR or
- * browsers without IndexedDB.
+ * without accessing `localStorage` (#2479). Checks authoritative device
+ * ownership (`switchUnderWay() === null && storedOwner() === ownerUserId`)
+ * rather than `pageIsStale()` so a tab that just completed an account switch
+ * can update the mirror before reloading while stale tabs can never overwrite
+ * it. Best-effort; no-ops in SSR or browsers without IndexedDB.
  */
-export function mirrorActiveOwnerToIdb(ownerUserId: string): void {
-  if (typeof window === "undefined" || typeof indexedDB === "undefined" || pageIsStale()) return;
-  void idbTryUpdate<void>(KEY_ACTIVE_OWNER, (current) => {
-    if (pageIsStale()) return { action: "abort", result: undefined };
+export async function mirrorActiveOwnerToIdb(ownerUserId: string): Promise<void> {
+  if (
+    typeof window === "undefined" ||
+    typeof indexedDB === "undefined" ||
+    switchUnderWay() !== null ||
+    storedOwner() !== ownerUserId
+  ) {
+    return;
+  }
+  await idbTryUpdate<void>(KEY_ACTIVE_OWNER, (current) => {
+    if (switchUnderWay() !== null || storedOwner() !== ownerUserId) {
+      return { action: "abort", result: undefined };
+    }
     if (current === ownerUserId) return { action: "keep", result: undefined };
     return { action: "put", value: ownerUserId, result: undefined };
   });
@@ -379,7 +391,7 @@ export function savePendingQueue(
   // Each row names its owner, so the server refuses it under another's cookie.
   const status = loadSyncStatus();
   if (status.ownerUserId !== null) {
-    mirrorActiveOwnerToIdb(status.ownerUserId);
+    void mirrorActiveOwnerToIdb(status.ownerUserId);
   }
   const user_id = status.ownerUserId ?? undefined;
   const serialized = JSON.stringify(toCloudRows(queue).map((row) => ({ ...row, user_id })));
