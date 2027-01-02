@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 import {
   isSyncSafe,
+  hasCloudData,
   pullSession,
   pushSession,
   pushSingleCard,
@@ -16,7 +17,8 @@ import {
 import type { ReviewableCard } from "@/lib/review/session";
 import type { CloudRow, SeedOpts } from "./cloud";
 import type { SeedPokemon, EvolutionCard } from "@/lib/pokemon/seed";
-import type { DataClientError } from "@/lib/db/client";
+import type { DataClient, DataClientError } from "@/lib/db/client";
+import { createRng } from "@/lib/testing/property";
 
 // Minimal ReviewableCard factory for sync tests.
 // Only the fields relevant to isSyncSafe and sync are set.
@@ -1346,5 +1348,119 @@ describe("buildBeaconPayload (#2052)", () => {
     const payload = await body(buildBeaconPayload([makeCard(1, "2026-05-01", null)], [entry]));
     expect(payload.cards).toEqual([]);
     expect(payload.gradeLog).toEqual([entry]);
+  });
+});
+
+describe("hasCloudData (#2335)", () => {
+  function makeCountClient(
+    respond: () => Promise<{ count: unknown; error: DataClientError | null }>,
+  ): DataClient {
+    const builder = {
+      select: () => builder,
+      eq: () => builder,
+      limit: () => respond(),
+    };
+    return { from: () => builder } as unknown as DataClient;
+  }
+
+  it("returns true when the count query succeeds with >= 1 row and false when it succeeds with 0 rows", async () => {
+    const nonEmpty = makeCountClient(async () => ({ count: 3, error: null }));
+    expect(await hasCloudData(nonEmpty, "u1")).toBe(true);
+
+    const empty = makeCountClient(async () => ({ count: 0, error: null }));
+    expect(await hasCloudData(empty, "u1")).toBe(false);
+  });
+
+  it("returns null (not false) when the query returns an error, throws, or yields a non-numeric count", async () => {
+    const errClient = makeCountClient(async () => ({
+      count: null,
+      error: { code: "NETWORK_ERROR", message: "offline", details: null, hint: null },
+    }));
+    expect(await hasCloudData(errClient, "u1")).toBeNull();
+
+    const httpErrWithCount = makeCountClient(async () => ({
+      count: 0,
+      error: { code: "HTTP_500", message: "server error", details: null, hint: null },
+    }));
+    expect(await hasCloudData(httpErrWithCount, "u1")).toBeNull();
+
+    const nullCount = makeCountClient(async () => ({ count: null, error: null }));
+    expect(await hasCloudData(nullCount, "u1")).toBeNull();
+
+    const throwing = makeCountClient(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    expect(await hasCloudData(throwing, "u1")).toBeNull();
+  });
+
+  it("returns null (never false) for negative, fractional, non-finite, and unsafe-integer counts (#2335)", async () => {
+    for (const invalidCount of [
+      -1,
+      -42,
+      -0.5,
+      0.5,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+      Number.MIN_SAFE_INTEGER - 1,
+    ]) {
+      const client = makeCountClient(async () => ({ count: invalidCount, error: null }));
+      expect(await hasCloudData(client, "u1")).toBeNull();
+    }
+
+    const maxSafe = makeCountClient(async () => ({ count: Number.MAX_SAFE_INTEGER, error: null }));
+    expect(await hasCloudData(maxSafe, "u1")).toBe(true);
+  });
+
+  it("never misclassifies any error, exception, or invalid count as an empty cloud across 1,000 seeded responses", async () => {
+    const rng = createRng(2335_2026);
+    const ERROR_CODES = ["NETWORK_ERROR", "HTTP_500", "HTTP_502", "HTTP_401", "PGRST301", "42P01"] as const;
+    const COUNTS: readonly unknown[] = [
+      null,
+      undefined,
+      NaN,
+      Infinity,
+      -Infinity,
+      "1",
+      -1,
+      -5,
+      -0.5,
+      0.5,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1,
+      Number.MIN_SAFE_INTEGER - 1,
+      0,
+      1,
+      2,
+      50,
+      1025,
+      Number.MAX_SAFE_INTEGER,
+    ];
+
+    for (let i = 0; i < 1000; i++) {
+      const shouldThrow = rng.bool();
+      const hasError = rng.bool();
+      const count = rng.pick(COUNTS);
+      const code = rng.pick(ERROR_CODES);
+
+      const client = makeCountClient(async () => {
+        if (shouldThrow) throw new Error(`boom-${code}`);
+        return {
+          count,
+          error: hasError ? { code, message: "fail", details: null, hint: null } : null,
+        };
+      });
+
+      const result = await hasCloudData(client, "u1");
+      const validNonNegativeSafeInt =
+        typeof count === "number" && Number.isSafeInteger(count) && count >= 0;
+      if (shouldThrow || hasError || !validNonNegativeSafeInt) {
+        expect(result).toBeNull();
+      } else {
+        expect(result).toBe(count > 0);
+      }
+    }
   });
 });

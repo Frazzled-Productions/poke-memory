@@ -120,6 +120,10 @@ export default function CallbackCompletePage() {
       let cloudRows: CloudRow[] | null = null;
       try {
         const hasCloud = await hasCloudData(db, user.id);
+        if (hasCloud === null) {
+          if (!cancelled) setStatus({ kind: "error" });
+          return;
+        }
         if (hasCloud) {
           cloudRows = await pullSession(db, user.id);
           if (cloudRows === null) {
