@@ -339,25 +339,35 @@ describe("savePendingQueue IDB format (BLOCKER 1 - storage contract)", () => {
   });
 
   it("writes CloudRow[] (snake_case) to IDB, not ReviewableCard[] (camelCase)", async () => {
-    // Capture the idbSet call via module mock.
-    const idbSetMock = vi.fn().mockResolvedValue(undefined);
+    // Capture the idbTryUpdate put value via module mock.
+    let capturedValue: string | null = null;
+    const idbTryUpdateMock = vi.fn(
+      async (
+        _key: string,
+        compute: (
+          current: string | null,
+        ) => { action: string; value?: string; result: unknown },
+      ) => {
+        const outcome = compute(null);
+        if (outcome.action === "put" && typeof outcome.value === "string") {
+          capturedValue = outcome.value;
+        }
+        return { status: "ok" as const, result: outcome.result };
+      },
+    );
     vi.doMock("@/lib/idb/db", () => ({
-      idbSet: idbSetMock,
-      idbDelete: vi.fn().mockResolvedValue(undefined),
+      idbTryUpdate: idbTryUpdateMock,
     }));
 
     // Dynamically re-import persistence after the mock is in place.
     const { savePendingQueue } = await import("./persistence");
 
     const card = makeCard(42, { cardType: "evolution" });
-    savePendingQueue([card]);
+    await savePendingQueue([card]);
 
-    // Give the fire-and-forget idbSet a tick to be called.
-    await new Promise((r) => setTimeout(r, 0));
-
-    expect(idbSetMock).toHaveBeenCalledOnce();
-    const [, serialised] = idbSetMock.mock.calls[0] as [string, string];
-    const written = JSON.parse(serialised) as unknown[];
+    expect(idbTryUpdateMock).toHaveBeenCalledOnce();
+    expect(capturedValue).not.toBeNull();
+    const written = JSON.parse(capturedValue!) as unknown[];
 
     // Must be an array of cloud rows.
     expect(Array.isArray(written)).toBe(true);

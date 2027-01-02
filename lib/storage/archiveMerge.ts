@@ -641,3 +641,25 @@ export function pruneAcknowledgedArchiveBlobRaw(
   if (!changed) return null;
   return JSON.stringify({ v: 1, ls: nextLs, idb: nextIdb } satisfies ArchiveBlob);
 }
+
+/**
+ * Replaces or clears ONLY the active owner's rows in an IndexedDB
+ * `OwnedCloudRow[]` pending-grade queue, preserving every foreign-owner row.
+ * When `nextOwnerRowsJson` is `null` (clear path) and zero rows remain across
+ * all owners, returns `null` so the caller deletes the IndexedDB key (#2479).
+ */
+export function replaceOwnerCloudRowsRaw(
+  currentRaw: string | null,
+  ownerUserId: string | null,
+  nextOwnerRowsJson: string | null,
+): string | null {
+  const currentRows = currentRaw === null ? [] : (parseCloudRowList(currentRaw) ?? []);
+  const foreignRows = currentRows.filter(
+    (row) => row.user_id !== undefined && row.user_id !== ownerUserId,
+  );
+  if (nextOwnerRowsJson === null) {
+    return foreignRows.length === 0 ? null : JSON.stringify(foreignRows);
+  }
+  const nextOwnerRows = parseCloudRowList(nextOwnerRowsJson) ?? [];
+  return JSON.stringify(mergePendingQueueCloudRows(nextOwnerRows, foreignRows));
+}

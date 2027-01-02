@@ -1983,4 +1983,113 @@ describe("issue #2479 - race conditions, read-error fail-closed, and malformed s
       `${USER_B}:11:2`,
     ]);
   });
+
+  it("scopes IDB clears and replacement saves to the active owner after archiveRestorePending clears so foreign owner B retains grades 10 and 11 until B syncs (#2479)", async () => {
+    const ls = getLs();
+    const card7Ack = makeCard(7, 6, "2026-05-11", { scheduledDays: 20 });
+    const card7Newer = makeCard(7, 7, "2026-05-11", { scheduledDays: 24 });
+    const card10Unread = makeCard(10, 5, "2026-05-10", { scheduledDays: 15 });
+    const card11Ack = makeCard(11, 2, "2026-05-11", { scheduledDays: 3 });
+    const card12Failed = makeCard(12, 3, "2026-05-11", { scheduledDays: 5 });
+    const card13New = makeCard(13, 1, "2026-05-11", { scheduledDays: 2 });
+    const foreignCard10 = makeCard(10, 9, "2026-05-11", { scheduledDays: 25 });
+    const foreignCard11 = makeCard(11, 2, "2026-05-11", { scheduledDays: 3 });
+
+    const readIdbKeys = async () => {
+      const raw = await idbGet(KEY_PENDING_GRADE_QUEUE);
+      if (raw === null) return null;
+      const rows = JSON.parse(raw) as Array<{
+        subject_key: string;
+        reps: number;
+        user_id?: string;
+      }>;
+      return rows.map((r) => `${r.user_id}:${r.subject_key}:${r.reps}`).sort();
+    };
+
+    // Reproduce exact post-partial-ack state from line 1966.
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_A, archiveRestorePending: true });
+    await idbTryPut(
+      KEY_PENDING_GRADE_QUEUE,
+      JSON.stringify([
+        { ...toCloudRows([card7Newer])[0], user_id: USER_A },
+        { ...toCloudRows([card10Unread])[0], user_id: USER_A },
+        { ...toCloudRows([card11Ack])[0], user_id: USER_A },
+        { ...toCloudRows([foreignCard10])[0], user_id: USER_B },
+        { ...toCloudRows([foreignCard11])[0], user_id: USER_B },
+      ]),
+    );
+    ls.setItem(
+      userArchiveKey(USER_A),
+      JSON.stringify({
+        v: 1,
+        ls: { [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([card11Ack, card10Unread]) },
+        idb: {
+          [KEY_PENDING_GRADE_QUEUE]: JSON.stringify([
+            { ...toCloudRows([card11Ack])[0], user_id: USER_A },
+          ]),
+        },
+      } satisfies ArchiveBlob),
+    );
+    await savePendingQueue([card12Failed], { acknowledged: [card7Ack, card11Ack] });
+
+    // Reset IDB connection (simulating reload), reconcile A via guardAccountSwitch(A),
+    // then run pullAndMerge(A) with an empty incremental pull.
+    await __resetForTests();
+    expect(await guardAccountSwitch(USER_A)).toBe(true);
+    expect(loadSyncStatus().archiveRestorePending).toBeUndefined();
+
+    mockCloudRows.current = [];
+    mockPushedCards.current = [];
+    mockPushResult.current = "ok";
+    mockPushImpl.current = null;
+    expect(await pullAndMerge({} as DataClient, USER_A)).toBe("ok");
+
+    // Only A's grades 12, 10, and 7 were pushed; clearPendingQueue MUST preserve B's 10 and 11!
+    expect((mockPushedCards.current as NameReviewCard[]).map((c) => c.subjectKey).sort()).toEqual([
+      "10",
+      "12",
+      "7",
+    ]);
+    expect(loadPendingQueue()).toEqual([]);
+    expect(await readIdbKeys()).toEqual([
+      `${USER_B}:10:9`,
+      `${USER_B}:11:2`,
+    ]);
+
+    // Replacement savePendingQueue under A (with archiveRestorePending cleared) MUST ALSO preserve B's rows!
+    await savePendingQueue([card13New]);
+    expect(await readIdbKeys()).toEqual([
+      `${USER_A}:13:1`,
+      `${USER_B}:10:9`,
+      `${USER_B}:11:2`,
+    ]);
+
+    // clearPendingQueueIdbMirror under A MUST ALSO drop only A's row and preserve B's rows!
+    clearPendingQueueIdbMirror();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await readIdbKeys()).toEqual([
+      `${USER_B}:10:9`,
+      `${USER_B}:11:2`,
+    ]);
+
+    // Finally, when B reconciles and completes its own sync, B pushes [10, 11] and IDB is deleted cleanly.
+    saveSyncStatus({ ...loadSyncStatus(), ownerUserId: USER_B, archiveRestorePending: true });
+    ls.removeItem(KEY_PENDING_GRADE_QUEUE);
+    ls.setItem(
+      userArchiveKey(USER_B),
+      JSON.stringify({ v: 1, ls: {}, idb: { [KEY_PENDING_GRADE_QUEUE]: "[]" } } satisfies ArchiveBlob),
+    );
+    expect(await guardAccountSwitch(USER_B)).toBe(true);
+    expect(loadPendingQueue().map((c) => c.subjectKey).sort()).toEqual(["10", "11"]);
+
+    mockCloudRows.current = [];
+    mockPushedCards.current = [];
+    expect(await pullAndMerge({} as DataClient, USER_B)).toBe("ok");
+    expect((mockPushedCards.current as NameReviewCard[]).map((c) => c.subjectKey).sort()).toEqual([
+      "10",
+      "11",
+    ]);
+    expect(loadPendingQueue()).toEqual([]);
+    expect(await readIdbKeys()).toBeNull();
+  });
 });

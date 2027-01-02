@@ -7,11 +7,12 @@ import {
 } from "@/lib/storage/keys";
 import { readLocalStorage } from "@/lib/storage/readLocalStorage";
 import { writeLocalStorage } from "@/lib/storage/writeLocalStorage";
-import { idbSet, idbDelete, idbTryUpdate } from "@/lib/idb/db";
+import { idbTryUpdate } from "@/lib/idb/db";
 import {
   mergeArchiveValue,
   pruneAcknowledgedArchiveBlobRaw,
   pruneAcknowledgedCloudRowsRaw,
+  replaceOwnerCloudRowsRaw,
 } from "@/lib/storage/archiveMerge";
 import { toCloudRows } from "@/lib/sync/cloud";
 
@@ -322,6 +323,22 @@ async function updateUnreadIdbQueue(
   }
 }
 
+async function replaceOwnerIdbQueue(
+  ownerUserId: string | null,
+  nextOwnerRowsJson: string | null,
+): Promise<void> {
+  await idbTryUpdate<void>(PENDING_QUEUE_KEY, (currentIdb) => {
+    if (pageIsStale()) return { action: "abort", result: undefined };
+    const nextRaw = replaceOwnerCloudRowsRaw(currentIdb, ownerUserId, nextOwnerRowsJson);
+    if (nextRaw === null) {
+      return currentIdb === null
+        ? { action: "keep", result: undefined }
+        : { action: "delete", result: undefined };
+    }
+    return { action: "put", value: nextRaw, result: undefined };
+  });
+}
+
 /**
  * Persists the pending-grade queue to localStorage AND mirrors it to
  * IndexedDB. The IDB mirror is the source the service worker reads on
@@ -351,11 +368,12 @@ export function savePendingQueue(
     // An un-reconciled archive restore (e.g. after an IDB queue read or archive
     // lookup failure) means IndexedDB may still hold unread owner rows not yet
     // in localStorage. Merge atomically with existing IDB rows (pruning ONLY
-    // exact acknowledged revisions when supplied) rather than blindly replacing
-    // them with `idbSet` (#2479).
+    // exact acknowledged revisions when supplied) rather than replacing them (#2479).
     return updateUnreadIdbQueue(status, serialized, options?.acknowledged);
   }
-  return idbSet(PENDING_QUEUE_KEY, serialized);
+  // Scope replacement writes to the active owner so any foreign-owner rows in
+  // the IndexedDB mirror remain intact until their own account syncs (#2479).
+  return replaceOwnerIdbQueue(status.ownerUserId, serialized);
 }
 
 /**
@@ -367,8 +385,9 @@ export function savePendingQueue(
  */
 export function clearPendingQueueIdbMirror(): void {
   if (typeof window === "undefined" || pageIsStale()) return;
-  if (hasUnreadIdbQueue(loadSyncStatus())) return;
-  void idbDelete(PENDING_QUEUE_KEY);
+  const status = loadSyncStatus();
+  if (hasUnreadIdbQueue(status)) return;
+  void replaceOwnerIdbQueue(status.ownerUserId, null);
 }
 
 /**
@@ -394,7 +413,7 @@ export function clearPendingQueue(
     if (!options?.acknowledged || options.acknowledged.length === 0) return Promise.resolve();
     return updateUnreadIdbQueue(status, null, options.acknowledged);
   }
-  // Also clear the IDB mirror so the service worker does not re-replay already-
-  // pushed grades on the next Background Sync event.
-  return idbDelete(PENDING_QUEUE_KEY);
+  // Scope mirror clears to the active owner so foreign-owner rows survive
+  // until their own sync; delete the key once zero rows remain (#2479).
+  return replaceOwnerIdbQueue(status.ownerUserId, null);
 }

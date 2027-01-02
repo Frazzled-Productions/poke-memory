@@ -340,6 +340,7 @@ export async function idbTryUpdate<T>(
     current: string | null,
   ) =>
     | { action: "put"; value: string; result: T }
+    | { action: "delete"; result: T }
     | { action: "keep"; result: T }
     | { action: "abort"; result: T },
 ): Promise<IdbTryUpdateResult<T>> {
@@ -373,6 +374,8 @@ export async function idbTryUpdate<T>(
     }
     if (outcome.action === "put") {
       await tx.store.put(outcome.value, key);
+    } else if (outcome.action === "delete") {
+      await tx.store.delete(key);
     }
     await done;
     return { status: "ok", result: outcome.result };
