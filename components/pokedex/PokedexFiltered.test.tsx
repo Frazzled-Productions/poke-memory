@@ -83,6 +83,7 @@ vi.mock("@/components/pokedex/PokedexFilterBar", () => ({
       />
       <button onClick={() => onTypeToggle("fire")}>Toggle Fire</button>
       <button onClick={() => onGenChange(1)}>Gen 1</button>
+      <button onClick={() => onGenChange(2)}>Gen 2</button>
       <button onClick={() => onGenChange(null)}>All Gens</button>
       <button onClick={onAlternateFormsToggle}>Has Forms</button>
       <button onClick={() => onMasteryChange("mastered")}>Mastered</button>
@@ -691,6 +692,288 @@ describe("PokedexFiltered - search debounce safety (#2345)", () => {
     });
 
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it("ignores a delayed stale router rerender (q=b) after Fire is selected and preserves type=fire on the next debounce", () => {
+    const { rerender } = renderWithIntl(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    act(() => {
+      screen.getByRole("button", { name: /Filters/i }).click();
+    });
+    const input = screen.getByLabelText("filter-query") as HTMLInputElement;
+
+    // 1. Type "b" and let debounce fire (router has not rerendered yet).
+    act(() => {
+      fireEvent.change(input, { target: { value: "b" } });
+      vi.advanceTimersByTime(150);
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=b", { scroll: false });
+
+    // 2. Before q=b echoes, type "bu", select Fire, then type "bul".
+    act(() => {
+      fireEvent.change(input, { target: { value: "bu" } });
+      screen.getByRole("button", { name: "Toggle Fire" }).click();
+      fireEvent.change(input, { target: { value: "bul" } });
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bu&type=fire", { scroll: false });
+
+    // 3. Delayed router finally delivers the stale q=b URL before "bul" debounce fires.
+    setSearchParams({ q: "b" });
+    rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    // 4. Advance past debounce: emitted URL must keep type=fire alongside q=bul.
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&type=fire", { scroll: false });
+  });
+
+  it("still applies genuine external URL changes after self-navigations settle", () => {
+    const { rerender } = renderWithIntl(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    act(() => {
+      screen.getByRole("button", { name: /Filters/i }).click();
+    });
+    const input = screen.getByLabelText("filter-query") as HTMLInputElement;
+
+    // Type "b", debounce fires, and its own echo arrives cleanly.
+    act(() => {
+      fireEvent.change(input, { target: { value: "b" } });
+      vi.advanceTimersByTime(150);
+    });
+    setSearchParams({ q: "b" });
+    rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    // Genuine external navigation (e.g. external link / browser back to gen=2).
+    setSearchParams({ gen: "2" });
+    rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    act(() => {
+      fireEvent.change(input, { target: { value: "bul" } });
+      vi.advanceTimersByTime(150);
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=2", { scroll: false });
+  });
+
+  it("ignores delayed stale q=b echo even after sticky localStorage sort changed to alphabetical", () => {
+    const { rerender } = renderWithIntl(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    act(() => {
+      screen.getByRole("button", { name: /Filters/i }).click();
+    });
+    const input = screen.getByLabelText("filter-query") as HTMLInputElement;
+
+    act(() => {
+      fireEvent.change(input, { target: { value: "b" } });
+      vi.advanceTimersByTime(150);
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=b", { scroll: false });
+
+    act(() => {
+      fireEvent.change(input, { target: { value: "bu" } });
+      screen.getByRole("button", { name: "Toggle Fire" }).click();
+      screen.getByRole("button", { name: "Sort Alphabetical" }).click();
+      fireEvent.change(input, { target: { value: "bul" } });
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bu&type=fire&sort=alphabetical", {
+      scroll: false,
+    });
+
+    // Delayed q=b arrives with no sort param while localStorage holds "alphabetical".
+    setSearchParams({ q: "b" });
+    rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&type=fire&sort=alphabetical", {
+      scroll: false,
+    });
+  });
+
+  function setupOpenPanel() {
+    const view = renderWithIntl(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+    act(() => {
+      screen.getByRole("button", { name: /Filters/i }).click();
+    });
+    const input = screen.getByLabelText("filter-query") as HTMLInputElement;
+    const clickButtons = (...names: string[]) => {
+      act(() => {
+        for (const name of names) {
+          screen.getByRole("button", { name }).click();
+        }
+      });
+    };
+    const deliverParams = (params: Record<string, string>) => {
+      setSearchParams(params);
+      view.rerender(<PokedexFiltered enrichedPokemon={SAMPLE} />);
+    };
+    const typeAndDebounce = (value: string) => {
+      act(() => {
+        fireEvent.change(input, { target: { value } });
+        vi.advanceTimersByTime(150);
+      });
+    };
+    return { clickButtons, deliverParams, typeAndDebounce };
+  }
+
+  it("serialises repeated gen 1 -> 2 -> 1 writes, settles cleanly, and applies a subsequent genuine Back to gen=2", () => {
+    const { clickButtons, deliverParams, typeAndDebounce } = setupOpenPanel();
+
+    // Rapidly click Gen 1, Gen 2, Gen 1 before router rerenders: the duplicate
+    // gen=1 is serialised rather than enqueuing an ambiguous duplicate write.
+    clickButtons("Gen 1", "Gen 2", "Gen 1");
+    expect(mockReplace).toHaveBeenCalledTimes(2);
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?gen=2", { scroll: false });
+
+    // Router coalesces [1, 2] to gen=2 -> flushes deferred /pokedex?gen=1.
+    deliverParams({ gen: "2" });
+    expect(mockReplace).toHaveBeenCalledTimes(3);
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?gen=1", { scroll: false });
+
+    // Router delivers flushed gen=1 -> settled cleanly; genuine Back to gen=2 MUST apply.
+    deliverParams({ gen: "1" });
+    deliverParams({ gen: "2" });
+    typeAndDebounce("bul");
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=2", { scroll: false });
+  });
+
+  it("preserves type=fire when gen 1 -> 2 -> 1 delivers the first 1 before Fire is toggled and delayed 2 arrives", () => {
+    const { clickButtons, deliverParams, typeAndDebounce } = setupOpenPanel();
+
+    clickButtons("Gen 1", "Gen 2", "Gen 1");
+    deliverParams({ gen: "1" });
+    clickButtons("Toggle Fire");
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?type=fire&gen=1", { scroll: false });
+
+    // Delayed gen=2 echo arrives and must not clobber type=fire.
+    deliverParams({ gen: "2" });
+    typeAndDebounce("bul");
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&type=fire&gen=1", { scroll: false });
+  });
+
+  it("preserves type=fire when gen 1 -> 2 -> 1 -> 2 skips the first 1 and Fire is toggled after the first 2", () => {
+    const { clickButtons, deliverParams, typeAndDebounce } = setupOpenPanel();
+
+    clickButtons("Gen 1", "Gen 2", "Gen 1", "Gen 2");
+    expect(mockReplace).toHaveBeenCalledTimes(2);
+
+    // Router skips gen=1 and delivers gen=2, then user toggles Fire and types "bul".
+    deliverParams({ gen: "2" });
+    clickButtons("Toggle Fire");
+    typeAndDebounce("bul");
+    expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&type=fire&gen=2", { scroll: false });
+  });
+
+  it("distinguishes browser Back to gen=1 during pending [gen=1, gen=2] from a self-echo so typing bul writes ?q=bul&gen=1", () => {
+    const originalUrl = window.location.href;
+    try {
+      const { clickButtons, deliverParams, typeAndDebounce } = setupOpenPanel();
+
+      // Rapidly click Gen 1 then Gen 2 before either router.replace echoes.
+      clickButtons("Gen 1", "Gen 2");
+      expect(mockReplace).toHaveBeenCalledTimes(2);
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?gen=2", { scroll: false });
+
+      // Browser Back restores /pokedex?gen=1 while [gen=1, gen=2] are pending.
+      // Pass { __NA: true } so the test's URL setup mimics the browser's own
+      // history traversal rather than an external JS replaceState call.
+      window.history.replaceState({ __NA: true }, "", "/pokedex?gen=1");
+      act(() => {
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      // Immediately typing before useSearchParams commits must already see gen=1
+      // (proving handlePopState dispatched isRestore: true rather than consuming gen=1 as an echo).
+      typeAndDebounce("b");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=b&gen=1", { scroll: false });
+
+      // Router delivers gen=1 after Back, then typing "bul" must still commit gen=1.
+      deliverParams({ gen: "1" });
+      typeAndDebounce("bul");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=1", { scroll: false });
+    } finally {
+      window.history.replaceState({ __NA: true }, "", originalUrl);
+    }
+  });
+
+  it("handles browser Back to the already-committed gen=1 and explicit sort when a pending gen=2 was cancelled", () => {
+    const originalUrl = window.location.href;
+    try {
+      setSearchParams({ gen: "1", sort: "alphabetical" });
+      window.history.replaceState({ __NA: true }, "", "/pokedex?gen=1&sort=alphabetical");
+      const { clickButtons, typeAndDebounce } = setupOpenPanel();
+
+      // Click Gen 2 (in flight; useSearchParams still holds gen=1&sort=alphabetical), then Back.
+      clickButtons("Gen 2");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?gen=2&sort=alphabetical", {
+        scroll: false,
+      });
+
+      window.history.replaceState({ __NA: true }, "", "/pokedex?gen=1&sort=alphabetical");
+      act(() => {
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+
+      // Even without a searchParams change rerender, typing "bul" must commit gen=1&sort=alphabetical.
+      typeAndDebounce("bul");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=1&sort=alphabetical", {
+        scroll: false,
+      });
+    } finally {
+      window.history.replaceState({ __NA: true }, "", originalUrl);
+    }
+  });
+
+  it("distinguishes non-popstate history.pushState(null, '', '/pokedex?gen=1') during pending [gen=1, gen=2] from a self-echo so typing bul writes ?q=bul&gen=1", () => {
+    const originalUrl = window.location.href;
+    try {
+      const { clickButtons, deliverParams, typeAndDebounce } = setupOpenPanel();
+
+      // Rapidly click Gen 1 then Gen 2 before either router.replace echoes.
+      clickButtons("Gen 1", "Gen 2");
+      expect(mockReplace).toHaveBeenCalledTimes(2);
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?gen=2", { scroll: false });
+
+      // External history.pushState(null, "", "/pokedex?gen=1") (no popstate event!).
+      act(() => {
+        window.history.pushState(null, "", "/pokedex?gen=1");
+      });
+      deliverParams({ gen: "1" });
+
+      // Typing "bul" must write ?q=bul&gen=1, NOT the cancelled gen=2.
+      typeAndDebounce("bul");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=1", { scroll: false });
+    } finally {
+      window.history.replaceState({ __NA: true }, "", originalUrl);
+    }
+  });
+
+  it("distinguishes external history.replaceState(null, '', '/pokedex?gen=1') from Next.js internal replaceState({ __NA: true }) echoes during pending [gen=1, gen=2]", () => {
+    const originalUrl = window.location.href;
+    try {
+      const { clickButtons, deliverParams, typeAndDebounce } = setupOpenPanel();
+
+      // 1. Next.js internal replaceState({ __NA: true }) for delayed gen=1 echo must NOT overwrite gen=2.
+      clickButtons("Gen 1", "Gen 2");
+      act(() => {
+        window.history.replaceState({ __NA: true }, "", "/pokedex?gen=1");
+      });
+      deliverParams({ gen: "1" });
+      typeAndDebounce("b");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=b&gen=2", { scroll: false });
+
+      // 2. External history.replaceState(null, "", "/pokedex?gen=1") while [gen=1, gen=2] are pending
+      //    must clear cancelled gen=2 and commit gen=1.
+      clickButtons("Gen 1", "Gen 2");
+      act(() => {
+        window.history.replaceState(null, "", "/pokedex?gen=1");
+      });
+      deliverParams({ gen: "1" });
+      typeAndDebounce("bul");
+      expect(mockReplace).toHaveBeenLastCalledWith("/pokedex?q=bul&gen=1", { scroll: false });
+    } finally {
+      window.history.replaceState({ __NA: true }, "", originalUrl);
+    }
   });
 });
 

@@ -10,6 +10,7 @@ import { sortPokemon, parseSort } from "@/lib/pokedex/sort";
 import type { PokedexSortOrder } from "@/lib/pokedex/sort";
 import {
   createPokedexUrlState,
+  getExternalHistoryRestoreSearch,
   reducePokedexUrlState,
   SEARCH_DEBOUNCE_MS,
   type PokedexUrlAction,
@@ -95,9 +96,10 @@ export default function PokedexFiltered({ enrichedPokemon }: Props) {
   // If the URL has a sort param, use it. Otherwise fall back to the localStorage
   // sticky preference so back-navigation restores the last chosen order.
   const sortParam = searchParams.get("sort");
+  const urlSort: PokedexSortOrder = useMemo(() => parseSort(sortParam), [sortParam]);
   const sort: PokedexSortOrder = useMemo(
-    () => (sortParam ? parseSort(sortParam) : readStoredSort()),
-    [sortParam],
+    () => (sortParam ? urlSort : readStoredSort()),
+    [sortParam, urlSort],
   );
 
   // Disclosure state - collapsed by default so the grid is visible first.
@@ -108,7 +110,9 @@ export default function PokedexFiltered({ enrichedPokemon }: Props) {
   // are debounced so we don't push a new history entry on every keystroke.
   const [localQuery, setLocalQuery] = useState(filters.query);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const urlStateRef = useRef<PokedexUrlState>(createPokedexUrlState(filters, sort));
+  const urlStateRef = useRef<PokedexUrlState>(
+    createPokedexUrlState(filters, sort, urlSort),
+  );
   const routerRef = useLatestRef(router);
 
   const cancelDebounce = useCallback(() => {
@@ -154,9 +158,77 @@ export default function PokedexFiltered({ enrichedPokemon }: Props) {
   }, [dispatchUrlAction]);
 
   // Keep the URL state machine aligned with external search-param / sort updates.
+  // Passing `urlSort` (parsed strictly from `searchParams`, without the
+  // localStorage sticky-sort fallback) lets `reducePokedexUrlState` match
+  // delayed self-navigation echoes even when localStorage sort changed later.
   useEffect(() => {
-    dispatchUrlAction({ type: "syncExternal", filters, sort });
-  }, [dispatchUrlAction, filters, sort]);
+    dispatchUrlAction({ type: "syncExternal", filters, sort, urlSort });
+  }, [dispatchUrlAction, filters, sort, urlSort]);
+
+  // Browser Back/Forward (`popstate`) and external `history.pushState` /
+  // `replaceState` preempt in-flight `router.replace` calls in Next.js's action
+  // queue. Dispatching an explicit restore synchronously clears superseded
+  // `pendingSelfUrls` before `useSearchParams` re-renders so an external
+  // navigation to a URL colliding with an earlier pending write (e.g. Back or
+  // `history.pushState(null, "", "/pokedex?gen=1")` during pending
+  // `[gen=1, gen=2]`) is never mistaken for a delayed self-echo (#2345).
+  useEffect(() => {
+    function dispatchExternalRestore(search: string) {
+      const params = new URLSearchParams(search);
+      const restoredSortParam = params.get("sort");
+      const restoredUrlSort = parseSort(restoredSortParam);
+      dispatchUrlAction({
+        type: "syncExternal",
+        filters: parseFilters(params),
+        sort: restoredSortParam ? restoredUrlSort : readStoredSort(),
+        urlSort: restoredUrlSort,
+        isRestore: true,
+      });
+    }
+
+    function handlePopState() {
+      dispatchExternalRestore(window.location.search);
+    }
+
+    function wrapHistoryMethod(method: "pushState" | "replaceState"): () => void {
+      const prev = window.history[method];
+      const wrapped: typeof prev = function (
+        this: History,
+        data: unknown,
+        unused: string,
+        url?: string | URL | null,
+      ) {
+        // Classify BEFORE calling `prev` because Next.js's own history patch
+        // mutates non-null `data` in place to attach `__NA: true`.
+        const restoreSearch = getExternalHistoryRestoreSearch(
+          method,
+          data,
+          url,
+          window.location.href,
+        );
+        const result = prev.call(this, data, unused, url);
+        if (restoreSearch !== null) {
+          dispatchExternalRestore(restoreSearch);
+        }
+        return result;
+      };
+      window.history[method] = wrapped;
+      return () => {
+        if (window.history[method] === wrapped) {
+          window.history[method] = prev;
+        }
+      };
+    }
+
+    window.addEventListener("popstate", handlePopState);
+    const unwrapPush = wrapHistoryMethod("pushState");
+    const unwrapReplace = wrapHistoryMethod("replaceState");
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+      unwrapPush();
+      unwrapReplace();
+    };
+  }, [dispatchUrlAction]);
 
   // Locale names: loaded once per locale switch. Empty map until loaded.
   const [localeNames, setLocaleNames] = useState<ReadonlyMap<number, LocaleNameOverride>>(
