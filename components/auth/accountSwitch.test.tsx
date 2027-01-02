@@ -629,6 +629,21 @@ describe("no switch", () => {
     expect(reload).not.toHaveBeenCalled();
     expect(await idbGet(KEY_GRADE_LOG)).toBeNull();
   });
+  it("clears an orphaned IDB pending-grade queue when signing in with a null owner (#2373)", async () => {
+    // Simulate a device that ran Delete account on a pre-#2366 build:
+    // sync-status and localStorage were cleared (null owner), while an
+    // orphaned pending-grade queue survived in IndexedDB.
+    localStorage.clear();
+    await idbSet(KEY_PENDING_GRADE_QUEUE, '[{"card_type":"name","subject_key":"1","user_id":"ann"}]');
+
+    session.signIn("bob");
+    load();
+
+    await waitFor(() => expect(seen).toHaveLength(1));
+    expect(seen[0]?.user).toBe("bob");
+    expect(await idbGet(KEY_PENDING_GRADE_QUEUE)).toBeNull();
+    expect(loadSyncStatus().ownerUserId).toBe("bob");
+  });
 });
 
 describe("failed account-switch notice (#2477)", () => {

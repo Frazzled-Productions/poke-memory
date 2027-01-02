@@ -87,17 +87,25 @@ beforeEach(() => {
 // ─── Guest (null owner) path ──────────────────────────────────────────────────
 
 describe("guest path (ownerUserId === null)", () => {
-  it("returns without calling archive, restore, or clearIdb", async () => {
-    // SyncStatus with ownerUserId === null (guest / never signed in).
+  it("clears any orphaned IDB pending-grade queue without archiving, restoring, or clearing session data (#2373)", async () => {
+    // SyncStatus with ownerUserId === null (guest / never signed in / post-delete).
     saveSyncStatus({ ...ZERO_STATUS, ownerUserId: null });
 
-    await guardAccountSwitch("user-A");
+    expect(await guardAccountSwitch("user-A")).toBe(true);
 
     expect(mockArchive).not.toHaveBeenCalled();
     expect(mockRestore).not.toHaveBeenCalled();
     expect(mockRetryArchive).not.toHaveBeenCalled();
-    expect(mockClearIdb).not.toHaveBeenCalled();
+    expect(mockClearIdb).toHaveBeenCalledTimes(1);
     expect(mockClearIdbUserData).not.toHaveBeenCalled();
+  });
+
+  it("refuses sign-in and leaves owner unset when clearing an orphaned IDB queue fails (#2373)", async () => {
+    saveSyncStatus({ ...ZERO_STATUS, ownerUserId: null });
+    mockClearIdb.mockResolvedValueOnce(false);
+
+    expect(await guardAccountSwitch("user-A")).toBe(false);
+    expect(loadSyncStatus().ownerUserId).toBeNull();
   });
 
   it("records the owner at once, with the guest's progress still to be claimed", async () => {

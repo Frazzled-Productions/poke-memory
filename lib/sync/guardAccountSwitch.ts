@@ -208,7 +208,12 @@ async function switchTo(incomingUserId: string): Promise<boolean> {
     const ownerUserId = storedOwner();
     // Guest path: no archive/clear needed. Recorded now, not when the first pull ends:
     // if that fails, the next account must not take this one's cards for a guest's.
+    // Still clear any orphaned IDB pending-grade queue first (#2373): a guest
+    // never writes one, so any entry there was left behind by an account that
+    // wiped on a pre-#2366 build and would otherwise be replayed under the new
+    // session. Refuse sign-in if the queue cannot be cleared.
     if (ownerUserId === null || ownerUserId === incomingUserId) {
+      if (ownerUserId === null && !(await clearIdbPendingQueue())) return false;
       mark(null);
       if (ownerUserId === null) {
         saveSyncStatus({ ...loadSyncStatus(), ownerUserId: incomingUserId, claimPending: true });

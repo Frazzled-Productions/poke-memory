@@ -1,6 +1,8 @@
 import { openDB, type IDBPDatabase } from "idb";
-import { KEY_REVIEW_SESSION, KEY_GRADE_LOG } from "@/lib/storage/keys";
-import { pageIsStale } from "@/lib/sync/deviceOwner";
+import { isKnownCardType } from "@/lib/review/card-shape";
+import { isFsrsInvalidState, type ReviewState } from "@/lib/srs/scheduler";
+import { KEY_REVIEW_SESSION, KEY_GRADE_LOG, KEY_PENDING_GRADE_QUEUE } from "@/lib/storage/keys";
+import { pageIsStale, storedOwner, switchUnderWay } from "@/lib/sync/deviceOwner";
 
 // Module-level availability flag. Set to false on the first open() failure
 // so subsequent calls fall back to localStorage gracefully.
@@ -525,5 +527,175 @@ export async function migrateFromLocalStorage(): Promise<void> {
   } catch (err) {
     console.warn("[poke-memory] migrateFromLocalStorage failed:", err);
     idbAvailable = false;
+  }
+}
+
+export const PENDING_QUEUE_SWEEP_FLAG_KEY = "pending_queue_sweep_v1";
+
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const FSRS_STATE_LABELS = new Set(["new", "learning", "review", "relearning"]);
+
+function isNonNegativeFinite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isIsoCalendarDate(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const match = ISO_DATE_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+function isLivePendingQueueEntry(item: unknown): boolean {
+  if (typeof item !== "object" || item === null || Array.isArray(item)) return false;
+  const rec = item as Record<string, unknown>;
+  if (
+    typeof rec.id !== "number" ||
+    !Number.isFinite(rec.id) ||
+    typeof rec.cardType !== "string" ||
+    !isKnownCardType(rec.cardType) ||
+    typeof rec.subjectKey !== "string" ||
+    rec.subjectKey.length === 0 ||
+    typeof rec.state !== "object" ||
+    rec.state === null ||
+    Array.isArray(rec.state)
+  ) {
+    return false;
+  }
+  const state = rec.state as Record<string, unknown>;
+  if (
+    !isNonNegativeFinite(state.stability) ||
+    !isNonNegativeFinite(state.difficulty) ||
+    !isNonNegativeFinite(state.elapsedDays) ||
+    !isNonNegativeFinite(state.scheduledDays) ||
+    !isNonNegativeFinite(state.reps) ||
+    !isNonNegativeFinite(state.lapses) ||
+    typeof state.fsrsState !== "string" ||
+    !FSRS_STATE_LABELS.has(state.fsrsState) ||
+    !isIsoCalendarDate(state.dueDate) ||
+    (state.lastReview !== null && !isIsoCalendarDate(state.lastReview)) ||
+    (state.firstSeen !== null && !isIsoCalendarDate(state.firstSeen)) ||
+    (state.learningStep !== null && !isNonNegativeFinite(state.learningStep)) ||
+    (state.stepStartedAt !== null && !isNonNegativeFinite(state.stepStartedAt)) ||
+    (state.hiddenSince !== null && !isIsoCalendarDate(state.hiddenSince)) ||
+    typeof state.seenInPasture !== "boolean"
+  ) {
+    return false;
+  }
+  // Brand-new cards and new cards in Anki learning steps (fsrsState "new",
+  // lastReview null) hold 0/0 until first graduation; every other card must
+  // satisfy the scheduler's FSRS bounds (stability >= 1e-3, difficulty in [1, 10]).
+  if (
+    state.fsrsState === "new" &&
+    state.lastReview === null &&
+    state.stability === 0 &&
+    state.difficulty === 0
+  ) {
+    return true;
+  }
+  return !isFsrsInvalidState(state as unknown as ReviewState);
+}
+
+/**
+ * Pure decision rule for the one-time upgrade sweep (#2373): an IndexedDB
+ * pending-grade queue should be deleted unless `localStorage` holds a valid,
+ * non-empty pending-grade queue. Absent, empty (`[]`), non-array, or malformed
+ * `localStorage` values do not represent a live queue and must not protect an
+ * orphaned IndexedDB copy from cleanup.
+ */
+export function shouldDeleteOrphanedQueue(lsPendingQueueRaw: string | null): boolean {
+  if (lsPendingQueueRaw === null) return true;
+  try {
+    const parsed: unknown = JSON.parse(lsPendingQueueRaw);
+    return !Array.isArray(parsed) || !parsed.some(isLivePendingQueueEntry);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * One-time idempotent sweep for devices upgrading past #2366 (#2373).
+ *
+ * Pre-#2366 resets and account deletions cleared localStorage but left the
+ * IndexedDB copy of `KEY_PENDING_GRADE_QUEUE` behind. Runs at most once per
+ * device (guarded atomically inside a single readwrite transaction by
+ * `PENDING_QUEUE_SWEEP_FLAG_KEY`), revalidating device ownership and the
+ * `localStorage` queue state inside the transaction immediately before
+ * deletion so a newly mirrored live queue or concurrent account switch is
+ * never clobbered. Never flips `idbAvailable` on error so a transient sweep
+ * failure cannot hide the user's review session.
+ */
+export async function sweepOrphanedPendingQueueOnce(): Promise<boolean> {
+  if (
+    typeof window === "undefined" ||
+    !idbAvailable ||
+    pageIsStale() ||
+    switchUnderWay() !== null
+  ) {
+    return false;
+  }
+
+  const ownerBefore = storedOwner();
+
+  try {
+    const db = await openAppDb();
+    const alreadyDone: unknown = await idbReadKey(db, PENDING_QUEUE_SWEEP_FLAG_KEY);
+    if (alreadyDone === true) return false;
+
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    const done = tx.done;
+    done.catch(() => {});
+    const store = tx.store;
+
+    const flagInTx: unknown = await store.get(PENDING_QUEUE_SWEEP_FLAG_KEY);
+    if (flagInTx === true) {
+      tx.abort();
+      return false;
+    }
+
+    // Revalidate ownership and live localStorage queue AFTER all awaits,
+    // immediately before issuing writes on the open readwrite transaction, so
+    // a newly mirrored live queue or concurrent account switch is never wiped.
+    if (pageIsStale() || switchUnderWay() !== null || storedOwner() !== ownerBefore) {
+      tx.abort();
+      return false;
+    }
+
+    let lsPendingQueueRaw: string | null;
+    try {
+      lsPendingQueueRaw = window.localStorage.getItem(KEY_PENDING_GRADE_QUEUE);
+    } catch {
+      // localStorage inaccessible (e.g. Safari ITP): abort without stamping
+      // the flag so a future healthy load can still sweep.
+      tx.abort();
+      return false;
+    }
+
+    const shouldDelete = shouldDeleteOrphanedQueue(lsPendingQueueRaw);
+    const putFlag = store.put(true, PENDING_QUEUE_SWEEP_FLAG_KEY);
+    putFlag.catch(() => {});
+    let delQueue: Promise<void> | null;
+    try {
+      delQueue = shouldDelete ? store.delete(KEY_PENDING_GRADE_QUEUE) : null;
+      delQueue?.catch(() => {});
+    } catch (err) {
+      abortTxQuietly(tx);
+      throw err;
+    }
+    await putFlag;
+    if (delQueue !== null) await delQueue;
+    await done;
+    return shouldDelete;
+  } catch (err) {
+    console.warn("[poke-memory] sweepOrphanedPendingQueueOnce failed:", err);
+    return false;
   }
 }
